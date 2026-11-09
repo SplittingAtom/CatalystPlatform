@@ -1,6 +1,5 @@
-/* Lakehouse Picker drag source (not shared with the Workspace Picker). */
-.picker .pick[draggable="true"] { cursor: grab; }
-.picker .pick[draggable="true"]:active { cursor: grabbing; }
-/* The drag ghost: kept off-screen; shown to the browser only for the instant
-   setDragImage captures it. */
-.drag-ghost { position: fixed; top: -1000px; left: -1000px; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2); color: var(--fg); font: var(--text)/1.45 var(--mono); white-space: nowrap; }
+/* Lakehouse Picker pointer drag (CAT-247; not shared with the Workspace Picker).
+   pan-y keeps a vertical touch gesture scrolling the tree (the browser then
+   fires pointercancel, which cancels the drag); the host draws the ghost. */
+.picker .pick { touch-action: pan-y; cursor: grab; }
+.picker .pick.dragging { cursor: grabbing; opacity: 0.6; }

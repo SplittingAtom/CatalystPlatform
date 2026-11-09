@@ -2,15 +2,15 @@
 // the host context, render the tree from open_lakehouse_picker's tool result.
 import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
 import { render } from "preact";
-import { appBridge } from "../bridge";
 import { catalogsOf, type Catalog } from "../model";
 import "../styles.css";
 import { Picker } from "./Picker";
 import "./picker.css";
 import "./drag.css";
+import { pickerBridge } from "./pickerBridge";
 
 const app = new App({ name: "lakehouse-picker", version: "1.0.0" }, { availableDisplayModes: ["inline"] });
-const bridge = appBridge(app);
+const bridge = pickerBridge(app);
 const root = document.getElementById("root");
 
 function show(catalogs: Catalog[] | null) {

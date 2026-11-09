@@ -1,21 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
-import { afterEach, describe, expect, it } from "vitest";
-import { DRAG_MIME } from "../src/picker/drag";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Picker } from "../src/picker/Picker";
 import { fakeBridge, ok } from "./fakeBridge";
-
-/** happy-dom's DataTransfer: setData/getData/types/effectAllowed/setDragImage, as a browser's. */
-const transfer = () => new DataTransfer();
-
-/**
- * Dispatches dragstart with exactly this transfer. fireEvent.dragStart would build its own
- * DataTransfer and copy the given one's fields onto it read-only, hiding effectAllowed writes.
- */
-function dragStart(el: Element, dt?: DataTransfer) {
-  const ev = new Event("dragstart", { bubbles: true, cancelable: true });
-  if (dt) Object.defineProperty(ev, "dataTransfer", { value: dt });
-  el.dispatchEvent(ev);
-}
 
 afterEach(cleanup);
 
@@ -104,40 +90,114 @@ describe("Picker", () => {
   });
 });
 
-describe("Picker drag", () => {
-  it("every name is draggable and dragstart fills the transfer with the item's text and JSON", async () => {
-    const { bridge, messages } = fakeBridge(responders);
-    render(<Picker bridge={bridge} catalogs={catalogs} />);
-    fireEvent.click(screen.getByLabelText("Expand mlb"));
-    fireEvent.click(await screen.findByLabelText("Expand lahman"));
-    const batting = await screen.findByText("batting");
-    const row = batting.closest("button");
-    expect(row?.getAttribute("draggable")).toBe("true");
-    const dt = transfer();
-    dragStart(row!, dt);
-    expect(dt.effectAllowed).toBe("copy");
-    expect(dt.getData("text/plain")).toBe("`mlb.lahman.batting`");
-    expect(JSON.parse(dt.getData(DRAG_MIME))).toEqual({ kind: "table", catalog: "mlb", namespace: "lahman", name: "batting", identifier: "mlb.lahman.batting", uri: "catalyst://lakehouse/mlb/lahman/batting" });
-    // A drag sends nothing through the bridge; only a click does.
-    expect(messages).toEqual([]);
-    for (const [name, kind] of [["top_hitters", "view"], ["lahman", "namespace"], ["mlb", "catalog"]] as const) {
-      const t = transfer();
-      const el = screen.getByText(name).closest("button")!;
-      expect(el.getAttribute("draggable")).toBe("true");
-      dragStart(el, t);
-      expect(JSON.parse(t.getData(DRAG_MIME)).kind).toBe(kind);
+/** Stubs pointer capture on a row (happy-dom refuses pointer ids it has not seen). */
+function capturable(el: HTMLElement) {
+  const held = new Set<number>();
+  el.setPointerCapture = (id: number) => void held.add(id);
+  el.releasePointerCapture = (id: number) => void held.delete(id);
+  el.hasPointerCapture = (id: number) => held.has(id);
+  return held;
+}
+
+function pointer(el: Element, type: string, x: number, y: number, init: PointerEventInit = {}) {
+  el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, button: 0, isPrimary: true, ...init }));
+}
+
+async function openTree(bridge: Parameters<typeof Picker>[0]["bridge"]) {
+  render(<Picker bridge={bridge} catalogs={catalogs} />);
+  fireEvent.click(screen.getByLabelText("Expand mlb"));
+  fireEvent.click(await screen.findByLabelText("Expand lahman"));
+  return (await screen.findByText("batting")).closest("button")!;
+}
+
+describe("Picker pointer drag", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] }));
+  afterEach(() => vi.useRealTimers());
+
+  it("no row is natively draggable and there is no in-frame ghost", async () => {
+    const { bridge } = fakeBridge(responders);
+    const row = await openTree(bridge);
+    for (const el of [row, ...["top_hitters", "lahman", "mlb"].map((n) => screen.getByText(n).closest("button")!)]) {
+      expect(el.getAttribute("draggable")).toBeNull();
     }
-    expect(messages).toEqual([]);
-    // Chevrons are not drag handles.
-    expect(screen.getByLabelText("Collapse mlb").getAttribute("draggable")).toBeNull();
-    // The ghost is part of the tree, off-screen, and names the last dragged item.
-    expect(document.querySelector(".drag-ghost")?.textContent).toBe("`mlb`");
+    expect(document.querySelector(".drag-ghost")).toBeNull();
   });
 
-  it("dragstart without a DataTransfer is harmless", async () => {
-    const { bridge } = fakeBridge(responders);
-    render(<Picker bridge={bridge} catalogs={catalogs} />);
-    expect(() => dragStart(screen.getByText("mlb").closest("button")!)).not.toThrow();
+  it("a drag past 6 px posts start, moves and end with the click's item, and inserts nothing itself", async () => {
+    const { bridge, drags, messages, sent } = fakeBridge(responders);
+    const row = await openTree(bridge);
+    const held = capturable(row);
+    pointer(row, "pointerdown", 20, 30);
+    pointer(row, "pointermove", 23, 33);
+    expect(drags).toEqual([]);
+    pointer(row, "pointermove", 30, 30);
+    expect(held.has(1)).toBe(true);
+    expect(row.classList.contains("dragging")).toBe(true);
+    pointer(row, "pointermove", 200, -50);
+    vi.advanceTimersByTime(16);
+    pointer(row, "pointerup", 420, -80);
+    fireEvent.click(row);
+    expect(drags).toEqual([
+      ["start", { item: { kind: "table", catalog: "mlb", namespace: "lahman", name: "batting", identifier: "mlb.lahman.batting", uri: "catalyst://lakehouse/mlb/lahman/batting" }, x: 30, y: 30 }],
+      ["move", { x: 200, y: -50 }],
+      ["end", { x: 420, y: -80 }],
+    ]);
+    expect(held.size).toBe(0);
+    expect(row.classList.contains("dragging")).toBe(false);
+    // The click that follows the drag is suppressed; the next one inserts.
+    expect(messages).toEqual([]);
+    expect(sent).toEqual([]);
+    vi.useRealTimers();
+    await new Promise((r) => setTimeout(r, 0));
+    fireEvent.click(row);
+    await waitFor(() => expect(messages).toEqual(["`mlb.lahman.batting`"]));
+  });
+
+  it("each kind drags its own item", async () => {
+    const { bridge, drags } = fakeBridge(responders);
+    await openTree(bridge);
+    for (const name of ["top_hitters", "lahman", "mlb"]) {
+      const el = screen.getByText(name).closest("button")!;
+      capturable(el);
+      pointer(el, "pointerdown", 0, 0);
+      pointer(el, "pointermove", 0, 10);
+      pointer(el, "pointercancel", 0, 10);
+    }
+    expect(drags.filter(([m]) => m === "start").map(([, p]) => (p.item as { kind: string }).kind)).toEqual(["view", "namespace", "catalog"]);
+    expect(drags.filter(([m]) => m === "cancel").length).toBe(3);
+  });
+
+  it("a press and release under the threshold is a click (ui/message as before)", async () => {
+    const { bridge, drags, messages } = fakeBridge(responders);
+    const row = await openTree(bridge);
+    capturable(row);
+    pointer(row, "pointerdown", 20, 30);
+    pointer(row, "pointermove", 24, 34);
+    pointer(row, "pointerup", 24, 34);
+    fireEvent.click(row);
+    await waitFor(() => expect(messages).toEqual(["`mlb.lahman.batting`"]));
+    expect(drags).toEqual([]);
+  });
+
+  it("Escape cancels the drag and the release inserts nothing", async () => {
+    const { bridge, drags, messages } = fakeBridge(responders);
+    const row = await openTree(bridge);
+    capturable(row);
+    pointer(row, "pointerdown", 0, 0);
+    pointer(row, "pointermove", 10, 0);
+    fireEvent.keyDown(window, { key: "Escape" });
+    pointer(row, "pointerup", 10, 0);
+    fireEvent.click(row);
+    expect(drags.map(([m]) => m)).toEqual(["start", "cancel"]);
+    expect(messages).toEqual([]);
+  });
+
+  it("keyboard activation still inserts (touch-action: pan-y lives in drag.css; vitest drops CSS)", async () => {
+    const { bridge, messages } = fakeBridge(responders);
+    const row = await openTree(bridge);
+    // Enter/Space on a button is a click event with no pointer press before it.
+    fireEvent.click(row, { detail: 0 });
+    await waitFor(() => expect(messages).toEqual(["`mlb.lahman.batting`"]));
   });
 });
 
