@@ -25,6 +25,10 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+from urllib.parse import quote
 
 import httpx
 
@@ -42,6 +46,26 @@ _ORG_MAX_PAGES = 200
 
 class ForgejoUnavailable(Exception):
     """Forgejo could not answer a directory query. Never carries the body."""
+
+
+# Short-lived read-only tokens minted so a Runtime can clone a private Project
+# (WS b4378503). The name carries the UTC issue stamp so stale ones can be pruned.
+CLONE_TOKEN_PREFIX = "catalyst-clone-"
+CLONE_TOKEN_SCOPES = ["read:repository"]
+# Per-commit push tokens (WS c234101b): minted right before the portal's
+# Commit pushes, revoked right after; the same stamp lets leftovers be pruned.
+PUSH_TOKEN_PREFIX = "catalyst-push-"
+PUSH_TOKEN_SCOPES = ["write:repository"]
+_MANAGED_TOKEN_PREFIXES = (CLONE_TOKEN_PREFIX, PUSH_TOKEN_PREFIX)
+_STAMP_FMT = "%Y%m%d%H%M%S"
+_STAMP_LEN = 14
+# PAIRED with services/workspaces/app/routes/identity.py create_workspace /
+# sync.ensure_workspace_org: the base team every Workspace org gets.
+MEMBERS_TEAM = {
+    "name": "members",
+    "permission": "write",
+    "units": ["repo.code", "repo.releases", "repo.pulls", "repo.actions"],
+}
 
 # Mirrors services/workspaces/app/auth.py — Forgejo rejects these as usernames.
 _RESERVED_FORGE_NAMES = {
@@ -68,18 +92,53 @@ def forgejo_username_for(email: str) -> str:
 class ForgejoAuthz:
     """Async Forgejo lookups for env-var authorization.
 
-    Construct with ``base_url`` + ``admin_token``. Every method fails closed.
+    Construct with ``base_url`` + ``admin_token``. Every lookup fails closed.
+    ``admin_user``/``admin_password`` enable the basic-auth calls (token
+    management, which Forgejo refuses over token auth).
     """
 
-    def __init__(self, base_url: str, admin_token: str, *, timeout: float = 10.0):
+    def __init__(self, base_url: str, admin_token: str, *, admin_user: str = "",
+                 admin_password: str = "", timeout: float = 10.0):
         self._base_url = base_url.rstrip("/")
         self._admin_token = admin_token
+        self._admin_user = admin_user
+        self._admin_password = admin_password
         self._timeout = timeout
 
     @property
     def enabled(self) -> bool:
         """Whether Forgejo-backed tiers can be evaluated at all."""
         return bool(self._admin_token)
+
+    @property
+    def basic_enabled(self) -> bool:
+        """Whether basic-auth admin calls (token minting) are configured."""
+        return bool(self._admin_user and self._admin_password)
+
+    async def _request(self, method: str, path: str, *, sudo: Optional[str] = None,
+                       json: Any = None, basic: bool = False,
+                       params: Optional[dict] = None) -> "tuple[int, Any]":
+        """One admin request -> ``(status, body)``. Transport errors raise
+        :class:`ForgejoUnavailable` carrying only the exception type; bodies
+        (which may echo tokens) are never logged here."""
+        if basic:
+            auth, headers = (self._admin_user, self._admin_password), {}
+        else:
+            auth, headers = None, {"Authorization": f"token {self._admin_token}"}
+        if sudo:
+            headers["Sudo"] = sudo
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as c:
+                resp = await c.request(method, f"/api/v1{path}", headers=headers,
+                                       auth=auth, json=json, params=params)
+        except Exception as e:
+            raise ForgejoUnavailable(f"{method} {path.split('?')[0]} failed: {type(e).__name__}") from e
+        is_json = resp.headers.get("content-type", "").startswith("application/json")
+        try:
+            body = resp.json() if is_json else resp.text
+        except ValueError:
+            body = None
+        return resp.status_code, body
 
     async def _get_json(self, path: str, sudo: "str | None" = None):
         headers = {"Authorization": f"token {self._admin_token}"}
@@ -184,6 +243,150 @@ class ForgejoAuthz:
                 "has_repo_admin(%s/%s, %s) failed: %s", owner, repo, username, e
             )
             return False
+
+
+    # ── writes (Foundry MCP Phase 3; PAIRED with the portal BFF) ─────────
+
+    async def ensure_user(self, username: str, email: str) -> bool:
+        """Ensure ``username``'s shadow user exists; True iff it is active AND
+        belongs to ``email`` (a colliding shadow name or an org is refused).
+
+        PAIRED with services/workspaces/app/sync.py ``ensure_user``: a missing
+        user is created via ``POST /admin/users`` with a random throwaway
+        password (sign-in happens via forward-auth). An existing SUSPENDED user
+        is never reactivated here (that is the identity sync's decision)."""
+        status, body = await self._request("GET", f"/users/{username}")
+        if status == 200 and isinstance(body, dict):
+            return _same_identity(body, email)
+        if status != 404:
+            raise ForgejoUnavailable(f"GET /users returned HTTP {status}")
+        created, _ = await self._request("POST", "/admin/users", json={
+            "username": username, "email": email, "full_name": email.split("@")[0],
+            "password": secrets.token_urlsafe(24) + "aA1!", "must_change_password": False})
+        if created not in (201, 422):
+            raise ForgejoUnavailable(f"POST /admin/users returned HTTP {created}")
+        if created == 422:  # raced another creator, or the email is taken
+            again, body = await self._request("GET", f"/users/{username}")
+            return again == 200 and isinstance(body, dict) and _same_identity(body, email)
+        await self._request("PATCH", f"/admin/users/{username}",
+                            json={"active": True, "prohibit_login": False})
+        return True
+
+    async def create_org(self, org: str, creator: str) -> int:
+        """``POST /orgs`` impersonating ``creator`` (who lands in Owners); status."""
+        status, _ = await self._request("POST", "/orgs", sudo=creator, json={"username": org})
+        return status
+
+    async def create_members_team(self, org: str, creator: str) -> int:
+        """The base write-level ``members`` team (see MEMBERS_TEAM); status."""
+        status, _ = await self._request("POST", f"/orgs/{org}/teams", sudo=creator,
+                                        json=dict(MEMBERS_TEAM))
+        return status
+
+    async def create_org_repo(self, org: str, sudo: str, *, name: str, private: bool,
+                              description: str) -> "tuple[int, Any]":
+        """Impersonated repo create (auto_init, default branch ``main``)."""
+        return await self._request("POST", f"/orgs/{org}/repos", sudo=sudo, json={
+            "name": name, "private": private, "description": description,
+            "auto_init": True, "default_branch": "main"})
+
+    async def get_file_sha(self, owner: str, repo: str, path: str, branch: str,
+                           sudo: str) -> "tuple[int, Optional[str]]":
+        """``(status, blob sha)`` of ``path`` on ``branch`` (sha None unless a file)."""
+        status, body = await self._request(
+            "GET", f"/repos/{owner}/{repo}/contents/{quote(path, safe='/')}",
+            sudo=sudo, params={"ref": branch})
+        sha = body.get("sha") if status == 200 and isinstance(body, dict) else None
+        return status, (str(sha) if sha else None)
+
+    async def change_files(self, owner: str, repo: str, sudo: str,
+                           change: dict) -> "tuple[int, Any]":
+        """``POST /repos/{o}/{r}/contents``: several file operations, ONE commit."""
+        return await self._request("POST", f"/repos/{owner}/{repo}/contents",
+                                   sudo=sudo, json=change)
+
+    # ── clone tokens (WS b4378503; basic auth) ──────────────────────────
+
+    async def mint_token(self, username: str, *, prefix: str, scopes: "list[str]",
+                         now: Optional[datetime] = None) -> "Optional[tuple[int, str]]":
+        """Mint a ``<prefix><stamp>-<rand>`` token with ``scopes`` for ``username``
+        -> ``(id, token)``; None if not configured or refused. The token is
+        returned to the caller only, never logged."""
+        if not (self.basic_enabled and username):
+            return None
+        # Forgejo token names are unique per user: a random tail lets two
+        # mints happen in the same second.
+        stamp = (now or datetime.now(timezone.utc)).strftime(_STAMP_FMT)
+        name = f"{prefix}{stamp}-{secrets.token_hex(3)}"
+        status, body = await self._request(
+            "POST", f"/users/{username}/tokens", basic=True,
+            json={"name": name, "scopes": list(scopes)})
+        token = body.get("sha1") if status == 201 and isinstance(body, dict) else None
+        if not token:
+            logger.warning("%s token mint for %s -> HTTP %s", prefix.rstrip("-"), username, status)
+            return None
+        token_id = body.get("id")
+        return (int(token_id) if isinstance(token_id, int) else -1, str(token))
+
+    async def mint_clone_token(self, username: str,
+                               now: Optional[datetime] = None) -> Optional[str]:
+        """A ``read:repository`` token for ``username``; None if not configured
+        or refused."""
+        minted = await self.mint_token(username, prefix=CLONE_TOKEN_PREFIX,
+                                       scopes=CLONE_TOKEN_SCOPES, now=now)
+        return minted[1] if minted else None
+
+    async def delete_token(self, username: str, token_id: int) -> bool:
+        """Revoke one of ``username``'s tokens (basic auth). True on 204."""
+        if not (self.basic_enabled and username) or token_id is None or token_id < 0:
+            return False
+        status, _ = await self._request("DELETE", f"/users/{username}/tokens/{token_id}", basic=True)
+        return status == 204
+
+    async def prune_clone_tokens(self, username: str, max_age: timedelta,
+                                 now: Optional[datetime] = None) -> int:
+        """Delete ``username``'s ``catalyst-clone-*`` / ``catalyst-push-*`` tokens older than ``max_age``."""
+        if not (self.basic_enabled and username):
+            return 0
+        status, body = await self._request("GET", f"/users/{username}/tokens", basic=True)
+        if status != 200 or not isinstance(body, list):
+            return 0
+        cutoff = (now or datetime.now(timezone.utc)) - max_age
+        stale = [t.get("id") for t in body
+                 if isinstance(t, dict) and _clone_token_issued(t.get("name"), cutoff)]
+        pruned = 0
+        for token_id in stale:
+            dstatus, _ = await self._request(
+                "DELETE", f"/users/{username}/tokens/{token_id}", basic=True)
+            pruned += dstatus == 204
+        return pruned
+
+
+def _same_identity(user: dict, email: str) -> bool:
+    """Is the Forgejo account ``user`` the active shadow of ``email``?
+
+    Shadow usernames are derived from the email localpart, so ``a.b@x`` and
+    ``a-b@y`` collide on ``a-b``; an org also answers ``GET /users/{name}``.
+    Only an account whose email is the caller's (case-insensitive) counts
+    (security review 2026-11-07) — anything else is "no identity" (403)."""
+    same_email = str(user.get("email") or "").strip().lower() == (email or "").strip().lower()
+    active = bool(user.get("active", True)) and not bool(user.get("prohibit_login"))
+    return same_email and active
+
+
+def _clone_token_issued(name: Any, cutoff: datetime) -> bool:
+    """True iff ``name`` is a compute-managed (clone or push) token whose stamp
+    is before ``cutoff``."""
+    name = str(name or "")
+    prefix = next((p for p in _MANAGED_TOKEN_PREFIXES if name.startswith(p)), None)
+    if prefix is None:
+        return False
+    stamp = name[len(prefix):][:_STAMP_LEN]
+    try:
+        issued = datetime.strptime(stamp, _STAMP_FMT)
+    except ValueError:
+        return False
+    return issued.replace(tzinfo=timezone.utc) < cutoff
 
 
 def _org_key(org: dict) -> str:

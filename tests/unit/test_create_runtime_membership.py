@@ -31,6 +31,7 @@ SETTINGS = SimpleNamespace(
 
 class FakeForgejo:
     enabled = True
+    basic_enabled = False  # no admin basic creds: no clone token is minted
 
     def __init__(self, members):
         self.members = members  # org -> {username}

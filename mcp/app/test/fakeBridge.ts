@@ -1,4 +1,5 @@
-import type { Bridge, DisplayMode, MessageContent, ToolOutcome } from "../src/bridge";
+import type { DisplayMode, MessageContent, ToolOutcome } from "../src/bridge";
+import type { FoundryBridge } from "../src/foundry/bridge";
 import type { ModelContext } from "../src/model";
 import type { PickerBridge } from "../src/picker/pickerBridge";
 
@@ -10,7 +11,7 @@ export interface Call {
 type Responder = (args: Record<string, unknown>) => ToolOutcome<unknown> | Promise<ToolOutcome<unknown>>;
 
 /** A Bridge that records every host interaction and answers tools from a table. */
-export function fakeBridge(responders: Record<string, Responder>, opts: { fullscreen?: boolean } = {}) {
+export function fakeBridge(responders: Record<string, Responder>, opts: { fullscreen?: boolean; openLinks?: boolean } = {}) {
   const calls: Call[] = [];
   const contexts: ModelContext[] = [];
   /** Text of every ui/message (the first text block), in order. */
@@ -18,13 +19,12 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
   /** Full content of every ui/message, in order. */
   const sent: MessageContent[] = [];
   const modes: DisplayMode[] = [];
+  /** Every URL the app asked the host to open, in order. */
+  const opened: string[] = [];
   /** Every drag notification as [method suffix, params], in order. */
   const drags: [string, Record<string, unknown>][] = [];
-  const bridge: PickerBridge = {
-    dragStart: (item, x, y) => void drags.push(["start", { item, x, y }]),
-    dragMove: (x, y) => void drags.push(["move", { x, y }]),
-    dragEnd: (x, y) => void drags.push(["end", { x, y }]),
-    dragCancel: () => void drags.push(["cancel", {}]),
+  // Both app-specific bridges are supersets of Bridge, so every app's tests can use this one fake.
+  const bridge: FoundryBridge & PickerBridge = {
     async callTool<T>(name: string, args: Record<string, unknown>) {
       calls.push({ name, args });
       const r = responders[name];
@@ -44,8 +44,16 @@ export function fakeBridge(responders: Record<string, Responder>, opts: { fullsc
       modes.push(mode);
       return mode;
     },
+    canOpenLinks: () => opts.openLinks ?? true,
+    async openLink(url) {
+      opened.push(url);
+    },
+    dragStart: (item, x, y) => void drags.push(["start", { item, x, y }]),
+    dragMove: (x, y) => void drags.push(["move", { x, y }]),
+    dragEnd: (x, y) => void drags.push(["end", { x, y }]),
+    dragCancel: () => void drags.push(["cancel", {}]),
   };
-  return { bridge, calls, contexts, messages, sent, modes, drags };
+  return { bridge, calls, contexts, messages, sent, modes, opened, drags };
 }
 
 export const ok = <T,>(value: T): ToolOutcome<T> => ({ ok: true, value });

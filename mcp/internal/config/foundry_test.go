@@ -32,7 +32,7 @@ func TestFoundryDefaults(t *testing.T) {
 		t.Errorf("ProxyTimeout = %v, want 120s", cfg.ProxyTimeout)
 	}
 	want := Foundry{EnableMutations: true, MutationConcurrency: 2, MutationRatePerMinute: 10, LogTailLines: 500, LogMaxBytes: 262144,
-		GitBaseURL: "https://git.atom.splittingatom.io"}
+		GitBaseURL: "https://git.atom.splittingatom.io", AppsBaseDomain: "app.foundry.atom.splittingatom.io"}
 	if cfg.Foundry != want {
 		t.Errorf("Foundry = %+v, want %+v", cfg.Foundry, want)
 	}
@@ -73,7 +73,7 @@ func TestFoundryOverrides(t *testing.T) {
 		t.Errorf("port/timeout = %d %v", cfg.Port, cfg.ProxyTimeout)
 	}
 	want := Foundry{EnableMutations: false, MutationConcurrency: 3, MutationRatePerMinute: 20, LogTailLines: 100, LogMaxBytes: 1024,
-		GitBaseURL: "https://forge.example:8443"}
+		GitBaseURL: "https://forge.example:8443", AppsBaseDomain: "app.foundry.atom.splittingatom.io"}
 	if cfg.Foundry != want {
 		t.Errorf("Foundry = %+v, want %+v", cfg.Foundry, want)
 	}

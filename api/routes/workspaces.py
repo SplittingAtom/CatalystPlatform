@@ -661,6 +661,14 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
                 ),
             )
 
+    # WS b4378503: a private Project can only be cloned with a credential. The scope gate
+    # above has passed, so mint a short-lived read-only token for the caller's own shadow
+    # user (best effort; never logged or returned). Done after the quota checks so a
+    # refused request never mints.
+    from services.compute.clone_token import with_clone_token
+    payload = await with_clone_token(
+        payload, user, headless_service_account_id=headless_service_account_id)
+
     provisioner = get_provisioner()
     try:
         cfg = provisioner.resolve_config(

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -43,6 +44,10 @@ type Deps struct {
 	// GitBaseURL is the Forgejo base create_runtime builds a Project's clone
 	// URL from (MCP_FOUNDRY_GIT_BASE_URL).
 	GitBaseURL string
+	// AppsBaseDomain is the domain application Runtimes serve under;
+	// get_app_url builds https://<subdomain>.<AppsBaseDomain>
+	// (MCP_FOUNDRY_APPS_BASE_DOMAIN).
+	AppsBaseDomain string
 	// EnableMutations registers the mutating tool groups (kill switch,
 	// MCP_FOUNDRY_ENABLE_MUTATIONS).
 	EnableMutations bool
@@ -65,9 +70,18 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerContainers(r, d)
 	registerCapacity(r, d)
 	registerQuota(r, d)
+	registerListDeploys(r, d)
+	registerAppURL(r, d)
 	if d.EnableMutations {
 		registerLifecycle(r, d)
 		registerCreate(r, d)
+		registerCreateWorkspace(r, d)
+		registerCreateProject(r, d)
+		registerWriteProjectFiles(r, d)
+		registerDeploys(r, d)
+		registerDeleteRuntime(r, d)
+		registerUpgradeRuntime(r, d)
+		registerUpdateRuntime(r, d)
 	}
 	return slices.Clone(r.names)
 }
@@ -99,8 +113,8 @@ func addTyped[In, Out any](r *registrar, spec toolSpec, h typedHandler[In, Out])
 	}
 	schema.AdditionalProperties = nil // unknown arguments are ignored, as on catalyst-mcp
 	for key, values := range spec.enums {
-		prop, ok := schema.Properties[key]
-		if !ok {
+		prop := enumProperty(schema, key)
+		if prop == nil {
 			panic(fmt.Sprintf("tool %s: enum for unknown property %q", spec.name, key))
 		}
 		prop.Enum = make([]any, len(values))
@@ -131,4 +145,17 @@ func addTyped[In, Out any](r *registrar, spec toolSpec, h typedHandler[In, Out])
 func readOnly() *mcp.ToolAnnotations {
 	destructive, openWorld := false, false
 	return &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: &openWorld}
+}
+
+// enumProperty finds a property by name; "files[].encoding" reaches into an
+// array property's item schema.
+func enumProperty(schema *jsonschema.Schema, key string) *jsonschema.Schema {
+	if parent, child, nested := strings.Cut(key, "[]."); nested {
+		arr := schema.Properties[parent]
+		if arr == nil || arr.Items == nil {
+			return nil
+		}
+		return arr.Items.Properties[child]
+	}
+	return schema.Properties[key]
 }

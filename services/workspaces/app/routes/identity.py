@@ -189,7 +189,8 @@ class WorkspaceCreate(BaseModel):
 async def create_workspace(payload: WorkspaceCreate, request: Request,
                            user: CatalystUser = Depends(require_user)):
     """Create a Workspace = Forgejo org (creator becomes Owner; base teams
-    provisioned per the v1 GBAC mapping)."""
+    provisioned per the v1 GBAC mapping). PAIRED with compute's
+    services/compute/foundry_write.py ``POST /foundry/workspaces``."""
     sync = request.app.state.sync
     await sync.ensure_user(user.email, user.email.split("@")[0], True)
     return await sync.ensure_workspace_org(payload.name, user.forgejo_username)
@@ -204,7 +205,8 @@ class ProjectCreate(BaseModel):
 @router.post("/workspaces/{org}/projects", status_code=201)
 async def create_project(org: str, payload: ProjectCreate, request: Request,
                          user: CatalystUser = Depends(require_user)):
-    """Create a Project = repo in the Workspace org (impersonated)."""
+    """Create a Project = repo in the Workspace org (impersonated). PAIRED with
+    compute's services/compute/foundry_write.py (same repo-create body)."""
     resp = await request.app.state.forgejo.sudo(
         "POST", f"/orgs/{org}/repos", user.forgejo_username,
         json={"name": payload.name, "private": payload.private,

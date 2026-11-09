@@ -171,6 +171,14 @@ class ComputeSettings:
     # deny (platform super-admin still works without Forgejo).
     forgejo_url: str
     forgejo_admin_token: str
+    # Basic-auth admin credential (Forgejo refuses token auth for token
+    # management): mints the short-lived read-only clone tokens Runtimes use
+    # to clone private Projects (WS b4378503). Empty => no clone token.
+    forgejo_admin_user: str
+    forgejo_admin_password: str
+    # Hosts a Project clone URL may name for a clone token to be minted: the
+    # token must never travel to a foreign host (security review 2026-11-07).
+    forgejo_public_host: str
 
     # Agent runtimes (opencode) — API awareness endpoints injected at spin-up.
     # mcp_url: the platform MCP server (mounted at /mcp on the API). Empty =>
@@ -326,6 +334,9 @@ def get_compute_settings() -> ComputeSettings:
             "FORGEJO_URL", "http://forgejo-http.catalyst.svc.cluster.local:3000"
         ),
         forgejo_admin_token=os.environ.get("FORGEJO_ADMIN_TOKEN", ""),
+        forgejo_admin_user=os.environ.get("FORGEJO_ADMIN_USER", ""),
+        forgejo_admin_password=os.environ.get("FORGEJO_ADMIN_PASSWORD", ""),
+        forgejo_public_host=os.environ.get("FORGEJO_PUBLIC_HOST", "git.atom.splittingatom.io"),
         mcp_url=os.environ.get("COMPUTE_MCP_URL", ""),
         foundry_api_url=os.environ.get(
             "COMPUTE_FOUNDRY_API_URL",

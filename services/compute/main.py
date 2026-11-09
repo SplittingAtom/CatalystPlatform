@@ -29,6 +29,7 @@ from core.compute.env_errors import EnvVarError
 from services.compute.env_routes import router as env_router
 from services.compute.favorites import router as favorites_router
 from services.compute.foundry_read import router as foundry_read_router
+from services.compute.foundry_write import router as foundry_write_router
 from services.compute.agents import router as agents_router
 from services.compute.agent_definitions_routes import router as agent_definitions_router
 from services.compute.agent_skills_routes import router as agent_skills_router
@@ -42,6 +43,7 @@ from services.compute.native import router as native_router
 from services.compute.reactions import router as reactions_router
 from services.compute.runtimes import alias_router as instances_alias_router
 from services.compute.runtimes import router as runtimes_router
+from services.compute.runtime_settings import router as runtime_settings_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -74,6 +76,7 @@ app.include_router(compute_ws.router)
 
 # Canonical Foundry Runtime surface + deprecated /instances alias.
 app.include_router(runtimes_router)
+app.include_router(runtime_settings_router)
 app.include_router(instances_alias_router)
 
 # PV artifact source for Model Serving (spec fb278c86 D7): owner-only,
@@ -111,6 +114,7 @@ app.include_router(reactions_router)
 
 # Membership-enforced Foundry reads (Foundry MCP F3): /foundry/workspaces[/{ref}/runtimes].
 app.include_router(foundry_read_router)
+app.include_router(foundry_write_router)
 
 # Per-user stars for Projects and Workloads (spec e9523fa8 D15).
 app.include_router(favorites_router)

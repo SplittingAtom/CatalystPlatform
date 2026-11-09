@@ -91,6 +91,7 @@ func newHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Reg
 			cfg.Limits.RatePrincipals, time.Now),
 		EnableMutations: cfg.Foundry.EnableMutations,
 		GitBaseURL:      cfg.Foundry.GitBaseURL,
+		AppsBaseDomain:  cfg.Foundry.AppsBaseDomain,
 		LogTailLines:    cfg.Foundry.LogTailLines,
 		LogMaxBytes:     cfg.Foundry.LogMaxBytes,
 	})

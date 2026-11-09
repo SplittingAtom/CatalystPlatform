@@ -143,7 +143,8 @@ class FileWrite(BaseModel):
 async def write_file(owner: str, repo: str, payload: FileWrite, request: Request,
                      user: CatalystUser = Depends(require_user)):
     """Create or update a text/markdown file and commit it. Sudo-impersonated
-    so Forgejo enforces the user's write permission (no admin escalation)."""
+    so Forgejo enforces the user's write permission (no admin escalation).
+    PAIRED with compute's services/compute/foundry_files.py ``commit_files``."""
     import base64
 
     forgejo = request.app.state.forgejo
