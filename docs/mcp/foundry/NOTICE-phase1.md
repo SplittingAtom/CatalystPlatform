@@ -27,7 +27,7 @@
 
 **Dashboards (CAT-248, deployed 2026-11-10):** two read-only MCP App launch tools, `open_cluster_stats` (the cluster's node, CPU, memory and volume figures, the same as `get_capacity`) and `open_containers` (the Container catalog, the same as `list_containers`; `workspace_ref` optional). Hosts that render MCP Apps show a dashboard; everyone else gets the figures as text. Tool list 24 → 26; `resources/list` gains `ui://foundry/cluster-stats` and `ui://foundry/containers`.
 
-**Runtimes dashboard (CAT-249, pending deploy):** `open_runtimes` (optional `workspace_ref`) opens a dashboard of a workspace's deployed Runtimes with live CPU and memory use and Start/Stop buttons; `get_runtimes_metrics` (read-only) samples up to 24 Runtimes you can see in one call. Start/Stop in the app go through the existing `start_runtime`/`stop_runtime`, so a host that only lets apps call read-only tools will refuse them. Tool list 26 → 28; `resources/list` gains `ui://foundry/runtimes`.
+**Runtimes dashboard (CAT-249, deployed 2026-11-10):** `open_runtimes` (optional `workspace_ref`) opens a dashboard of a workspace's deployed Runtimes with live CPU and memory use and Start/Stop buttons; `get_runtimes_metrics` (read-only) samples up to 24 Runtimes you can see in one call. Start/Stop in the app go through the existing `start_runtime`/`stop_runtime`, so a host that only lets apps call read-only tools will refuse them. Tool list 26 → 28; `resources/list` gains `ui://foundry/runtimes`.
 
 **What changes for existing users:** the tool list grows from 8 to 28. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
 
