@@ -185,7 +185,7 @@ func TestFoundryIdentityServesOnlyItsOwnTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantFoundry := []string{app.ClusterStatsURI, app.ContainersURI, app.WorkspacePickerURI} // the SDK lists by URI
+	wantFoundry := []string{app.ClusterStatsURI, app.ContainersURI, app.RuntimesURI, app.WorkspacePickerURI} // the SDK lists by URI
 	if len(res.Resources) != len(wantFoundry) {
 		t.Fatalf("foundry resources = %+v", res.Resources)
 	}

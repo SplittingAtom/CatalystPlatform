@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// WS 79b07e43 ac-2, extended by CAT-248: the UI-bearing tools are exactly
-// the three Foundry apps, each pointing at its own template with the agreed
+// WS 79b07e43 ac-2, extended by CAT-248/249: the UI-bearing tools are exactly
+// the four Foundry apps, each pointing at its own template with the agreed
 // visibility; the picker stays app-only, the dashboards are model-visible.
 func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 	want := map[string]struct {
@@ -17,6 +17,7 @@ func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 		"open_workspace_picker": {"ui://foundry/workspace-picker", []string{"app"}},
 		"open_cluster_stats":    {"ui://foundry/cluster-stats", []string{"model", "app"}},
 		"open_containers":       {"ui://foundry/containers", []string{"model", "app"}},
+		"open_runtimes":         {"ui://foundry/runtimes", []string{"model", "app"}},
 	}
 	seen := map[string]bool{}
 	for _, tool := range listTools(t) {

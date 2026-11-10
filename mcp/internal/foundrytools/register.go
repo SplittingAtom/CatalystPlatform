@@ -65,6 +65,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerProjects(r, d)
 	registerPicker(r, d)
 	registerRuntimes(r, d)
+	registerRuntimesApp(r, d)
 	registerLogs(r, d)
 	registerMetrics(r, d)
 	registerContainers(r, d)

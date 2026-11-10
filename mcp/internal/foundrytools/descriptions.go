@@ -23,6 +23,15 @@ const (
 		"in use against the cluster total, and Runtime volumes, with refresh and auto-refresh. Takes no arguments; " +
 		"the figures are get_capacity's (cluster-wide, across all tenants, cached for a few seconds). " +
 		"Hosts that render MCP Apps show the dashboard; others receive the capacity rollup."
+	descOpenRuntimes = "Open Foundry Runtimes, a dashboard of one workspace's deployed Runtimes with status, live CPU and " +
+		"memory use, and start/stop controls. workspace_ref is optional (defaults to the first of your workspaces); the " +
+		"output carries your workspaces for the selector plus that workspace's Runtimes, as list_runtimes returns them " +
+		"(agent Runtimes are never shown). Hosts that render MCP Apps show the dashboard; others receive the Runtime list."
+	descGetRuntimesMetrics = "Sample the live CPU and memory use of up to 24 Runtimes in one workspace in one call.\n\n" +
+		"workspace_ref is the workspace's slug; runtime_ids are Runtime ids from list_runtimes. Each reading carries the " +
+		"Runtime's current status, cpu_millicores and memory_mib in use against its requested cpus and memory_mb, or an " +
+		"error when the Runtime is not visible in the workspace or compute's metrics route failed. Only Runtimes you can " +
+		"see in the workspace are ever sampled. Figures come from the metrics server and can be a few seconds old."
 	descOpenContainers = "Open Foundry Containers, a browsable catalog of the Containers (runtime definitions) a Runtime " +
 		"can be provisioned from, with filter and details; selecting one puts its id in context for create_runtime. " +
 		"workspace_ref is optional and only echoed: compute's Container catalog is the same for every workspace. " +

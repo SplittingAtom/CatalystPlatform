@@ -110,6 +110,16 @@
     }
   },
   {
+    "name": "get_runtimes_metrics",
+    "description": "Sample the live CPU and memory use of up to 24 Runtimes in one workspace in one call.\n\nworkspace_ref is the workspace's slug; runtime_ids are Runtime ids from list_runtimes. Each reading carries the Runtime's current status, cpu_millicores and memory_mib in use against its requested cpus and memory_mb, or an error when the Runtime is not visible in the workspace or compute's metrics route failed. Only Runtimes you can see in the workspace are ever sampled. Figures come from the metrics server and can be a few seconds old.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    }
+  },
+  {
     "name": "hibernate_runtime",
     "description": "Hibernate a Runtime: stop it and keep its volume, so start_runtime resumes it.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes returned. For development Runtimes this is the same as stop_runtime: the pod goes, any open session in it ends. Application Runtimes cannot be hibernated (compute's 409 is passed through; use stop_runtime). Compute decides whether you may: it needs editor access to the Runtime. Hibernating a Runtime you own needs confirm_self=true, since it may be the one this session runs in; without it nothing is sent. A Runtime outside workspace_ref, or a Foundry Agent Runtime, is reported as not found and nothing is sent. Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails with a retryable error.",
     "annotations": {
@@ -200,6 +210,25 @@
     "_meta": {
       "ui": {
         "resourceUri": "ui://foundry/containers",
+        "visibility": [
+          "model",
+          "app"
+        ]
+      }
+    }
+  },
+  {
+    "name": "open_runtimes",
+    "description": "Open Foundry Runtimes, a dashboard of one workspace's deployed Runtimes with status, live CPU and memory use, and start/stop controls. workspace_ref is optional (defaults to the first of your workspaces); the output carries your workspaces for the selector plus that workspace's Runtimes, as list_runtimes returns them (agent Runtimes are never shown). Hosts that render MCP Apps show the dashboard; others receive the Runtime list.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://foundry/runtimes",
         "visibility": [
           "model",
           "app"

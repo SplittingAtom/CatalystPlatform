@@ -103,7 +103,7 @@ func TestFoundryIdentityAdvertisesToolsAndItsOwnApp(t *testing.T) {
 		} `json:"resources"`
 	}
 	_ = json.Unmarshal(list.Result, &listed)
-	wantFoundry := []string{app.ClusterStatsURI, app.ContainersURI, app.WorkspacePickerURI} // the SDK lists by URI
+	wantFoundry := []string{app.ClusterStatsURI, app.ContainersURI, app.RuntimesURI, app.WorkspacePickerURI} // the SDK lists by URI
 	if len(listed.Resources) != len(wantFoundry) {
 		t.Errorf("resources/list = %s, want exactly %v", list.Result, wantFoundry)
 	} else {
@@ -118,7 +118,7 @@ func TestFoundryIdentityAdvertisesToolsAndItsOwnApp(t *testing.T) {
 			t.Errorf("resources/read of %s succeeded on foundry: %s", uri, read.Result)
 		}
 	}
-	if id := FoundryIdentity(); !id.Apps() || len(id.Templates) != 3 {
+	if id := FoundryIdentity(); !id.Apps() || len(id.Templates) != 4 {
 		t.Errorf("FoundryIdentity() = %+v", id)
 	}
 }
