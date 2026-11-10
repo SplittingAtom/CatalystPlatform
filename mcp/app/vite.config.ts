@@ -10,6 +10,7 @@ const ENTRIES: Record<string, string> = {
   stats: "foundry-cluster-stats.html",
   containers: "foundry-containers.html",
   storage: "storage.html",
+  runtimes: "foundry-runtimes.html",
 };
 
 // One self-contained HTML file (spec M19): every script and style inlined, no

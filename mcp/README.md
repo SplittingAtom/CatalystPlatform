@@ -139,6 +139,18 @@ catalog with a filter, a details pane and a "Use in chat" button that sends ``Us
 refreshes by calling its own launch tool, so no existing tool's consent surface changed; the three lake bundles and the
 Workspace Picker bundle are byte-identical to before. Tool list: 26 (14 read-only + 12 mutations).
 
+**Runtimes MCP App** (CAT-249): `ui://foundry/runtimes` (`app/src/foundry/runtimes/`), launched by `open_runtimes` (optional
+`workspace_ref`, defaulting to the caller's first workspace; output = the caller's workspaces for the selector plus that
+workspace's Runtimes as `list_runtimes` returns them, agents hidden). The app shows each Runtime's type, status, project,
+container, live CPU and memory bars, and Start / Stop icon buttons. Live figures come from the new read tool
+`get_runtimes_metrics {workspace_ref, runtime_ids[] ≤ 24}`: one `list_runtimes` call as the visibility gate (compute's
+`GET /runtimes/{id}/metrics` has no authorization of its own), then the visible ids' metrics sections read in parallel
+(6 at a time); an id the caller cannot see is reported as not found and never requested, and one failing sample degrades
+to that reading's `error`. The app polls it every 10 s while visible. Start and Stop call the existing `start_runtime`
+and `stop_runtime` (Stop after an inline confirm, with `confirm_self=true`); a host that limits app tool calls to
+read-only tools (the Kobe allowlist) refuses those two and the app shows the host's error. Tool list: 28 (16 read-only +
+12 mutations); `resources/list` is four templates.
+
 Phase 2 (F4/F5, enabled live 2026-10-24) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true (14 tools in all): `start_runtime`,
 `stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your
 own Runtime needs `confirm_self=true`) and `create_runtime` (`development` or `application` only, never `agent` or

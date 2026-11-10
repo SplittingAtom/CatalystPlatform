@@ -1,0 +1,30 @@
+/* Foundry Runtimes (CAT-249): a workspace's Runtimes with live meters and Start / Stop. */
+.runtimes { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.runtimes .bar select { min-width: 0; max-width: 40%; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--fg); font: inherit; }
+.runtimes .bar select:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.runtimes .updated { flex: 1; text-align: right; white-space: nowrap; }
+.runtimes .ghost:disabled, .runtimes .primary:disabled { opacity: 0.5; cursor: default; }
+.runtimes .toggle { padding: 3px 8px; }
+.runtimes .toggle[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent-fg); }
+.runtimes .list { overflow: auto; max-height: 420px; }
+.runtimes td { vertical-align: middle; }
+.runtimes td.name { overflow-wrap: anywhere; min-width: 120px; }
+.runtimes td.name .badge { margin-left: 4px; }
+.runtimes td.metric { min-width: 110px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.runtimes td.actions { white-space: nowrap; }
+.runtimes td.actions .confirm { display: inline-flex; align-items: center; gap: 6px; }
+.runtimes .status-ready { color: var(--color-text-success, #15803d); border-color: currentColor; }
+.runtimes .status-stopped, .runtimes .status-paused { color: var(--fg-2); }
+.runtimes .transitional { color: var(--color-text-warning, #b45309); border-color: currentColor; }
+.runtimes .status-error { color: var(--danger); border-color: currentColor; }
+.runtimes .meter { height: 6px; margin-bottom: 2px; border-radius: 3px; background: var(--bg-2); overflow: hidden; }
+.runtimes .meter .fill { height: 100%; background: var(--fg-2); }
+.runtimes .meter .fill.warn { background: var(--color-text-warning, #d97706); }
+.runtimes .meter .fill.danger { background: var(--danger); }
+.runtimes .alert-row { display: flex; align-items: center; gap: 6px; }
+.runtimes .alert-row .error { flex: 1; }
+.runtimes .note, .runtimes .empty { margin: 10px; }
+@media (max-width: 480px) {
+  .runtimes .bar { flex-wrap: wrap; }
+  .runtimes .bar select { max-width: 100%; }
+}
