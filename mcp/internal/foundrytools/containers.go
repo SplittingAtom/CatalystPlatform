@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/app"
 )
 
 // The tool description, descListContainers, lives in descriptions.go and is
@@ -59,11 +61,47 @@ func registerContainers(r *registrar, d Deps) {
 		})
 }
 
+type openContainersArgs struct {
+	WorkspaceRef string `json:"workspace_ref,omitempty" jsonschema:"optional: the Foundry workspace slug, validated and echoed; compute's Container catalog is the same for every workspace"`
+}
+
+// containersMeta points open_containers at the Containers template (CAT-248),
+// visible to models and Apps hosts alike; the app refreshes by calling the
+// tool again with the same workspace_ref.
+func containersMeta() mcp.Meta {
+	return mcp.Meta{"ui": map[string]any{"resourceUri": app.ContainersURI, "visibility": []string{"model", "app"}}}
+}
+
+// registerOpenContainers adds open_containers (CAT-248): the Containers MCP
+// App's launch tool. Its output is list_containers' from the same one
+// upstream call; workspace_ref is optional here because the catalog is not
+// workspace-scoped.
+func registerOpenContainers(r *registrar, d Deps) {
+	addTyped(r, toolSpec{name: "open_containers", description: descOpenContainers, annotations: readOnly(), meta: containersMeta()},
+		func(ctx context.Context, req *mcp.CallToolRequest, in openContainersArgs) (*mcp.CallToolResult, ListContainersOutput, error) {
+			if in.WorkspaceRef != "" {
+				if err := checkWorkspaceRef(in.WorkspaceRef); err != nil {
+					return nil, ListContainersOutput{}, err
+				}
+			}
+			out, err := fetchContainers(ctx, req, d, in.WorkspaceRef)
+			if err != nil {
+				return nil, ListContainersOutput{}, err
+			}
+			return textResult(containersSummary(out)+" Select one in Foundry Containers for its details.", out), out, nil
+		})
+}
+
 // listContainers is GET /containers (no query; contract §6), allow-listed.
 func listContainers(ctx context.Context, req *mcp.CallToolRequest, d Deps, in listContainersArgs) (ListContainersOutput, error) {
 	if err := checkWorkspaceRef(in.WorkspaceRef); err != nil {
 		return ListContainersOutput{}, err
 	}
+	return fetchContainers(ctx, req, d, in.WorkspaceRef)
+}
+
+// fetchContainers reads and projects the catalog; workspaceRef is only echoed.
+func fetchContainers(ctx context.Context, req *mcp.CallToolRequest, d Deps, workspaceRef string) (ListContainersOutput, error) {
 	body, err := getJSON(ctx, req, d, "/containers", "/containers")
 	if err != nil {
 		return ListContainersOutput{}, err
@@ -72,7 +110,7 @@ func listContainers(ctx context.Context, req *mcp.CallToolRequest, d Deps, in li
 	if !strings.HasPrefix(strings.TrimSpace(string(body)), "[") || json.Unmarshal(body, &rows) != nil {
 		return ListContainersOutput{}, unexpected("/containers")
 	}
-	out := ListContainersOutput{WorkspaceRef: in.WorkspaceRef, Containers: []Container{}}
+	out := ListContainersOutput{WorkspaceRef: workspaceRef, Containers: []Container{}}
 	for _, raw := range rows {
 		var row map[string]any
 		if json.Unmarshal(raw, &row) != nil || row == nil {
@@ -126,7 +164,14 @@ func stringList(v any, limit int) []string {
 
 // containersSummary holds counts only (Container names are other people's text).
 func containersSummary(out ListContainersOutput) string {
+	scope := ""
+	if out.WorkspaceRef != "" {
+		scope = " to workspace " + out.WorkspaceRef
+	}
 	if out.Count == 0 {
+		if scope == "" {
+			return "No Containers listed."
+		}
 		return fmt.Sprintf("No Containers listed for workspace %s.", out.WorkspaceRef)
 	}
 	ready := 0
@@ -135,5 +180,5 @@ func containersSummary(out ListContainersOutput) string {
 			ready++
 		}
 	}
-	return fmt.Sprintf("%d Containers available to workspace %s, %d ready to provision.", out.Count, out.WorkspaceRef, ready)
+	return fmt.Sprintf("%d Containers available%s, %d ready to provision.", out.Count, scope, ready)
 }

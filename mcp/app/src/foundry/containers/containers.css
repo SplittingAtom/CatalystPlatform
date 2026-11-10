@@ -1,0 +1,22 @@
+/* Foundry Containers (CAT-248): a filterable table beside a details pane. */
+.containers .count { white-space: nowrap; }
+.containers .ghost:disabled { opacity: 0.5; cursor: default; }
+.containers .list { overflow: auto; border-right: 1px solid var(--line); min-width: 0; }
+.containers .panes { grid-template-columns: minmax(240px, 55%) 1fr; }
+.containers tbody tr { cursor: pointer; }
+.containers tbody tr:hover { background: var(--bg-2); }
+.containers tbody tr.selected { background: var(--bg-2); font-weight: var(--font-weight-medium, 500); }
+.containers tbody tr:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.containers td.name { overflow-wrap: anywhere; }
+.containers .status-ready { color: var(--color-text-success, #15803d); border-color: currentColor; }
+.containers .status-building { color: var(--color-text-warning, #b45309); border-color: currentColor; }
+.containers .status-failed { color: var(--danger); border-color: currentColor; }
+.containers dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; margin: 10px 0 0; }
+.containers dt { color: var(--fg-2); }
+.containers dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.containers dd .badge { margin-right: 4px; }
+.containers .details p { margin: 6px 0; }
+@media (max-width: 480px) {
+  .containers .list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 240px; }
+  .containers .panes { grid-template-columns: 1fr; }
+}

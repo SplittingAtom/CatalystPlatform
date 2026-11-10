@@ -50,7 +50,7 @@ of a `ui://` template → 3600000, `public`; everything else that carries cache 
 
 ## MCP Apps
 
-Three `ui://` templates are served (`resources/list`), each a single self-contained HTML file built
+Four `ui://` templates are served (`resources/list`), each a single self-contained HTML file built
 from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded with its SHA-256:
 
 | Tool | Resource | Visibility | What it does |
@@ -58,12 +58,13 @@ from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded w
 | `open_lakehouse_explorer` | `ui://catalyst/lakehouse-explorer` | model, app | Tree of catalogs → namespaces → tables/views with schema and sample rows (CAT-230/231). |
 | `open_lakehouse_picker` | `ui://catalyst/lakehouse-picker` | app only | Just the tree (no header, hint or refresh control); clicking a name sends one `ui/message` with the backticked identifier (`` `mlb.lahman.batting` ``) as text for the host to insert into its composer (CAT-241), followed by one `resource_link` (`catalyst://lakehouse/<catalog>[/<ns>[/<name>]]`, `name` = dotted identifier, `title` = last segment, `_meta["io.kobe/item-kind"]` = `catalog`/`namespace`/`table`/`view`) so hosts that render chips know the item's kind. Hosts that ignore `resource_link` still get the text. Every name is also a drag source over the bridge (CAT-247; Chromium blocks native drags out of a sandboxed frame, crbug.com/59081): after a pointer moves 6 px from its press the row captures the pointer and the app posts the Kobe host-extension notifications `kobe/notifications/drag-start` `{item, x, y}`, `drag-move` `{x, y}` (≤ 1 per frame, ≤ 30/s), `drag-end` `{x, y}` and `drag-cancel` `{}` (x/y = frame-relative clientX/clientY; `item` = `{kind, catalog, namespace?, name?, identifier, uri}`, the resource_link's facts, no drag beyond the same caps). The host draws the ghost, picks the drop target and inserts the item as if clicked; a press without a drag stays a click. |
 | `open_lake_query` | `ui://catalyst/lake-query` | model, app | SQL editor + results grid over `query_sql_readonly`. Optional `sql` opens it pre-filled and already run; the editor publishes its SQL via `ui/update-model-context` after every change of state, and accepts a host `tool-input` re-fill (CAT-242). |
+| `open_storage` | `ui://catalyst/storage` | model, app | Storage dashboard (CAT-248): bucket count, default bucket and tier coverage tiles, a table of the lake's S3 buckets (tiers, category, priority, status) and a details pane; selecting a bucket publishes it via `ui/update-model-context`. Optional `include_disabled`. The app refreshes by calling `open_storage` again; the data tool `list_storage_buckets` (GET `/storage/status` + `/storage/buckets`, allow-listed, never a credential) returns the same output for models. |
 
 A host that shows the picker in one rail and Lake Query in another routes a picker click to the
 open Lake Query app by re-sending `tool-input {sql: <context sql> + <identifier>}`; otherwise the
 click lands in the composer. Both are host decisions (Kobe: KOBE-432); the server adds no protocol.
 
-Build all three: `cd mcp/app && npm ci && npm run build` (writes `internal/app/dist/*.html` and
+Build them all: `cd mcp/app && npm ci && npm run build` (writes `internal/app/dist/*.html` and
 `*.sha256`; CI rebuilds and diffs them).
 Tool results carry none (2026-07-28).
 
@@ -128,6 +129,15 @@ backticked identifier (`` `acme` ``, `` `acme/site` ``, ``application `name` (ru
 `catalyst://foundry/…` `resource_link` carrying `io.kobe/item-kind` (`workspace`, `project`, `application`).
 `list_projects` proxies compute's membership-enforced `GET /foundry/workspaces/{ref}/projects` (the workspace's
 Forgejo repositories, impersonated for members so restricted repositories stay hidden).
+
+**Cluster Stats and Containers MCP Apps** (CAT-248): two more `ui://` templates, `ui://foundry/cluster-stats`
+(`app/src/foundry/stats/`) and `ui://foundry/containers` (`app/src/foundry/containers/`), so `resources/list` is three.
+Their launch tools are model-visible (`_meta.ui.visibility ["model", "app"]`): `open_cluster_stats` (no arguments) returns
+`get_capacity`'s output and the app renders node, CPU, memory and volume tiles with Refresh and a 15 s Auto toggle;
+`open_containers` (optional `workspace_ref`, only echoed) returns `list_containers`' output and the app shows the Container
+catalog with a filter, a details pane and a "Use in chat" button that sends ``Use Container `slug` (id `…`)``. Each app
+refreshes by calling its own launch tool, so no existing tool's consent surface changed; the three lake bundles and the
+Workspace Picker bundle are byte-identical to before. Tool list: 26 (14 read-only + 12 mutations).
 
 Phase 2 (F4/F5, enabled live 2026-10-24) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true (14 tools in all): `start_runtime`,
 `stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your

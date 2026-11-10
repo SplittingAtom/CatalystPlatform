@@ -25,6 +25,8 @@
 **Application URLs (2026-11-07, later the same day):** a read-only `get_app_url` returns where an application Runtime is served (`https://<subdomain>.app.foundry…`), who can open it (its access tier) and, once the Runtime is ready, confirms the URL with compute; `list_runtimes` and `get_runtime` now carry the same `url` on application rows. Development Runtimes are refused (their open URL carries a session credential this server never returns). The **Workspace Picker** changed behaviour (owner decision): clicking a workspace or a project only expands or collapses it, and clicking an application opens it in a new browser window (through the host's `ui/open-link` when it offers it, otherwise as a plain new-tab link, which the host's iframe sandbox must allow). Nothing is inserted into the chat any more. Tool count **24** (12 read-only + 12 mutations); the picker artifact hash changed, the three lake artifacts did not.
 
 
-**What changes for existing users:** the tool list grows from 8 to 24. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
+**Dashboards (CAT-248, pending deploy):** two read-only MCP App launch tools, `open_cluster_stats` (the cluster's node, CPU, memory and volume figures, the same as `get_capacity`) and `open_containers` (the Container catalog, the same as `list_containers`; `workspace_ref` optional). Hosts that render MCP Apps show a dashboard; everyone else gets the figures as text. Tool list 24 → 26; `resources/list` gains `ui://foundry/cluster-stats` and `ui://foundry/containers`.
+
+**What changes for existing users:** the tool list grows from 8 to 26. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
 
 **Questions / problems:** Hadron project WS, spec e369bd69 (tickets F0–F5, Phase 3: 9cdd66a6, 240d627b, 98aa26ea, b4378503; Phase 4: 524ea98b, ba749f67, 92441a34).

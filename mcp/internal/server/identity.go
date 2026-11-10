@@ -37,13 +37,14 @@ type Identity struct {
 func (id Identity) Apps() bool { return len(id.Templates) > 0 }
 
 // CatalystIdentity is catalyst-mcp's identity: the lake tools plus the lake
-// MCP Apps (Explorer, Lakehouse Picker, Lake Query).
+// MCP Apps (Explorer, Lakehouse Picker, Lake Query, Storage).
 func CatalystIdentity() Identity {
 	return Identity{Name: ServerName, Instructions: Instructions, Templates: app.Templates()}
 }
 
-// FoundryIdentity is foundry-mcp's identity: the Foundry tools plus the
-// Workspace Picker MCP App (WS 79b07e43).
+// FoundryIdentity is foundry-mcp's identity: the Foundry tools plus its MCP
+// Apps (the Workspace Picker, WS 79b07e43; Cluster Stats and Containers,
+// CAT-248).
 func FoundryIdentity() Identity {
 	return Identity{Name: FoundryServerName, Instructions: FoundryInstructions, Templates: app.FoundryTemplates()}
 }

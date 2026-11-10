@@ -56,17 +56,26 @@ type GetCapacityOutput struct {
 func registerCapacity(r *registrar, d Deps) {
 	addTyped(r, toolSpec{name: "get_capacity", description: descGetCapacity, annotations: readOnly()},
 		func(ctx context.Context, req *mcp.CallToolRequest, _ getCapacityArgs) (*mcp.CallToolResult, GetCapacityOutput, error) {
-			body, err := getJSON(ctx, req, d, "/capacity", "/capacity")
+			out, err := getCapacity(ctx, req, d)
 			if err != nil {
 				return nil, GetCapacityOutput{}, err
 			}
-			obj, err := decodeObject(body, "/capacity")
-			if err != nil {
-				return nil, GetCapacityOutput{}, err
-			}
-			out := projectCapacity(obj)
 			return textResult(capacitySummary(out), out), out, nil
 		})
+}
+
+// getCapacity is GET /capacity (contract §7), projected. Shared by
+// get_capacity and the Cluster Stats launch tool (CAT-248).
+func getCapacity(ctx context.Context, req *mcp.CallToolRequest, d Deps) (GetCapacityOutput, error) {
+	body, err := getJSON(ctx, req, d, "/capacity", "/capacity")
+	if err != nil {
+		return GetCapacityOutput{}, err
+	}
+	obj, err := decodeObject(body, "/capacity")
+	if err != nil {
+		return GetCapacityOutput{}, err
+	}
+	return projectCapacity(obj), nil
 }
 
 func projectCapacity(body map[string]any) GetCapacityOutput {

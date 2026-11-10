@@ -199,3 +199,55 @@ func TestListContainersAnnotations(t *testing.T) {
 		}
 	}
 }
+
+// CAT-248: open_containers is list_containers' output from the same one
+// call; workspace_ref is optional and only echoed.
+func TestOpenContainersWithAndWithoutAWorkspace(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		ref  string
+	}{
+		{name: "no workspace", args: map[string]any{}, ref: ""},
+		{name: "workspace echoed", args: map[string]any{"workspace_ref": "acme"}, ref: "acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeCompute(t)
+			f.replyJSON(t, "/containers", containerRows())
+			res, err := call(t, session(t, f), "open_containers", tc.args)
+			if err != nil || res.IsError {
+				t.Fatalf("open_containers: %v %s", err, resultText(res))
+			}
+			var out containersOut
+			structuredOf(t, res, &out)
+			if out.WorkspaceRef != tc.ref || out.Count != 2 || out.Containers[0]["slug"] != "jupyterlab" {
+				t.Fatalf("out = %+v", out)
+			}
+			text := resultText(res)
+			if !strings.Contains(text, "2 Containers available") || !strings.Contains(text, "1 ready") || !strings.Contains(text, "Foundry Containers") {
+				t.Errorf("summary = %s", text)
+			}
+			if (tc.ref != "") != strings.Contains(text, "workspace acme") {
+				t.Errorf("summary scope = %s", text)
+			}
+			if _, ok := out.Containers[0]["image"]; ok || strings.Contains(text, "localhost:30500") {
+				t.Errorf("image reference leaked: %s", text)
+			}
+			if reqs := f.requests(); len(reqs) != 1 || reqs[0].Path != "/containers" {
+				t.Fatalf("upstream requests = %+v", reqs)
+			}
+		})
+	}
+}
+
+func TestOpenContainersRefusesABadWorkspaceRef(t *testing.T) {
+	f := newFakeCompute(t)
+	f.replyJSON(t, "/containers", containerRows())
+	_, err := call(t, session(t, f), "open_containers", map[string]any{"workspace_ref": "Not A Slug"})
+	if err == nil || !strings.Contains(err.Error(), "workspace_ref") {
+		t.Fatalf("err = %v, want -32602 naming workspace_ref", err)
+	}
+	if len(f.requests()) != 0 {
+		t.Error("compute was called for a refused argument")
+	}
+}

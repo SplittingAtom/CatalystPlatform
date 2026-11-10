@@ -103,15 +103,22 @@ func TestFoundryIdentityAdvertisesToolsAndItsOwnApp(t *testing.T) {
 		} `json:"resources"`
 	}
 	_ = json.Unmarshal(list.Result, &listed)
-	if len(listed.Resources) != 1 || listed.Resources[0].URI != app.WorkspacePickerURI {
-		t.Errorf("resources/list = %s, want exactly %s", list.Result, app.WorkspacePickerURI)
+	wantFoundry := []string{app.ClusterStatsURI, app.ContainersURI, app.WorkspacePickerURI} // the SDK lists by URI
+	if len(listed.Resources) != len(wantFoundry) {
+		t.Errorf("resources/list = %s, want exactly %v", list.Result, wantFoundry)
+	} else {
+		for i, r := range listed.Resources {
+			if r.URI != wantFoundry[i] {
+				t.Errorf("resources/list[%d] = %s, want %s", i, r.URI, wantFoundry[i])
+			}
+		}
 	}
-	for _, uri := range []string{app.URI, app.PickerURI, app.QueryURI} {
+	for _, uri := range []string{app.URI, app.PickerURI, app.QueryURI, app.StorageURI} {
 		if read := callLegacy(t, ts.URL+"/mcp", "resources/read", map[string]any{"uri": uri}); read.Error == nil {
 			t.Errorf("resources/read of %s succeeded on foundry: %s", uri, read.Result)
 		}
 	}
-	if id := FoundryIdentity(); !id.Apps() || len(id.Templates) != 1 {
+	if id := FoundryIdentity(); !id.Apps() || len(id.Templates) != 3 {
 		t.Errorf("FoundryIdentity() = %+v", id)
 	}
 }

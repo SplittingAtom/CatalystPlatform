@@ -6,39 +6,58 @@ import (
 	"testing"
 )
 
-// WS 79b07e43 ac-2: open_workspace_picker is the only UI-bearing tool; it is
-// app-only and points at the Workspace Picker template.
-func TestOpenWorkspacePickerIsTheOnlyUITool(t *testing.T) {
-	seen := false
+// WS 79b07e43 ac-2, extended by CAT-248: the UI-bearing tools are exactly
+// the three Foundry apps, each pointing at its own template with the agreed
+// visibility; the picker stays app-only, the dashboards are model-visible.
+func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
+	want := map[string]struct {
+		uri        string
+		visibility []string
+	}{
+		"open_workspace_picker": {"ui://foundry/workspace-picker", []string{"app"}},
+		"open_cluster_stats":    {"ui://foundry/cluster-stats", []string{"model", "app"}},
+		"open_containers":       {"ui://foundry/containers", []string{"model", "app"}},
+	}
+	seen := map[string]bool{}
 	for _, tool := range listTools(t) {
 		ui, _ := tool.Meta["ui"].(map[string]any)
 		uri, hasUI := ui["resourceUri"]
-		if tool.Name != "open_workspace_picker" {
+		exp, expected := want[tool.Name]
+		if !expected {
 			if hasUI || len(tool.Meta) != 0 {
 				t.Errorf("%s carries _meta %v", tool.Name, tool.Meta)
 			}
 			continue
 		}
-		seen = true
-		if uri != "ui://foundry/workspace-picker" {
-			t.Errorf("resourceUri = %v", uri)
+		seen[tool.Name] = true
+		if uri != exp.uri {
+			t.Errorf("%s resourceUri = %v, want %s", tool.Name, uri, exp.uri)
 		}
-		if vis, _ := ui["visibility"].([]any); len(vis) != 1 || vis[0] != "app" {
-			t.Errorf("visibility = %v, want [app]", ui["visibility"])
+		vis, _ := ui["visibility"].([]any)
+		if len(vis) != len(exp.visibility) {
+			t.Errorf("%s visibility = %v, want %v", tool.Name, vis, exp.visibility)
+		} else {
+			for i, v := range exp.visibility {
+				if vis[i] != v {
+					t.Errorf("%s visibility = %v, want %v", tool.Name, vis, exp.visibility)
+				}
+			}
 		}
 		if _, flat := tool.Meta["ui/resourceUri"]; flat {
-			t.Errorf("deprecated flat _meta key emitted: %v", tool.Meta)
+			t.Errorf("%s emits the deprecated flat _meta key", tool.Name)
 		}
 		schema, _ := tool.InputSchema.(map[string]any)
 		if req, _ := schema["required"].([]any); len(req) != 0 {
-			t.Errorf("required inputs: %v", req)
+			t.Errorf("%s has required inputs: %v", tool.Name, req)
 		}
 		if tool.OutputSchema == nil || tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("outputSchema/annotations missing: %+v", tool)
+			t.Errorf("%s: outputSchema/annotations missing", tool.Name)
 		}
 	}
-	if !seen {
-		t.Fatal("open_workspace_picker not registered")
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("%s not registered with a ui resourceUri", name)
+		}
 	}
 }
 
