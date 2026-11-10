@@ -21,9 +21,9 @@ func TestEmbeddedTemplateAndHash(t *testing.T) {
 	}
 }
 
-// CAT-241 / CAT-242: three templates, each an HTML document hashed from its own bytes.
+// CAT-241 / CAT-242 / CAT-248: four lake templates, each an HTML document hashed from its own bytes.
 func TestEveryTemplateIsServedAndHashed(t *testing.T) {
-	want := []string{URI, PickerURI, QueryURI}
+	want := []string{URI, PickerURI, QueryURI, StorageURI}
 	got := Templates()
 	if len(got) != len(want) {
 		t.Fatalf("templates = %d, want %d", len(got), len(want))
@@ -48,27 +48,36 @@ func TestEveryTemplateIsServedAndHashed(t *testing.T) {
 	}
 }
 
-// WS 79b07e43: foundry-mcp's one template, hashed from its own bytes, kept
-// out of catalyst-mcp's set and findable by Lookup.
-func TestFoundryTemplateIsServedAndHashed(t *testing.T) {
+// WS 79b07e43 / CAT-248: foundry-mcp's templates, each hashed from its own
+// bytes, kept out of catalyst-mcp's set and findable by Lookup.
+func TestFoundryTemplatesAreServedAndHashed(t *testing.T) {
+	want := map[string]string{WorkspacePickerURI: "workspace-picker", ClusterStatsURI: "cluster-stats", ContainersURI: "containers"}
 	got := FoundryTemplates()
-	if len(got) != 1 || got[0].URI != WorkspacePickerURI || got[0].Name != "workspace-picker" {
+	if len(got) != len(want) {
 		t.Fatalf("foundry templates = %+v", got)
 	}
-	tpl := got[0]
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(tpl.HTML())), "<!doctype html>") {
-		t.Errorf("%s is not an HTML document: %.60q", tpl.URI, tpl.HTML())
+	lake := map[string]bool{}
+	for _, tpl := range Templates() {
+		lake[tpl.URI] = true
 	}
-	sum := sha256.Sum256([]byte(tpl.HTML()))
-	if tpl.ContentHash() != hex.EncodeToString(sum[:]) {
-		t.Errorf("%s hash mismatch", tpl.URI)
-	}
-	if found, ok := Lookup(WorkspacePickerURI); !ok || found.ContentHash() != tpl.ContentHash() {
-		t.Errorf("Lookup(%s) = %v %v", WorkspacePickerURI, found.URI, ok)
-	}
-	for _, lake := range Templates() {
-		if lake.URI == WorkspacePickerURI {
-			t.Error("the Workspace Picker is in catalyst-mcp's template set")
+	for _, tpl := range got {
+		name, ok := want[tpl.URI]
+		if !ok || tpl.Name != name {
+			t.Errorf("unexpected foundry template %s (%s)", tpl.URI, tpl.Name)
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(tpl.HTML())), "<!doctype html>") {
+			t.Errorf("%s is not an HTML document: %.60q", tpl.URI, tpl.HTML())
+		}
+		sum := sha256.Sum256([]byte(tpl.HTML()))
+		if tpl.ContentHash() != hex.EncodeToString(sum[:]) {
+			t.Errorf("%s hash mismatch", tpl.URI)
+		}
+		if found, ok := Lookup(tpl.URI); !ok || found.ContentHash() != tpl.ContentHash() {
+			t.Errorf("Lookup(%s) = %v %v", tpl.URI, found.URI, ok)
+		}
+		if lake[tpl.URI] {
+			t.Errorf("%s is in catalyst-mcp's template set", tpl.URI)
 		}
 	}
 }

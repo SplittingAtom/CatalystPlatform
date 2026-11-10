@@ -19,6 +19,14 @@ const (
 	descOpenWorkspacePicker = "Open the Workspace Picker, a compact tree of your Foundry workspaces, their Projects " +
 		"and the applications deployed in each; clicking an item inserts its identifier into the chat composer. " +
 		"Hosts that render MCP Apps show the picker; others receive the workspace list."
+	descOpenClusterStats = "Open Foundry Cluster Stats, a dashboard of the cluster's capacity: node health, CPU and memory " +
+		"in use against the cluster total, and Runtime volumes, with refresh and auto-refresh. Takes no arguments; " +
+		"the figures are get_capacity's (cluster-wide, across all tenants, cached for a few seconds). " +
+		"Hosts that render MCP Apps show the dashboard; others receive the capacity rollup."
+	descOpenContainers = "Open Foundry Containers, a browsable catalog of the Containers (runtime definitions) a Runtime " +
+		"can be provisioned from, with filter and details; selecting one puts its id in context for create_runtime. " +
+		"workspace_ref is optional and only echoed: compute's Container catalog is the same for every workspace. " +
+		"Hosts that render MCP Apps show the catalog; others receive the Container list, as list_containers returns it."
 	descListRuntimes = "List the Runtimes (workloads) in one Foundry workspace.\n\n" +
 		"workspace_ref is the workspace's slug (its Forgejo organization, for example acme). " +
 		"Each Runtime comes with its id, name, type, status, container and project_ref " +

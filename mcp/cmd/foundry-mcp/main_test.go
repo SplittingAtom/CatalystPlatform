@@ -213,14 +213,15 @@ func TestFoundryInitializeIdentity(t *testing.T) {
 	}
 }
 
-// Tool sets per MCP_FOUNDRY_ENABLE_MUTATIONS: the 10 read tools always, the
-// 4 F4 mutation tools only when it is true (its default).
+// Tool sets per MCP_FOUNDRY_ENABLE_MUTATIONS: the 14 read tools always, the
+// 12 mutation tools only when it is true (its default).
 const (
-	readTools     = "get_app_url,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_workspace_picker"
-	allTools      = "create_project,create_runtime,create_workspace,delete_runtime,deploy_runtime,get_app_url,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_workspace_picker,rollback_runtime,start_runtime,stop_runtime,update_runtime,upgrade_runtime,write_project_files"
+	readTools     = "get_app_url,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_cluster_stats,open_containers,open_workspace_picker"
+	allTools      = "create_project,create_runtime,create_workspace,delete_runtime,deploy_runtime,get_app_url,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,hibernate_runtime,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_cluster_stats,open_containers,open_workspace_picker,rollback_runtime,start_runtime,stop_runtime,update_runtime,upgrade_runtime,write_project_files"
 	mutationNames = "create_project,create_runtime,create_workspace,delete_runtime,deploy_runtime,hibernate_runtime,rollback_runtime,start_runtime,stop_runtime,update_runtime,upgrade_runtime,write_project_files"
-	// uiTool is the one tool with a _meta (the Workspace Picker's ui.resourceUri).
-	uiTool = "open_workspace_picker"
+	// uiTools are the tools with a _meta (each MCP App launch tool's
+	// ui.resourceUri): the Workspace Picker, Cluster Stats and Containers.
+	uiTools = ",open_workspace_picker,open_cluster_stats,open_containers,"
 )
 
 // TestFoundryToolsList: through the real handler, both revisions list the
@@ -277,7 +278,7 @@ func listToolsBothRevisions(t *testing.T, ts *httptest.Server) map[string][]stri
 		for _, tool := range res.Tools {
 			out[rev] = append(out[rev], tool.Name)
 			mutation := strings.Contains(","+mutationNames+",", ","+tool.Name+",")
-			if tool.Annotations.ReadOnlyHint == mutation || (len(tool.Meta) != 0) != (tool.Name == uiTool) {
+			if tool.Annotations.ReadOnlyHint == mutation || (len(tool.Meta) != 0) != strings.Contains(uiTools, ","+tool.Name+",") {
 				t.Errorf("%s %s: readOnlyHint=%v _meta=%s", rev, tool.Name, tool.Annotations.ReadOnlyHint, tool.Meta)
 			}
 		}

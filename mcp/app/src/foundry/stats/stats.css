@@ -1,0 +1,17 @@
+/* Foundry Cluster Stats (CAT-248): four capacity tiles under the shared bar. */
+.stats { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.stats .updated { flex: 1; }
+.stats .ghost:disabled { opacity: 0.5; cursor: default; }
+.stats .toggle[aria-pressed="true"] { background: var(--accent-bg); color: var(--accent-fg); }
+.stats .toggle { padding: 3px 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding: 10px; }
+.tile { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; background: var(--bg); min-width: 0; }
+.tile h3 { margin: 0 0 4px; display: flex; align-items: center; gap: 6px; }
+.tile .value { font-size: 20px; font-weight: var(--font-weight-semibold, 600); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tile .value .muted { font-size: var(--text); font-weight: normal; }
+.meter { height: 6px; margin-top: 6px; border-radius: 3px; background: var(--bg-2); overflow: hidden; }
+.meter .fill { height: 100%; background: var(--fg-2); }
+.meter .fill.warn { background: var(--color-text-warning, #d97706); }
+.meter .fill.danger { background: var(--danger); }
+.badge.down { color: var(--danger); border-color: var(--danger); }
+.unavailable { margin: 10px; }

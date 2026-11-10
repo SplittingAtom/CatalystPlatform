@@ -35,7 +35,7 @@ func TestResourcesListIsExactlyTheUITemplates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{app.QueryURI, app.URI, app.PickerURI} // the SDK lists by URI
+	want := []string{app.QueryURI, app.URI, app.PickerURI, app.StorageURI} // the SDK lists by URI
 	if len(res.Resources) != len(want) {
 		t.Fatalf("resources = %+v", res.Resources)
 	}
@@ -167,10 +167,10 @@ func TestUIExtensionIsAdvertised(t *testing.T) {
 	}
 }
 
-// WS 79b07e43: the Foundry identity serves exactly the Workspace Picker
-// template, reads it back content-addressed, and knows nothing of the lake
-// templates.
-func TestFoundryIdentityServesOnlyTheWorkspacePicker(t *testing.T) {
+// WS 79b07e43, extended by CAT-248: the Foundry identity serves exactly its
+// own templates (Cluster Stats, Containers, Workspace Picker), reads them back
+// content-addressed, and knows nothing of the lake templates.
+func TestFoundryIdentityServesOnlyItsOwnTemplates(t *testing.T) {
 	srv := NewServer(FoundryIdentity(), "test", discardLogger())
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(context.Background(), st, nil); err != nil {
@@ -185,8 +185,14 @@ func TestFoundryIdentityServesOnlyTheWorkspacePicker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Resources) != 1 || res.Resources[0].URI != app.WorkspacePickerURI || res.Resources[0].MIMEType != app.MIMEType {
+	wantFoundry := []string{app.ClusterStatsURI, app.ContainersURI, app.WorkspacePickerURI} // the SDK lists by URI
+	if len(res.Resources) != len(wantFoundry) {
 		t.Fatalf("foundry resources = %+v", res.Resources)
+	}
+	for i, r := range res.Resources {
+		if r.URI != wantFoundry[i] || r.MIMEType != app.MIMEType {
+			t.Fatalf("foundry resource %d = %+v, want %s", i, r, wantFoundry[i])
+		}
 	}
 	if ext, ok := cs.InitializeResult().Capabilities.Extensions["io.modelcontextprotocol/ui"]; !ok {
 		t.Errorf("ui extension not advertised: %v", ext)

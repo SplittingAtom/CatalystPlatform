@@ -1,7 +1,7 @@
 // Package app embeds the MCP App templates (spec M11, M19). catalyst-mcp
-// serves the Lakehouse Explorer (CAT-230/231), the Lakehouse Picker (CAT-241)
-// and Lake Query (CAT-242); foundry-mcp serves the Workspace Picker (WS
-// 79b07e43). Each dist/*.html is the single-file build of mcp/app; its
+// serves the Lakehouse Explorer (CAT-230/231), the Lakehouse Picker (CAT-241),
+// Lake Query (CAT-242) and Storage (CAT-248); foundry-mcp serves the Workspace
+// Picker (WS 79b07e43), Cluster Stats and Containers (CAT-248). Each dist/*.html is the single-file build of mcp/app; its
 // SHA-256 is computed from the embedded bytes, so the hash surfaced in
 // resources/read can never drift from what is served.
 package app
@@ -25,6 +25,17 @@ const QueryURI = "ui://catalyst/lake-query"
 // (WS 79b07e43), served by foundry-mcp only.
 const WorkspacePickerURI = "ui://foundry/workspace-picker"
 
+// StorageURI is the Catalyst Storage dashboard's template resource (CAT-248).
+const StorageURI = "ui://catalyst/storage"
+
+// ClusterStatsURI is the Foundry Cluster Stats dashboard's template resource
+// (CAT-248), served by foundry-mcp only.
+const ClusterStatsURI = "ui://foundry/cluster-stats"
+
+// ContainersURI is the Foundry Containers app's template resource (CAT-248),
+// served by foundry-mcp only.
+const ContainersURI = "ui://foundry/containers"
+
 // MIMEType is the MCP Apps HTML profile.
 const MIMEType = "text/html;profile=mcp-app"
 
@@ -39,6 +50,15 @@ var queryHTML string
 
 //go:embed dist/workspace-picker.html
 var workspacePickerHTML string
+
+//go:embed dist/storage.html
+var storageHTML string
+
+//go:embed dist/foundry-cluster-stats.html
+var clusterStatsHTML string
+
+//go:embed dist/foundry-containers.html
+var containersHTML string
 
 // Template is one embedded MCP App: its resource identity and content.
 type Template struct {
@@ -71,6 +91,9 @@ var templates = []Template{
 	{URI: QueryURI, Name: "lake-query", Title: "Lake Query",
 		Description: "SQL editor and results panel over the lake's read-only query path (MCP App).",
 		html:        queryHTML, hash: hashOf(queryHTML)},
+	{URI: StorageURI, Name: "storage", Title: "Catalyst Storage",
+		Description: "Storage dashboard: the lake's S3 buckets with their tiers, status and routing, and which quality tiers are covered (MCP App).",
+		html:        storageHTML, hash: hashOf(storageHTML)},
 }
 
 // foundryTemplates are the templates foundry-mcp serves.
@@ -78,6 +101,12 @@ var foundryTemplates = []Template{
 	{URI: WorkspacePickerURI, Name: "workspace-picker", Title: "Workspace Picker",
 		Description: "Compact tree of your Foundry workspaces, their projects and the applications deployed in each; clicking an item inserts its identifier into the chat composer (MCP App).",
 		html:        workspacePickerHTML, hash: hashOf(workspacePickerHTML)},
+	{URI: ClusterStatsURI, Name: "cluster-stats", Title: "Foundry Cluster Stats",
+		Description: "Cluster dashboard: node health, CPU and memory in use against the cluster total, and Runtime volumes, with refresh (MCP App).",
+		html:        clusterStatsHTML, hash: hashOf(clusterStatsHTML)},
+	{URI: ContainersURI, Name: "containers", Title: "Foundry Containers",
+		Description: "The Container catalog a Runtime can be provisioned from: status, supported Runtime types and ports, with filter and details (MCP App).",
+		html:        containersHTML, hash: hashOf(containersHTML)},
 }
 
 // Templates lists every template catalyst-mcp serves, in registration order.

@@ -111,6 +111,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerPicker(r, d, nsCache)
 	registerLakeQuery(r, d)
 	registerPreview(r, d)
+	registerStorage(r, d)
 	return slices.Clone(r.names)
 }
 

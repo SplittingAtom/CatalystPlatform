@@ -314,10 +314,10 @@ func TestMutationToolsAreBehindTheKillSwitch(t *testing.T) {
 			t.Errorf("%s missing with mutations enabled", name)
 		}
 	}
-	if len(off) != 12 || len(on) != 24 {
-		t.Fatalf("tools off=%d on=%d, want 12 and 24", len(off), len(on))
+	if len(off) != 14 || len(on) != 26 {
+		t.Fatalf("tools off=%d on=%d, want 14 and 26", len(off), len(on))
 	}
-	if got := Register(newBareServer(), Deps{}); len(got) != 12 {
+	if got := Register(newBareServer(), Deps{}); len(got) != 14 {
 		t.Fatalf("Register without mutations returned %v", got)
 	}
 }

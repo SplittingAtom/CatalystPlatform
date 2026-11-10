@@ -163,6 +163,15 @@ Answered 2026-10-18 (CAT-230): explorer totals = catalogs + namespaces only (one
 | 0 (2026-10-19T01:35Z) | 15m | 0.0 | 0 | 2 | (API-wide 0.364 s: not comparable, see CAT-237) | — | 378 | only checker traffic so far |
 | 0 (2026-10-19T02:30Z) | 1h | 0.0 (394 req; 4 upstream_4xx excluded) | 0 | 6 | query/sql 4.71 (6.65) ✓; schema 0.49 (0.50) ✓; **namespaces 2.33 (0.99) ⚠; auth/introspect 2.20 (0.49) ⚠** | 62 | 1458 | Kobe test: 180 describe_table + 15 query_sql_readonly; 0 panics, 0 gate 503s. ⚠ rows are API-wide, not from Go (Go makes ~29/1758 introspects/h); likely the CAT-237 load. Watch |
 
+## 2026-11-10 — Storage MCP App + storage tools (CAT-248, branch `feat/mcp-apps-dashboards`)
+
+Owner ask: MCP-UI dashboards for Foundry cluster stats, Catalyst Storage and Foundry Containers (one ticket, CAT-248; the Foundry half is in `docs/mcp/foundry/RUN-LEDGER.md`).
+
+- catalyst-mcp: `list_storage_buckets` (model+app; GET `/storage/status` + `/storage/buckets?include_disabled=`; allow-listed projection, UUID/token validation, control characters stripped, 200-bucket cap; credentials never read) and the launch tool `open_storage` (`_meta.ui` → `ui://catalyst/storage`, model+app, optional `include_disabled`). `tools/list` 25 → **27**; `resources/list` 3 → **4**. Per-bucket size/object counts were dropped from the plan: the REST layer's `BucketMetrics` is a placeholder of zeros (`core/storage_repository.py:_get_bucket_metrics_quick`).
+- App `mcp/app/src/storage/` (264,129 B, sha `537e034e…`): tiles (buckets, default, tier coverage badges), bucket table, details pane, Show-disabled toggle, Refresh; publishes an overview context after every load and the bucket on selection. The three lake bundles rebuilt byte-identical (explorer `27bf8edd…`, picker `a22b2cf5…`, lake-query `00af3056…`), so pinned hosts keep their hashes.
+- Verified: `go test ./...` + `-race` on the changed packages, vitest 173/173 (21 files), `check-artifact` ok ×7, `tsc` clean. Live from a local binary against the production API as admin@: tools/list 27, resources/list 4, `resources/read` sha == committed, `open_storage` → 4 buckets (bronze/silver/gold/sandbox all covered, no default bucket flagged live), `include_disabled` → 5; no credential field in any output. Host-level render pass: `docs/mcp/evidence/cat-248.md`.
+- Rollout notes (not deployed by this entry): `tools/list` grows to 27 on the public `/mcp`, so Kobe's connector probe shows two new tools and needs a re-pin (KOBE-431/430 still mean the hourly probe cannot see them on its own); Foundry agent connections need a Recheck. Deploy = rebuild `localhost:30500/catalyst/mcp` from `mcp/` and set the digest on `deployment/mcp` (2 replicas; rollback digest `0d6e9345…`).
+
 ## Follow-ups
 
 - ~~CAT-219: upstream `Transport` timeouts~~ done (dial 5 s, TLS 5 s, response-header = proxy timeout). Revisit the server-wide `WriteTimeout` (proxy timeout + 15 s) if any response ever streams longer than one tool call (go-reviewer M1/L7).

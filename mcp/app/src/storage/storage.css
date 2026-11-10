@@ -1,0 +1,28 @@
+/* Catalyst Storage (CAT-248): app-only styles, so shared bundles stay unchanged. */
+.storage { display: flex; flex-direction: column; height: 100vh; min-height: 460px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.storage .pad { margin: 10px 12px; }
+.storage .ghost:disabled { opacity: 0.5; cursor: default; }
+.storage .toggle { padding: 3px 8px; border: 1px solid var(--line); }
+.storage .toggle.on { background: var(--accent-bg); color: var(--accent-fg); border-color: var(--accent-bg); }
+.storage .tiles { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; border-bottom: 1px solid var(--line); }
+.storage .tile { display: flex; flex-direction: column; gap: 2px; min-width: 110px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.storage .tile-wide { flex: 1; }
+.storage .tile-value { font-size: var(--font-text-md-size, 15px); overflow-wrap: anywhere; }
+.storage .badges { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.storage .badge.covered, .storage .badge.status-active { color: var(--color-text-success, #15803d); border-color: currentColor; }
+.storage .badge.uncovered, .storage .badge.status-disabled { color: var(--danger); border-color: currentColor; }
+.storage .panes { grid-template-columns: minmax(240px, 58%) 1fr; }
+.storage .list { overflow: auto; border-right: 1px solid var(--line); min-width: 0; }
+.storage .bucket-row { cursor: pointer; }
+.storage .bucket-row:hover, .storage .bucket-row.selected { background: var(--bg-2); }
+.storage .bucket-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.storage .star { color: var(--fg-2); }
+.storage .props { margin: 8px 0; }
+.storage .prop { display: grid; grid-template-columns: 130px 1fr; gap: 8px; padding: 2px 0; }
+.storage .prop dt, .storage .prop dd { margin: 0; overflow-wrap: anywhere; }
+.storage .description { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .storage { height: auto; }
+  .storage .panes { grid-template-columns: 1fr; }
+  .storage .list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 260px; }
+}

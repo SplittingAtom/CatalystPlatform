@@ -7,6 +7,9 @@ const ENTRIES: Record<string, string> = {
   picker: "lakehouse-picker.html",
   query: "lake-query.html",
   workspace: "workspace-picker.html",
+  stats: "foundry-cluster-stats.html",
+  containers: "foundry-containers.html",
+  storage: "storage.html",
 };
 
 // One self-contained HTML file (spec M19): every script and style inlined, no

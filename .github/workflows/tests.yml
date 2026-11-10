@@ -75,7 +75,7 @@ jobs:
       # their SHA-256 byte for byte.
       # check-artifact.mjs fails the build over 300 KB or on any loading
       # construct or URL outside its allowlist (spec M19).
-      - name: MCP Apps (explorer, picker, lake-query, workspace-picker)
+      - name: MCP Apps (explorer, picker, lake-query, storage, workspace-picker, cluster-stats, containers)
         working-directory: mcp/app
         env:
           NPM_CONFIG_UPDATE_NOTIFIER: "false"

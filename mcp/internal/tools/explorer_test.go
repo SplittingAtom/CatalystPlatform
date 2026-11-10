@@ -35,7 +35,7 @@ func TestOpenLakehouseExplorerListing(t *testing.T) {
 	t.Fatal("open_lakehouse_explorer not registered")
 }
 
-// The UI-bearing tools are exactly the three apps (CAT-230, CAT-241, CAT-242),
+// The UI-bearing tools are exactly the four apps (CAT-230, CAT-241, CAT-242, CAT-248),
 // each pointing at its own served template with the agreed visibility.
 func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 	want := map[string]struct {
@@ -45,6 +45,7 @@ func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 		"open_lakehouse_explorer": {"ui://catalyst/lakehouse-explorer", []string{"model", "app"}},
 		"open_lakehouse_picker":   {"ui://catalyst/lakehouse-picker", []string{"app"}},
 		"open_lake_query":         {"ui://catalyst/lake-query", []string{"model", "app"}},
+		"open_storage":            {"ui://catalyst/storage", []string{"model", "app"}},
 	}
 	seen := map[string]bool{}
 	for _, tool := range listTools(t) {
