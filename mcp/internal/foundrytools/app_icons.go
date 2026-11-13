@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -47,8 +48,10 @@ const (
 var (
 	dnsLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	linkTagPattern  = regexp.MustCompile(`(?i)<link\b[^>]*>`)
-	relPattern      = regexp.MustCompile(`(?i)\brel=["']([^"']*)["']`)
-	hrefPattern     = regexp.MustCompile(`(?i)\bhref=["']([^"']+)["']`)
+	// Attribute values are matched by their own quote, so an inline SVG
+	// (href="data:image/svg+xml,%3Csvg xmlns='...'") is not cut at the inner '.
+	relPattern      = regexp.MustCompile(`(?i)\brel=(?:"([^"]*)"|'([^']*)')`)
+	hrefPattern     = regexp.MustCompile(`(?i)\bhref=(?:"([^"]+)"|'([^']+)')`)
 	dataIconPattern = regexp.MustCompile(`^data:(image/[a-z0-9.+-]+);base64,[A-Za-z0-9+/]+={0,2}$`)
 )
 
@@ -195,11 +198,7 @@ func (f *IconFetcher) fetch(ctx context.Context, base string) string {
 	case href == "":
 		return ""
 	case strings.HasPrefix(href, "data:"):
-		if len(href) <= base64.StdEncoding.EncodedLen(iconMaxBytes)+64 && dataIconPattern.MatchString(href) &&
-			iconTypes[strings.ToLower(dataIconPattern.FindStringSubmatch(href)[1])] {
-			return href
-		}
-		return ""
+		return inlineDataIcon(href)
 	case strings.Contains(href, "://"):
 		return "" // an absolute URL elsewhere: never fetched
 	}
@@ -210,17 +209,41 @@ func (f *IconFetcher) fetch(ctx context.Context, base string) string {
 	return asDataURI(body, kind)
 }
 
+// inlineDataIcon accepts a page-declared data: icon: a well-formed base64
+// image as is, or a URL-encoded SVG (data:image/svg+xml,<percent-encoded>),
+// decoded and re-encoded as base64. Anything else is "".
+func inlineDataIcon(href string) string {
+	if len(href) > 3*iconMaxBytes+64 {
+		return ""
+	}
+	if m := dataIconPattern.FindStringSubmatch(href); m != nil {
+		if len(href) <= base64.StdEncoding.EncodedLen(iconMaxBytes)+64 && iconTypes[strings.ToLower(m[1])] {
+			return href
+		}
+		return ""
+	}
+	header, payload, ok := strings.Cut(href, ",")
+	if !ok || !strings.EqualFold(strings.TrimSuffix(strings.TrimSuffix(header, ";utf8"), ";charset=utf-8"), "data:image/svg+xml") {
+		return ""
+	}
+	svg, err := url.PathUnescape(payload)
+	if err != nil {
+		return ""
+	}
+	return asDataURI([]byte(svg), "image/svg+xml")
+}
+
 // declaredIcon is the href of the first <link> whose rel has the exact token
 // "icon" ("icon", "shortcut icon"); apple-touch-icon and mask-icon are other
 // tokens (often a monochrome or oversized image) and are skipped.
 func declaredIcon(page string) string {
 	for _, tag := range linkTagPattern.FindAllString(page, 64) {
 		rel := relPattern.FindStringSubmatch(tag)
-		if rel == nil || !hasToken(rel[1], "icon") {
+		if rel == nil || !hasToken(rel[1]+rel[2], "icon") {
 			continue
 		}
 		if href := hrefPattern.FindStringSubmatch(tag); href != nil {
-			return strings.TrimSpace(href[1])
+			return strings.TrimSpace(href[1] + href[2])
 		}
 	}
 	return ""

@@ -219,6 +219,10 @@ func TestIconFetcherRefusesUnsafeOrOversizeIcons(t *testing.T) {
 		"/abs-href/":                html(`<link rel="icon" href="https://evil.example/x.png">`),
 		"/data-html/":               html(`<link rel="icon" href="data:text/html;base64,PHNjcmlwdD4=">`),
 		"/data-png/":                html(`<link rel="icon" href="data:image/png;base64,iVBORw0KGgo=">`),
+		// An inline URL-encoded SVG with single quotes inside a double-quoted
+		// href (the AutoML Studio page does this; the portal BFF truncates it).
+		"/data-svg/": html(`<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E">`),
+		"/data-txt/": html(`<link rel="icon" href="data:text/html,%3Cscript%3E">`),
 		// apple-touch-icon / mask-icon come first and must be skipped for rel="shortcut icon".
 		"/rel-tokens/": html(`<link rel="apple-touch-icon" href="/touch.png"><link rel="mask-icon" href="/mask.svg">` +
 			`<link href="/real.png" rel="shortcut icon">`),
@@ -235,6 +239,8 @@ func TestIconFetcherRefusesUnsafeOrOversizeIcons(t *testing.T) {
 		"html-favicon": "", "oversize": "", "abs-href": "", "data-html": "", "redirect-out": "",
 		"data-png":   "data:image/png;base64,iVBORw0KGgo=",
 		"rel-tokens": "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(pngBytes)),
+		"data-svg":   "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte("<svg xmlns='http://www.w3.org/2000/svg'></svg>")),
+		"data-txt":   "",
 	} {
 		if got := f.Icon(ctx, Runtime{ID: slug + "-id", Status: "ready", Slug: slug}); got != want {
 			t.Errorf("%s: icon = %.60q, want %q", slug, got, want)
