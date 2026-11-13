@@ -92,6 +92,7 @@ func newHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Reg
 		EnableMutations: cfg.Foundry.EnableMutations,
 		GitBaseURL:      cfg.Foundry.GitBaseURL,
 		AppsBaseDomain:  cfg.Foundry.AppsBaseDomain,
+		Icons:           foundrytools.NewIconFetcher(cfg.Foundry.WorkspaceNSPrefix),
 		LogTailLines:    cfg.Foundry.LogTailLines,
 		LogMaxBytes:     cfg.Foundry.LogMaxBytes,
 	})

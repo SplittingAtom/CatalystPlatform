@@ -32,6 +32,14 @@ const (
 		"Runtime's current status, cpu_millicores and memory_mib in use against its requested cpus and memory_mb, or an " +
 		"error when the Runtime is not visible in the workspace or compute's metrics route failed. Only Runtimes you can " +
 		"see in the workspace are ever sampled. Figures come from the metrics server and can be a few seconds old."
+	descOpenApplicationPicker = "Open the Application Picker, a list of every Foundry application deployed in your " +
+		"workspaces, each shown with its logo and name; clicking a ready application opens it in a new browser tab. " +
+		"Takes no arguments. The output lists each application's name, workspace, project, status and https URL " +
+		"(ready ones first; agent Runtimes are never shown). Hosts that render MCP Apps show the picker; others " +
+		"receive the application list."
+	descGetAppIcons = "The favicons of the ready applications open_application_picker lists, as data: URIs, for " +
+		"the Application Picker app to draw (app-only: answers can run to a few MB of base64). Takes no arguments; " +
+		"applications without an icon are left out."
 	descOpenContainers = "Open Foundry Containers, a browsable catalog of the Containers (runtime definitions) a Runtime " +
 		"can be provisioned from, with filter and details; selecting one puts its id in context for create_runtime. " +
 		"workspace_ref is optional and only echoed: compute's Container catalog is the same for every workspace. " +

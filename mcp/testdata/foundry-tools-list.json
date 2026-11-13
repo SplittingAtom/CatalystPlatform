@@ -50,6 +50,23 @@
     }
   },
   {
+    "name": "get_app_icons",
+    "description": "The favicons of the ready applications open_application_picker lists, as data: URIs, for the Application Picker app to draw (app-only: answers can run to a few MB of base64). Takes no arguments; applications without an icon are left out.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "_meta": {
+      "ui": {
+        "visibility": [
+          "app"
+        ]
+      }
+    }
+  },
+  {
     "name": "get_app_url",
     "description": "Get the URL where an application Runtime is served.\n\nworkspace_ref is the workspace's slug and runtime_id the id list_runtimes or create_runtime returned. Application Runtimes only: the URL is https://\u003csubdomain\u003e.\u003capps domain\u003e; when the Runtime is ready the server confirms it with compute (verified=true), otherwise it is where the app will be once ready. access says who can open it (private: the owner; workspace: members after signing in to Catalyst; authenticated: any Catalyst login; public: anyone). Development Runtimes are refused: they open through the portal with a session credential this server never returns. A Runtime outside workspace_ref, or an Agent Runtime, is reported as not found.",
     "annotations": {
@@ -177,6 +194,25 @@
       "idempotentHint": true,
       "openWorldHint": false,
       "readOnlyHint": true
+    }
+  },
+  {
+    "name": "open_application_picker",
+    "description": "Open the Application Picker, a list of every Foundry application deployed in your workspaces, each shown with its logo and name; clicking a ready application opens it in a new browser tab. Takes no arguments. The output lists each application's name, workspace, project, status and https URL (ready ones first; agent Runtimes are never shown). Hosts that render MCP Apps show the picker; others receive the application list.",
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://foundry/application-picker",
+        "visibility": [
+          "model",
+          "app"
+        ]
+      }
     }
   },
   {

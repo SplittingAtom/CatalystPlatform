@@ -2,9 +2,9 @@
   "name": "catalyst-mcp-apps",
   "private": true,
   "type": "module",
-  "description": "Catalyst MCP Apps (Lakehouse Explorer, Lakehouse Picker, Lake Query, Storage) and Foundry MCP Apps (Workspace Picker, Cluster Stats, Containers, Runtimes), each built to one self-contained HTML file embedded by catalyst-mcp / foundry-mcp",
+  "description": "Catalyst MCP Apps (Lakehouse Explorer, Lakehouse Picker, Lake Query, Storage) and Foundry MCP Apps (Workspace Picker, Cluster Stats, Containers, Runtimes, Application Picker), each built to one self-contained HTML file embedded by catalyst-mcp / foundry-mcp",
   "scripts": {
-    "build": "tsc --noEmit && npm run build:explorer && npm run build:picker && npm run build:query && npm run build:workspace && npm run build:stats && npm run build:containers && npm run build:storage && npm run build:runtimes && node scripts/check-artifact.mjs",
+    "build": "tsc --noEmit && npm run build:explorer && npm run build:picker && npm run build:query && npm run build:workspace && npm run build:stats && npm run build:containers && npm run build:storage && npm run build:runtimes && npm run build:apps && node scripts/check-artifact.mjs",
     "build:explorer": "APP=explorer vite build",
     "build:picker": "APP=picker vite build",
     "build:query": "APP=query vite build",
@@ -13,6 +13,7 @@
     "build:containers": "APP=containers vite build",
     "build:storage": "APP=storage vite build",
     "build:runtimes": "APP=runtimes vite build",
+    "build:apps": "APP=apps vite build",
     "test": "vitest run"
   },
   "dependencies": {

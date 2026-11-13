@@ -7,7 +7,7 @@ import (
 )
 
 // WS 79b07e43 ac-2, extended by CAT-248/249: the UI-bearing tools are exactly
-// the four Foundry apps, each pointing at its own template with the agreed
+// the five Foundry apps (and the Application Picker's app-only icon tool), each pointing at its own template with the agreed
 // visibility; the picker stays app-only, the dashboards are model-visible.
 func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 	want := map[string]struct {
@@ -18,6 +18,10 @@ func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 		"open_cluster_stats":    {"ui://foundry/cluster-stats", []string{"model", "app"}},
 		"open_containers":       {"ui://foundry/containers", []string{"model", "app"}},
 		"open_runtimes":         {"ui://foundry/runtimes", []string{"model", "app"}},
+		// CAT-250: the Application Picker's launch tool, plus its app-only
+		// icon tool (a _meta.ui with visibility but no template).
+		"open_application_picker": {"ui://foundry/application-picker", []string{"model", "app"}},
+		"get_app_icons":           {"", []string{"app"}},
 	}
 	seen := map[string]bool{}
 	for _, tool := range listTools(t) {
@@ -31,7 +35,7 @@ func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 			continue
 		}
 		seen[tool.Name] = true
-		if uri != exp.uri {
+		if (exp.uri == "" && hasUI) || (exp.uri != "" && uri != exp.uri) {
 			t.Errorf("%s resourceUri = %v, want %s", tool.Name, uri, exp.uri)
 		}
 		vis, _ := ui["visibility"].([]any)

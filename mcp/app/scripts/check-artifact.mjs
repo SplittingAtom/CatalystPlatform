@@ -14,6 +14,7 @@ const DIST = join(here, "../../internal/app/dist");
 const ARTIFACTS = [
   "lakehouse-explorer.html", "lakehouse-picker.html", "lake-query.html", "storage.html",
   "workspace-picker.html", "foundry-cluster-stats.html", "foundry-containers.html", "foundry-runtimes.html",
+  "application-picker.html",
 ];
 const SOURCE = join(here, "../src");
 

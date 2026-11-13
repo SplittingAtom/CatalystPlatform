@@ -151,6 +151,31 @@ and `stop_runtime` (Stop after an inline confirm, with `confirm_self=true`); a h
 read-only tools (the Kobe allowlist) refuses those two and the app shows the host's error. Tool list: 28 (16 read-only +
 12 mutations); `resources/list` is four templates.
 
+**Application Picker MCP App** (CAT-250): `ui://foundry/application-picker` (`app/src/foundry/apps/`), the MCP form of the
+portal's `/apps` launcher. `open_application_picker` (no arguments, read-only, visibility `["model", "app"]`) lists every
+application Runtime across the caller's workspaces: `list_workspaces`, then each workspace's
+`GET /foundry/workspaces/{ref}/runtimes`, keeping only `application` Runtimes (6 at a time, at most 50 workspaces, never
+`?all=true`). Each row
+has the launcher's display name (the label after `--`), workspace, project, status and `https://<subdomain>.<apps domain>`
+URL, with ready apps first. A workspace that fails to list is reported in `errors`, and the rest are still listed. The launch
+result carries no icons. The app then calls `get_app_icons` (no arguments, read-only, app-only `_meta.ui.visibility ["app"]`,
+no template), which re-lists the same way and fetches the favicons of the first 100 ready apps **in-cluster** from
+`http://ws-<slug>.<prefix><slug>.svc.cluster.local:80`: `/favicon.ico`, then the root page's `<link rel="icon">` (exact
+`icon` token, so `apple-touch-icon` and `mask-icon` are skipped). It is the same approach as the portal BFF
+(`services/workspaces/app/routes/apps_launcher.py`), because the public app hosts sit behind forward-auth. The namespace is
+**derived** from the slug as compute names it (`core/compute/names.py`; prefix `MCP_FOUNDRY_WORKSPACE_NS_PREFIX`, default
+`catalyst-ws-`), because compute withholds `namespace` from a teammate's row (`foundry_projection.py`), and it never leaves
+the fetcher. Hardening: slugs are validated and the derived namespace must be a DNS label, redirects may not leave the
+app's host, no HTTP proxy is used, only image types are inlined (≤ 96 KiB each, 2 MiB per answer), a page's absolute-URL
+icon is never fetched, and a page's `data:` icon must be a well-formed base64 image. One call has an 8 s budget (6
+fetches at a time). Results are cached per Runtime (hits 10 min, misses 1 min), and concurrent requests for one app share
+one fetch. The app shows one row per
+application: logo (or the launcher's monogram), then name. Clicking a ready app opens it in a new tab through
+`ui/open-link`, or through a plain `target=_blank` anchor when the host has no open-link support. Non-ready apps are
+dimmed with their status and do not open. Tool list: 30 (18 read-only + 12 mutations); `resources/list` is five templates.
+**Kobe:** Kobe does not implement `ui/open-link` (SPEC §8 item 6 denies it) and its app frame is sandboxed
+`allow-scripts` only, so in Kobe a click opens nothing until Kobe allows one of the two.
+
 Phase 2 (F4/F5, enabled live 2026-10-24) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true (14 tools in all): `start_runtime`,
 `stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your
 own Runtime needs `confirm_self=true`) and `create_runtime` (`development` or `application` only, never `agent` or

@@ -44,7 +44,7 @@ func CatalystIdentity() Identity {
 
 // FoundryIdentity is foundry-mcp's identity: the Foundry tools plus its MCP
 // Apps (the Workspace Picker, WS 79b07e43; Cluster Stats and Containers,
-// CAT-248; Runtimes, CAT-249).
+// CAT-248; Runtimes, CAT-249; Application Picker, CAT-250).
 func FoundryIdentity() Identity {
 	return Identity{Name: FoundryServerName, Instructions: FoundryInstructions, Templates: app.FoundryTemplates()}
 }
