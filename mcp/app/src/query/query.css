@@ -10,3 +10,10 @@
 .query .results .grid-wrap { max-height: none; }
 .query .primary:disabled, .query .ghost:disabled { opacity: 0.5; cursor: default; }
 .query .meta { display: flex; gap: 12px; margin: 0 0 6px; }
+
+/* Fit (sizing.ts): a frame that grows with the app up to the host's maxHeight
+   (Kobe's chat cards). Size to content between the 460px floor and that cap;
+   past the cap the results scroll and the editor keeps its size. */
+:root[data-sizing="fit"] .query:not(.is-fullscreen) { height: auto; max-height: var(--frame-max-height); }
+:root[data-sizing="fit"] .query:not(.is-fullscreen) .editor { flex: none; }
+:root[data-sizing="fit"] .query:not(.is-fullscreen) .results { flex: 1 1 auto; }
