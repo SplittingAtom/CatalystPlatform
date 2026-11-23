@@ -173,6 +173,23 @@ impl RestCatalogClient {
         })
     }
 
+    /// Build the client from config plus `ICEBERG_SERVICE_TOKEN`.
+    ///
+    /// When the env var holds a service-account key (sk_live_), every catalog
+    /// request authenticates as that service identity and the caller's
+    /// credential is never forwarded (CAT-217 option b): callers then need no
+    /// catalog or storage rights of their own, and Shield still evaluates the
+    /// caller. Unset/empty keeps the legacy behavior (forward the caller).
+    pub fn from_config_and_env(config: &CatalogConfig) -> Result<Self> {
+        match std::env::var("ICEBERG_SERVICE_TOKEN") {
+            Ok(t) if !t.trim().is_empty() => {
+                tracing::info!("Iceberg catalog: loading tables with the service identity");
+                Self::with_token(config, t.trim().to_string())
+            }
+            _ => Self::new(config),
+        }
+    }
+
     /// Create a new REST catalog client with a service token for authentication.
     pub fn with_token(config: &CatalogConfig, token: String) -> Result<Self> {
         let mut client = Self::new(config)?;
@@ -190,7 +207,8 @@ impl RestCatalogClient {
         self.build_request_with_token(method, url, None)
     }
 
-    /// Build a request with a specific token (overrides service token).
+    /// Build a request authenticated as the service identity when one is
+    /// configured, otherwise as the caller (`token`).
     fn build_request_with_token(
         &self,
         method: reqwest::Method,
@@ -198,8 +216,7 @@ impl RestCatalogClient {
         token: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let mut request = self.client.request(method, url);
-        // Use provided token or fall back to service token
-        let auth_token = token.map(String::from).or_else(|| self.service_token.clone());
+        let auth_token = self.service_token.clone().or_else(|| token.map(String::from));
         if let Some(t) = auth_token {
             request = request.header("Authorization", format!("Bearer {}", t));
         }
@@ -418,5 +435,43 @@ mod tests {
     fn test_missing_credentials() {
         let config = HashMap::new();
         assert!(RestCatalogClient::extract_s3_credentials(&config).is_none());
+    }
+}
+
+#[cfg(test)]
+mod service_identity_tests {
+    use super::RestCatalogClient;
+    use crate::config::CatalogConfig;
+
+    fn cfg() -> CatalogConfig {
+        CatalogConfig {
+            rest_uri: "http://api:8000/v1/catalyst".into(),
+            prefix: "catalyst".into(),
+            timeout_seconds: 5,
+        }
+    }
+
+    fn auth_header(c: &RestCatalogClient, caller: Option<&str>) -> Option<String> {
+        let req = c
+            .build_request_with_token(reqwest::Method::GET, "http://api:8000/x", caller)
+            .build()
+            .unwrap();
+        req.headers()
+            .get("Authorization")
+            .map(|v| v.to_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn service_identity_replaces_the_caller_credential() {
+        let c = RestCatalogClient::with_token(&cfg(), "sk_live_service".into()).unwrap();
+        assert_eq!(auth_header(&c, Some("pk_live_caller")).as_deref(), Some("Bearer sk_live_service"));
+        assert_eq!(auth_header(&c, None).as_deref(), Some("Bearer sk_live_service"));
+    }
+
+    #[test]
+    fn without_service_identity_the_caller_is_forwarded() {
+        let c = RestCatalogClient::new(&cfg()).unwrap();
+        assert_eq!(auth_header(&c, Some("a.jwt.token")).as_deref(), Some("Bearer a.jwt.token"));
+        assert_eq!(auth_header(&c, None), None);
     }
 }

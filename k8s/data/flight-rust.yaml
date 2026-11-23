@@ -93,6 +93,19 @@ spec:
               value: "http://shield:8818"
             - name: PYTHON_API_URL
               value: "http://api:8000"
+            # CAT-217 (option b): load tables from /v1/catalyst as a dedicated
+            # service account (sk_live_, catalog:read) instead of forwarding the
+            # caller's credential; Shield still evaluates the caller. Required
+            # for API-key (MCP) DataFusion queries, since personal keys never
+            # receive S3 credentials. Optional: unset = forward the caller.
+            # Secret: kubectl create secret generic flight-rust-catalog \
+            #   --from-literal=ICEBERG_SERVICE_TOKEN=sk_live_... -n catalyst
+            - name: ICEBERG_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: flight-rust-catalog
+                  key: ICEBERG_SERVICE_TOKEN
+                  optional: true
             - name: SUPABASE_JWT_SECRET
               valueFrom:
                 secretKeyRef:

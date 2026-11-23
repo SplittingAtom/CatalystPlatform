@@ -40,7 +40,7 @@ impl FlightServer {
     pub fn new(config: Config) -> Result<Self> {
         // Create catalog client
         let catalog_client = Arc::new(
-            RestCatalogClient::new(&config.catalog)
+            RestCatalogClient::from_config_and_env(&config.catalog)
                 .context("Failed to create catalog client")?,
         );
 

@@ -77,7 +77,7 @@ async fn main() -> Result<()> {
 
     // Create shared catalog client and query executor (used by both servers)
     let catalog_client = Arc::new(
-        RestCatalogClient::new(&config.catalog)?,
+        RestCatalogClient::from_config_and_env(&config.catalog)?,
     );
     let mut executor = QueryExecutor::new(catalog_client.clone(), &config)?;
     executor.set_shield_client(shield_client);
