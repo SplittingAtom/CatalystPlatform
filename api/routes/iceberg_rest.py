@@ -200,6 +200,38 @@ def may_receive_storage_credentials(request: Request) -> bool:
     return bool(getattr(user, "is_service_account", False))
 
 
+# Iceberg REST response fields that carry storage credentials. config also
+# holds harmless keys (s3.endpoint, s3.region), which stay.
+_CREDENTIAL_CONFIG_KEYS = frozenset(
+    {"s3.access-key-id", "s3.secret-access-key", "s3.session-token", "token"}
+)
+
+
+def scrub_storage_credentials(request: Request, payload: dict) -> dict:
+    """``payload`` without storage credentials unless the caller may have them.
+
+    Every route that answers with table data uses this (loadTable, create,
+    register, commit, scan planning), so no path vends what loadTable would
+    withhold (CAT-217). Returns a new dict; the input is not modified.
+    """
+    if may_receive_storage_credentials(request):
+        return payload
+    scrubbed = {k: v for k, v in payload.items() if k != "storage-credentials"}
+    if isinstance(payload.get("config"), dict):
+        scrubbed["config"] = {
+            k: v
+            for k, v in payload["config"].items()
+            if k not in _CREDENTIAL_CONFIG_KEYS and "secret" not in k
+        }
+    return scrubbed
+
+
+def _table_response(request: Request, payload: dict) -> Response:
+    """JSON response for a table-returning route, credentials scrubbed."""
+    body = scrub_storage_credentials(request, payload)
+    return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/json")
+
+
 def _parse_namespace(namespace_str: str) -> list[str]:
     """Parse namespace string to list format.
 
@@ -489,6 +521,7 @@ async def list_tables(
     status_code=200,
 )
 async def create_table(
+    http_request: Request,
     request: CreateTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
@@ -513,8 +546,7 @@ async def create_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.create_table(namespace_list, request)
-        json_str = json.dumps(response_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return _table_response(http_request, response_dict)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -547,6 +579,7 @@ async def create_table(
     status_code=200,
 )
 async def register_table(
+    http_request: Request,
     request: RegisterTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
@@ -571,8 +604,7 @@ async def register_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.register_table(namespace_list, request)
-        json_str = json.dumps(response_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return _table_response(http_request, response_dict)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -641,15 +673,10 @@ async def load_table(
     if cached_json is not None:
         # Cache stores metadata only -- resolve credentials on every request
         cached_dict = json.loads(cached_json)
-        cached_dict["config"] = (
-            adapter.resolve_s3_credentials(
-                namespace_str, cached_dict["metadata"].get("location", "")
-            )
-            if may_receive_storage_credentials(request)
-            else {}
+        cached_dict["config"] = adapter.resolve_s3_credentials(
+            namespace_str, cached_dict["metadata"].get("location", "")
         )
-        json_str = json.dumps(cached_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return _table_response(request, cached_dict)
 
     # Cache miss: build response as dict (skips Pydantic construction)
     try:
@@ -673,10 +700,7 @@ async def load_table(
     }
     _cache_table(cache_key, json.dumps(cache_dict, separators=(",", ":")))
 
-    if not may_receive_storage_credentials(request):
-        response_dict = {**response_dict, "config": {}}
-    json_str = json.dumps(response_dict, separators=(",", ":"))
-    return Response(content=json_str, media_type="application/json")
+    return _table_response(request, response_dict)
 
 
 @router.head(
@@ -848,6 +872,7 @@ async def commit_transaction(
     status_code=200,
 )
 async def commit_table_update(
+    http_request: Request,
     request: UpdateTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
@@ -888,8 +913,7 @@ async def commit_table_update(
             namespace_list, table, request.model_dump(by_alias=True)
         )
         _invalidate_table_cache(namespace_str, table)
-        json_str = json.dumps(response_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return _table_response(http_request, response_dict)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -941,6 +965,7 @@ async def report_metrics(
     status_code=200,
 )
 async def plan_table_scan(
+    http_request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
@@ -971,8 +996,7 @@ async def plan_table_scan(
 
     try:
         result = adapter.plan_table_scan(namespace_list, table, body)
-        json_str = json.dumps(result, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return _table_response(http_request, result)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():

@@ -142,3 +142,85 @@ class TestCredentialVending:
     def test_auth_disabled_vends(self):
         with patch("api.routes.iceberg_rest.is_auth_enabled", return_value=False):
             assert may_receive_storage_credentials(_request(None, via="api_key"))
+
+
+CREDS = {
+    "s3.endpoint": "http://minio:9000",
+    "s3.region": "us-east-1",
+    "s3.access-key-id": "AKIA-TEST",
+    "s3.secret-access-key": "SECRET-TEST",
+}
+TABLE = {"metadata-location": "s3://b/t/metadata/v1.json", "metadata": {"location": "s3://b/t"}, "config": dict(CREDS)}
+PLAN = {"status": "completed", "file-scan-tasks": [], "storage-credentials": [dict(CREDS)]}
+
+
+class TestScrubStorageCredentials:
+    def test_personal_key_loses_keys_but_keeps_endpoint(self, auth_on):
+        from api.routes.iceberg_rest import scrub_storage_credentials
+
+        req = _request(_user(AccessLevel.ADMIN), via="api_key")
+        out = scrub_storage_credentials(req, {**TABLE, **PLAN})
+        assert out["config"] == {"s3.endpoint": "http://minio:9000", "s3.region": "us-east-1"}
+        assert "storage-credentials" not in out
+        assert TABLE["config"]["s3.secret-access-key"] == "SECRET-TEST"  # input untouched
+
+    def test_service_account_keeps_everything(self, auth_on):
+        from api.routes.iceberg_rest import scrub_storage_credentials
+
+        req = _request(_user(AccessLevel.READER, service=True), via="api_key")
+        payload = {**TABLE, **PLAN}
+        assert scrub_storage_credentials(req, payload) is payload
+
+
+def _app_as(user, via):
+    """The Iceberg router behind a stub 'middleware' that sets the caller."""
+    from fastapi import FastAPI
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def as_caller(request, call_next):
+        request.state.user = user
+        request.state.authenticated_via = via
+        return await call_next(request)
+
+    app.include_router(iceberg_rest.router)
+    app.dependency_overrides[iceberg_rest.verify_iceberg_auth] = lambda: None
+    return app
+
+
+@pytest.mark.parametrize(
+    "method,path,body",
+    [
+        ("get", "/v1/catalyst/namespaces/ns/tables/t", None),
+        ("post", "/v1/catalyst/namespaces/ns/tables/t/plan", {}),
+        ("post", "/v1/catalyst/namespaces/ns/tables", {"name": "t", "schema": {"type": "struct", "schema-id": 0, "fields": []}}),
+        ("post", "/v1/catalyst/namespaces/ns/register", {"name": "t", "metadata-location": "s3://b/t/m.json"}),
+        ("post", "/v1/catalyst/namespaces/ns/tables/t", {"requirements": [], "updates": []}),
+    ],
+)
+def test_no_table_route_vends_keys_to_a_personal_key(auth_on, method, path, body):
+    from unittest.mock import MagicMock
+
+    from starlette.testclient import TestClient
+
+    adapter = MagicMock()
+    for fn in ("load_table_as_dict", "create_table", "register_table", "commit_table"):
+        getattr(adapter, fn).return_value = dict(TABLE)
+    adapter.plan_table_scan.return_value = {**PLAN, "storage-credentials": [dict(CREDS)]}
+    adapter.resolve_s3_credentials.return_value = dict(CREDS)
+    iceberg_rest.set_adapter(adapter)
+    try:
+        with patch("api.routes.iceberg_rest._get_cached_table", return_value=None), patch(
+            "api.routes.iceberg_rest._cache_table"
+        ), patch("api.routes.iceberg_rest._invalidate_table_cache", create=True):
+            personal = TestClient(_app_as(_user(AccessLevel.ADMIN), "api_key"))
+            resp = getattr(personal, method)(path, **({"json": body} if body is not None else {}))
+            assert resp.status_code == 200, resp.text
+            assert "SECRET-TEST" not in resp.text and "AKIA-TEST" not in resp.text
+
+            service = TestClient(_app_as(_user(AccessLevel.ADMIN, service=True), "api_key"))
+            resp = getattr(service, method)(path, **({"json": body} if body is not None else {}))
+            assert resp.status_code == 200 and "SECRET-TEST" in resp.text
+    finally:
+        iceberg_rest.set_adapter(None)
