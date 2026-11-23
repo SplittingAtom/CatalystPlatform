@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -139,5 +140,26 @@ func TestLimitsDefaultsAndOverrides(t *testing.T) {
 		if _, err := Load(envFrom(bad)); err == nil {
 			t.Errorf("Load(%v) accepted", bad)
 		}
+	}
+}
+
+func TestFlightBaseURL(t *testing.T) {
+	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+
+	cfg, err := Load(env(nil))
+	if err != nil || cfg.FlightBaseURL != "http://flight-rust:8817" {
+		t.Fatalf("catalyst default = %q, %v; want http://flight-rust:8817", cfg.FlightBaseURL, err)
+	}
+	cfg, err = Load(env(map[string]string{"MCP_FLIGHT_BASE_URL": "http://flight:8817/"}))
+	if err != nil || cfg.FlightBaseURL != "http://flight:8817" {
+		t.Fatalf("override = %q, %v; want trailing slash trimmed", cfg.FlightBaseURL, err)
+	}
+	if _, err := Load(env(map[string]string{"MCP_FLIGHT_BASE_URL": "flight:8817"})); err == nil ||
+		!strings.Contains(err.Error(), "MCP_FLIGHT_BASE_URL") {
+		t.Fatalf("relative URL: err = %v, want one naming MCP_FLIGHT_BASE_URL", err)
+	}
+	cfg, err = LoadWith(env(nil), FoundryDefaults())
+	if err != nil || cfg.FlightBaseURL != "" {
+		t.Fatalf("foundry default = %q, %v; want unset", cfg.FlightBaseURL, err)
 	}
 }

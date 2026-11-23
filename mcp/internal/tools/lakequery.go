@@ -12,7 +12,7 @@ import (
 )
 
 // descOpenLakeQuery is spec-owned (CAT-242 contract, approved 2026-10-19).
-const descOpenLakeQuery = "Open Lake Query, a SQL editor with a results panel over the lake's read-only query path. Pass sql to open it pre-filled and already run (one read-only SELECT; the same rules as query_sql_readonly). Hosts that render MCP Apps show the editor and grid; others receive the query result, or a hint when no sql was given."
+const descOpenLakeQuery = "Open Lake Query, a SQL editor with a results panel over the lake's read-only query path. Pass sql to open it pre-filled and already run (one read-only SELECT; the same rules as query_sql_readonly). Pass engine \"datafusion\" to run on DataFusion (the rules of query_sql_datafusion) instead of the default \"duckdb\"; the editor keeps that engine for later runs. Hosts that render MCP Apps show the editor and grid; others receive the query result, or a hint when no sql was given."
 
 // lakeQueryHint is the text answer when the tool opens an empty editor.
 const lakeQueryHint = "Lake Query opened with an empty editor. Call open_lake_query with sql to run one read-only SELECT, or use query_sql_readonly directly."
@@ -23,13 +23,17 @@ const lakeQueryMaxSummaryColumns = 20
 type lakeQueryArgs struct {
 	// SQL is optional: one read-only SELECT to run when the app opens.
 	SQL string `json:"sql,omitempty"`
+	// Engine is "duckdb" (default) or "datafusion".
+	Engine string `json:"engine,omitempty" jsonschema:"query engine: duckdb (default) or datafusion"`
 }
 
 // LakeQueryOutput is open_lake_query's structuredContent. Result is the
 // /query/sql body untouched ({schema, data, row_count, ...}): the app and the
 // model read it exactly as query_sql_readonly returns it.
 type LakeQueryOutput struct {
-	SQL    string         `json:"sql,omitempty"`
+	SQL string `json:"sql,omitempty"`
+	// Engine is the engine the query ran on, and the one the editor keeps.
+	Engine string         `json:"engine,omitempty"`
 	Result map[string]any `json:"result,omitempty"`
 	// Error is the lake's refusal or failure text when SQL was given and
 	// did not run, so the app can show the SQL beside the error.
@@ -45,21 +49,43 @@ func lakeQueryMeta() mcp.Meta {
 func registerLakeQuery(r *registrar, d Deps) {
 	// Only a call that carries sql holds a query slot: the empty open is free.
 	run := limitedTyped(d, func(ctx context.Context, req *mcp.CallToolRequest, in lakeQueryArgs) (*mcp.CallToolResult, LakeQueryOutput, error) {
-		return runLakeQuery(ctx, req, d, in.SQL)
+		return runLakeQuery(ctx, req, d, in.SQL, in.Engine)
 	})
 	addTyped(r, toolSpec{name: "open_lake_query", description: descOpenLakeQuery, annotations: readOnly()}, lakeQueryMeta(),
 		func(ctx context.Context, req *mcp.CallToolRequest, in lakeQueryArgs) (*mcp.CallToolResult, LakeQueryOutput, error) {
-			if strings.TrimSpace(in.SQL) == "" {
-				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: lakeQueryHint}}}, LakeQueryOutput{}, nil
+			engine, ok := normalizeEngine(in.Engine)
+			if !ok {
+				return nil, LakeQueryOutput{}, toolFailure{text: `engine must be "duckdb" or "datafusion"`}
 			}
-			return run(ctx, req, in)
+			if strings.TrimSpace(in.SQL) == "" {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: lakeQueryHint}}}, LakeQueryOutput{Engine: engine}, nil
+			}
+			return run(ctx, req, lakeQueryArgs{SQL: in.SQL, Engine: engine})
 		})
 }
 
+// normalizeEngine maps "" to the default engine; ok is false for an unknown one.
+func normalizeEngine(engine string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case "", engineDuckDB:
+		return engineDuckDB, true
+	case engineDataFusion:
+		return engineDataFusion, true
+	}
+	return "", false
+}
+
 // runLakeQuery is query_sql_readonly's path (local classifier, then
-// /query/sql with read_only) with the body lifted into the typed output.
-func runLakeQuery(ctx context.Context, req *mcp.CallToolRequest, d Deps, sql string) (*mcp.CallToolResult, LakeQueryOutput, error) {
-	res, err := readOnlySQL(ctx, req, d, sql)
+// /query/sql with read_only), or query_sql_datafusion's for engine
+// "datafusion", with the body lifted into the typed output.
+func runLakeQuery(ctx context.Context, req *mcp.CallToolRequest, d Deps, sql, engine string) (*mcp.CallToolResult, LakeQueryOutput, error) {
+	var res *mcp.CallToolResult
+	var err error
+	if engine == engineDataFusion {
+		res, err = dataFusionSQL(ctx, req, d, sql, 0)
+	} else {
+		res, err = readOnlySQL(ctx, req, d, sql)
+	}
 	if err != nil {
 		return nil, LakeQueryOutput{}, err
 	}
@@ -67,7 +93,7 @@ func runLakeQuery(ctx context.Context, req *mcp.CallToolRequest, d Deps, sql str
 		// isError with the output still typed: the app pre-fills the editor
 		// and shows the error; models get the same text block as before.
 		text := resultText(res)
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, LakeQueryOutput{SQL: sql, Error: errorDetail(text)}, nil
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, LakeQueryOutput{SQL: sql, Engine: engine, Error: errorDetail(text)}, nil
 	}
 	raw, ok := res.StructuredContent.(json.RawMessage)
 	if !ok {
@@ -80,7 +106,7 @@ func runLakeQuery(ctx context.Context, req *mcp.CallToolRequest, d Deps, sql str
 	if err := json.Unmarshal(raw, &result); err != nil || result == nil {
 		return nil, LakeQueryOutput{}, toolFailure{text: "query result was not a JSON object"}
 	}
-	out := LakeQueryOutput{SQL: sql, Result: result}
+	out := LakeQueryOutput{SQL: sql, Engine: engine, Result: result}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: lakeQuerySummary(result)}}}, out, nil
 }
 

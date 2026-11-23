@@ -5,7 +5,7 @@ import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext
 import { render } from "preact";
 import { appBridge } from "../bridge";
 import "../styles.css";
-import { openedOf, toolInputSql } from "./model";
+import { openedOf, toolInputOpened } from "./model";
 import { Query, type Incoming } from "./Query";
 import "./query.css";
 import { applyFrameSizing, frameSizing } from "./sizing";
@@ -35,8 +35,8 @@ app.addEventListener("toolresult", (r) => {
   if (opened) show({ seq: ++seq, opened });
 });
 app.addEventListener("toolinput", (p) => {
-  const sql = toolInputSql(p.arguments);
-  if (sql !== null) show({ seq: ++seq, opened: { sql } });
+  const opened = toolInputOpened(p.arguments);
+  if (opened) show({ seq: ++seq, opened });
 });
 app.addEventListener("hostcontextchanged", (ctx) => {
   theme(ctx);

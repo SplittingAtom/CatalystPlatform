@@ -30,12 +30,41 @@ describe("query model", () => {
     expect(queryContextFor({ state: "idle" }, "SELECT 1").text).toContain("not run yet");
     expect(queryContextFor({ state: "idle" }, "").text).toBe("Lake Query editor is empty.");
     const ready = queryContextFor({ state: "ready", sql: "SELECT 1", result: { schema: [{ name: "a", type: "int" }], data: { a: [1] }, row_count: 1, total: 7 } }, "SELECT 1");
-    expect(ready.structuredContent).toEqual({ sql: "SELECT 1", status: "ready", columns: [{ name: "a", type: "int" }], row_count: 1, total: 7 });
+    expect(ready.structuredContent).toEqual({ sql: "SELECT 1", engine: "duckdb", status: "ready", columns: [{ name: "a", type: "int" }], row_count: 1, total: 7 });
     expect(ready.text).toContain("1 of 7 rows");
     expect(queryContextFor({ state: "error", sql: "x", error: "boom" }, "x").text).toContain("boom");
   });
 
   it("fences the SQL for the chat", () => {
     expect(sendToChatText("  SELECT 1 \n")).toBe("```sql\nSELECT 1\n```");
+  });
+});
+
+describe("engines", () => {
+  it("maps any value to an engine and the engine to its tool", async () => {
+    const { engineOf, engineTool } = await import("../src/query/model");
+    expect(engineOf("DataFusion")).toBe("datafusion");
+    expect(engineOf("spark")).toBe("duckdb");
+    expect(engineOf(undefined)).toBe("duckdb");
+    expect(engineTool("datafusion")).toBe("query_sql_datafusion");
+    expect(engineTool("duckdb")).toBe("query_sql_readonly");
+  });
+
+  it("carries the host's engine on open and tool-input, and leaves it unset when absent", async () => {
+    const { toolInputOpened } = await import("../src/query/model");
+    expect(openedOf({ sql: "SELECT 1", engine: "datafusion" })?.engine).toBe("datafusion");
+    expect(openedOf({ sql: "SELECT 1" })?.engine).toBeUndefined();
+    expect(toolInputOpened({ sql: "SELECT 2", engine: "datafusion" })).toEqual({ sql: "SELECT 2", engine: "datafusion" });
+    expect(toolInputOpened({ sql: "SELECT 2" })).toEqual({ sql: "SELECT 2" });
+    expect(toolInputOpened({})).toBeNull();
+  });
+
+  it("reads truncated and puts the engine in the model context", () => {
+    expect(queryResultOf({ schema: [], data: {}, row_count: 0, truncated: true }).truncated).toBe(true);
+    expect(queryResultOf({ schema: [], data: {}, row_count: 0 }).truncated).toBeUndefined();
+    const ctx = queryContextFor({ state: "idle" }, "SELECT 1", "datafusion");
+    expect(ctx.structuredContent.engine).toBe("datafusion");
+    expect(ctx.text).toContain("on DataFusion");
+    expect(queryContextFor({ state: "idle" }, "SELECT 1").structuredContent.engine).toBe("duckdb");
   });
 });
