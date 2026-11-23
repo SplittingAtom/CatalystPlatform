@@ -24,6 +24,7 @@ from fastapi.responses import Response
 
 from config.settings import is_auth_enabled
 from core.iceberg_identifiers import identifier_error
+from core.permissions import authorize, parse_permission
 from core import iceberg_rest_cache as rest_cache
 from core.iceberg_rest_adapter import IcebergRestAdapter
 from core.valkey_client import get_valkey_client
@@ -137,6 +138,68 @@ async def verify_iceberg_auth(request: Request) -> None:
         )
 
 
+def _forbidden(required: str) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail=_error_response(
+            403, "ForbiddenException", f"Access denied: requires {required} permission"
+        ),
+    )
+
+
+def iceberg_permission(permission: str):
+    """Authenticate (verify_iceberg_auth) and then authorize ``permission``.
+
+    CAT-217: /v1/catalyst used to authenticate only, so any principal could
+    drop tables or vend storage credentials. Every route now declares the
+    catalog permission it needs (read for loads/lists, write for creates and
+    commits, manage for drops), checked with the same authorize() the rest of
+    the platform uses (super admins pass; unknown actions fail closed).
+    verify_iceberg_auth stays a sub-dependency so tests can override it.
+    """
+    parse_permission(permission)  # programming error if malformed
+
+    async def dependency(
+        request: Request, _auth: None = Depends(verify_iceberg_auth)
+    ) -> None:
+        if not is_auth_enabled():
+            return
+        user = getattr(request.state, "user", None)
+        if user is None or not authorize(user, permission):
+            logger.warning(
+                "Iceberg REST denied %s %s: requires %s",
+                request.method,
+                request.url.path,
+                permission,
+            )
+            raise _forbidden(permission)
+
+    return dependency
+
+
+CATALOG_READ = iceberg_permission("catalog:read")
+CATALOG_WRITE = iceberg_permission("catalog:write")
+CATALOG_MANAGE = iceberg_permission("catalog:manage")
+
+
+def may_receive_storage_credentials(request: Request) -> bool:
+    """Whether loadTable may vend bucket credentials to this caller (CAT-217).
+
+    Personal API keys (pk_live_, including the instance keys injected into
+    workspace and agent pods) get table metadata only: bucket-wide
+    credentials would bypass GBAC and Shield. Service accounts (sk_live_) are
+    admin-provisioned and receive them (Rust Flight loads tables with one).
+    JWT callers are unchanged; narrowing that is credential vending v2
+    (CAT-81).
+    """
+    if not is_auth_enabled():
+        return True
+    if getattr(request.state, "authenticated_via", None) != "api_key":
+        return True
+    user = getattr(request.state, "user", None)
+    return bool(getattr(user, "is_service_account", False))
+
+
 def _parse_namespace(namespace_str: str) -> list[str]:
     """Parse namespace string to list format.
 
@@ -212,7 +275,7 @@ async def list_namespaces(
     ),
     page_token: Optional[str] = Query(None, alias="pageToken"),
     page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> ListNamespacesResponse:
     """List namespaces in the catalog.
 
@@ -236,7 +299,7 @@ async def list_namespaces(
 async def create_namespace(
     request: CreateNamespaceRequest,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> NamespaceResponse:
     """Create a new namespace.
 
@@ -274,7 +337,7 @@ async def create_namespace(
 async def get_namespace(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> NamespaceResponse:
     """Get namespace properties.
 
@@ -303,7 +366,7 @@ async def get_namespace(
 async def namespace_exists(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Check if a namespace exists.
 
@@ -325,7 +388,7 @@ async def namespace_exists(
 async def drop_namespace(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_MANAGE),
 ) -> None:
     """Drop a namespace.
 
@@ -365,7 +428,7 @@ async def update_namespace_properties(
     request: UpdateNamespacePropertiesRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> UpdateNamespacePropertiesResponse:
     """Update namespace properties.
 
@@ -401,7 +464,7 @@ async def list_tables(
     namespace: str = Path(..., description="Namespace name"),
     page_token: Optional[str] = Query(None, alias="pageToken"),
     page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> ListTablesResponse:
     """List tables in a namespace.
 
@@ -429,7 +492,7 @@ async def create_table(
     request: CreateTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Create a new table in a namespace.
 
@@ -487,7 +550,7 @@ async def register_table(
     request: RegisterTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Register an existing metadata file as a table (spec registerTable).
 
@@ -533,11 +596,12 @@ async def register_table(
     response_model=LoadTableResponse,
 )
 async def load_table(
+    request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
     snapshots: str = Query("all", description="Snapshot mode: 'all' or 'refs'"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Load table metadata including S3 credentials.
 
@@ -577,8 +641,12 @@ async def load_table(
     if cached_json is not None:
         # Cache stores metadata only -- resolve credentials on every request
         cached_dict = json.loads(cached_json)
-        cached_dict["config"] = adapter.resolve_s3_credentials(
-            namespace_str, cached_dict["metadata"].get("location", "")
+        cached_dict["config"] = (
+            adapter.resolve_s3_credentials(
+                namespace_str, cached_dict["metadata"].get("location", "")
+            )
+            if may_receive_storage_credentials(request)
+            else {}
         )
         json_str = json.dumps(cached_dict, separators=(",", ":"))
         return Response(content=json_str, media_type="application/json")
@@ -605,6 +673,8 @@ async def load_table(
     }
     _cache_table(cache_key, json.dumps(cache_dict, separators=(",", ":")))
 
+    if not may_receive_storage_credentials(request):
+        response_dict = {**response_dict, "config": {}}
     json_str = json.dumps(response_dict, separators=(",", ":"))
     return Response(content=json_str, media_type="application/json")
 
@@ -617,7 +687,7 @@ async def table_exists(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Check if a table exists.
 
@@ -645,7 +715,7 @@ async def drop_table(
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
     purge_requested: bool = Query(False, alias="purgeRequested"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_MANAGE),
 ) -> None:
     """Drop a table from the catalog.
 
@@ -674,7 +744,7 @@ async def drop_table(
 async def rename_table(
     request: RenameTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> None:
     """Rename a table.
 
@@ -718,7 +788,7 @@ async def rename_table(
 async def commit_transaction(
     request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> None:
     """Atomically commit updates across multiple tables (spec commitTransaction).
 
@@ -782,7 +852,7 @@ async def commit_table_update(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Commit updates to a table (schema evolution, snapshot commit, etc).
 
@@ -851,7 +921,7 @@ async def report_metrics(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Accept a metrics report from a client (no-op).
 
@@ -875,7 +945,7 @@ async def plan_table_scan(
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
     body: PlanTableScanRequest = PlanTableScanRequest(),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Plan a table scan and return file scan tasks.
 
@@ -924,7 +994,7 @@ async def fetch_scan_tasks(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Fetch scan tasks for an async plan (not yet supported).
 
@@ -987,7 +1057,7 @@ async def list_views(
     namespace: str = Path(..., description="Namespace name"),
     page_token: Optional[str] = Query(None, alias="pageToken"),
     page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> dict:
     """List views in a namespace.
 
@@ -1010,7 +1080,7 @@ async def create_view(
     request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Create a new view in a namespace.
 
@@ -1053,7 +1123,7 @@ async def load_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Load view metadata in Iceberg format.
 
@@ -1080,7 +1150,7 @@ async def replace_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Replace a view (commit a new version).
 
@@ -1112,7 +1182,7 @@ async def drop_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_MANAGE),
 ) -> None:
     """Drop a view.
 
@@ -1139,7 +1209,7 @@ async def view_exists(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Check if a view exists.
 
@@ -1162,7 +1232,7 @@ async def view_exists(
 async def rename_view(
     request: RenameTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> None:
     """Rename a view.
 
@@ -1201,7 +1271,7 @@ async def rename_view(
 async def register_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> dict:
     """Register a view (not supported).
 

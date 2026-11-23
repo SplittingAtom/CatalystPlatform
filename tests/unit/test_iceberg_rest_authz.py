@@ -1,0 +1,144 @@
+"""CAT-217: /v1/catalyst authorizes every route and gates credential vending.
+
+Before, verify_iceberg_auth only authenticated, so any principal could drop
+tables or receive bucket-wide S3 credentials from loadTable.
+"""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from fastapi.routing import APIRoute
+
+from api.routes import iceberg_rest
+from api.routes.iceberg_rest import (
+    CATALOG_MANAGE,
+    CATALOG_READ,
+    CATALOG_WRITE,
+    iceberg_permission,
+    may_receive_storage_credentials,
+)
+from models.auth import AccessLevel, CurrentUser, PermissionMatrix
+
+# Iceberg REST POSTs that only read (scan planning and metrics reporting).
+READ_ONLY_POSTS = {"report_metrics", "plan_table_scan", "fetch_scan_tasks"}
+
+
+def _user(level: AccessLevel | None = None, *, super_admin=False, service=False) -> CurrentUser:
+    perms = {"catalog": level} if level else {}
+    return CurrentUser(
+        id=uuid4(),
+        email="u@example.com",
+        is_super_admin=super_admin,
+        effective_permissions=PermissionMatrix(perms),
+        is_service_account=service,
+    )
+
+
+def _request(user=None, via=None):
+    return SimpleNamespace(
+        method="GET",
+        url=SimpleNamespace(path="/v1/catalyst/namespaces"),
+        state=SimpleNamespace(user=user, authenticated_via=via),
+    )
+
+
+@pytest.fixture
+def auth_on():
+    with patch("api.routes.iceberg_rest.is_auth_enabled", return_value=True):
+        yield
+
+
+def _guard_of(route: APIRoute):
+    guards = {CATALOG_READ, CATALOG_WRITE, CATALOG_MANAGE}
+    found = [d.call for d in route.dependant.dependencies if d.call in guards]
+    return found[0] if len(found) == 1 else None
+
+
+class TestRoutePermissions:
+    def test_every_authenticated_route_declares_one_catalog_permission(self):
+        routes = [r for r in iceberg_rest.router.routes if isinstance(r, APIRoute)]
+        unguarded = [
+            r.name for r in routes if r.path != "/v1/config" and _guard_of(r) is None
+        ]
+        assert unguarded == []
+
+    def test_permission_matches_the_operation(self):
+        for route in iceberg_rest.router.routes:
+            if not isinstance(route, APIRoute) or route.path == "/v1/config":
+                continue
+            methods = route.methods
+            guard = _guard_of(route)
+            if "DELETE" in methods:
+                expected = CATALOG_MANAGE
+            elif methods & {"GET", "HEAD"} or route.name in READ_ONLY_POSTS:
+                expected = CATALOG_READ
+            else:
+                expected = CATALOG_WRITE
+            assert guard is expected, f"{route.name} {methods}"
+
+
+@pytest.mark.anyio
+class TestIcebergPermission:
+    async def test_reader_may_read(self, auth_on):
+        await CATALOG_READ(_request(_user(AccessLevel.READER)), None)
+
+    async def test_no_catalog_grant_is_forbidden(self, auth_on):
+        with pytest.raises(HTTPException) as exc:
+            await CATALOG_READ(_request(_user(None)), None)
+        assert exc.value.status_code == 403
+        assert exc.value.detail["error"]["type"] == "ForbiddenException"
+
+    async def test_reader_may_not_write_or_drop(self, auth_on):
+        for guard in (CATALOG_WRITE, CATALOG_MANAGE):
+            with pytest.raises(HTTPException) as exc:
+                await guard(_request(_user(AccessLevel.READER)), None)
+            assert exc.value.status_code == 403
+
+    async def test_contributor_may_write_but_not_drop(self, auth_on):
+        await CATALOG_WRITE(_request(_user(AccessLevel.CONTRIBUTOR)), None)
+        with pytest.raises(HTTPException):
+            await CATALOG_MANAGE(_request(_user(AccessLevel.CONTRIBUTOR)), None)
+
+    async def test_admin_and_super_admin_may_drop(self, auth_on):
+        await CATALOG_MANAGE(_request(_user(AccessLevel.ADMIN)), None)
+        await CATALOG_MANAGE(_request(_user(None, super_admin=True)), None)
+
+    async def test_missing_user_is_forbidden(self, auth_on):
+        with pytest.raises(HTTPException) as exc:
+            await CATALOG_READ(_request(None), None)
+        assert exc.value.status_code == 403
+
+    async def test_auth_disabled_allows(self):
+        with patch("api.routes.iceberg_rest.is_auth_enabled", return_value=False):
+            await CATALOG_MANAGE(_request(None), None)
+
+    def test_malformed_permission_is_a_programming_error(self):
+        with pytest.raises(Exception):
+            iceberg_permission("not-a-permission")
+
+
+class TestCredentialVending:
+    def test_jwt_callers_unchanged(self, auth_on):
+        assert may_receive_storage_credentials(_request(_user(AccessLevel.READER), via=None))
+
+    def test_personal_api_key_gets_metadata_only(self, auth_on):
+        assert not may_receive_storage_credentials(
+            _request(_user(AccessLevel.ADMIN), via="api_key")
+        )
+
+    def test_personal_key_super_admin_still_metadata_only(self, auth_on):
+        assert not may_receive_storage_credentials(
+            _request(_user(None, super_admin=True), via="api_key")
+        )
+
+    def test_service_account_key_receives_credentials(self, auth_on):
+        assert may_receive_storage_credentials(
+            _request(_user(AccessLevel.READER, service=True), via="api_key")
+        )
+
+    def test_auth_disabled_vends(self):
+        with patch("api.routes.iceberg_rest.is_auth_enabled", return_value=False):
+            assert may_receive_storage_credentials(_request(None, via="api_key"))
