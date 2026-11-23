@@ -617,7 +617,7 @@ async fn execute_sql(
     let (batches, truncated) = {
         let executor = state.executor.read().await;
         let (raw_batches, masking_directives) = executor
-            .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap + 1))
+            .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap.saturating_add(1)))
             .await
             .map_err(query_error_response)?;
         // Apply column masking to result batches.
@@ -681,6 +681,14 @@ fn query_error_response(e: anyhow::Error) -> (StatusCode, Json<ErrorResponse>) {
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse {
                 error: "Only read-only queries (SELECT, WITH, EXPLAIN) are permitted".to_string(),
+            }),
+        );
+    }
+    if crate::query::executor::is_table_reference_violation(&full) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: crate::query::executor::TABLE_REFERENCE_REFUSAL.to_string(),
             }),
         );
     }
@@ -845,8 +853,17 @@ async fn invalidate_cache(
     headers: HeaderMap,
     Json(request): Json<InvalidateCacheRequest>,
 ) -> Result<Json<InvalidateCacheResponse>, (StatusCode, Json<ErrorResponse>)> {
-    // Validate authentication
-    authenticate(&headers, &state.authenticator).await?;
+    // The table cache is shared by every caller: clearing it is an admin
+    // action (security review). Fail closed without an introspected principal.
+    let AuthOutcome { principal, .. } = authenticate(&headers, &state.authenticator).await?;
+    if state.authenticator.is_some() && !principal.as_ref().is_some_and(|p| p.is_super_admin) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: "Access denied".to_string(),
+            }),
+        ));
+    }
 
     let mut executor = state.executor.write().await;
 

@@ -8,7 +8,9 @@ use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use datafusion::prelude::*;
+use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::execution::context::{SQLOptions, SessionContext};
+use datafusion::logical_expr::LogicalPlan;
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::datasource::listing::ListingOptions;
@@ -54,6 +56,60 @@ pub fn is_read_only_violation(err: &str) -> bool {
     ["DDL not supported", "DML not supported", "Statement not supported"]
         .iter()
         .any(|m| err.contains(m))
+}
+
+/// The caller-facing message of a table-reference refusal (see
+/// [`session_name_reference`] and [`unchecked_scans`]).
+pub const TABLE_REFERENCE_REFUSAL: &str =
+    "Tables must be referenced as catalog.namespace.table";
+
+/// True when `err` is a table-reference refusal.
+pub fn is_table_reference_violation(err: &str) -> bool {
+    err.contains(TABLE_REFERENCE_REFUSAL)
+}
+
+/// The session (registered) name of a lake table: dots become underscores.
+fn session_name(table_ref: &str) -> String {
+    table_ref.replace('.', "_").to_lowercase()
+}
+
+/// The first session table name that `sql` names directly, if any.
+///
+/// Registered tables live in the SessionContext shared by every caller under
+/// `catalog_ns_table`. Shield evaluates, and the row-filter rewrite matches,
+/// only `catalog.namespace.table`, so a direct reference to a session name
+/// would skip deny rules, row filters and masking (security review).
+fn session_name_reference<'a>(sql: &str, names: impl IntoIterator<Item = &'a String>) -> Option<String> {
+    let lower = sql.to_lowercase();
+    names.into_iter().find(|name| contains_identifier(&lower, name)).cloned()
+}
+
+/// Whether `haystack` contains `ident` as a whole identifier token.
+fn contains_identifier(haystack: &str, ident: &str) -> bool {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    haystack.match_indices(ident).any(|(at, _)| {
+        let before = haystack[..at].chars().next_back();
+        let after = haystack[at + ident.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
+}
+
+/// Tables a plan scans (subqueries included) that are not in `allowed`.
+/// Anything outside the Shield-checked set (another caller's registered
+/// table, information_schema) is refused before execution.
+fn unchecked_scans(plan: &LogicalPlan, allowed: &HashSet<String>) -> Result<Vec<String>> {
+    let mut found = Vec::new();
+    plan.apply_with_subqueries(|node| {
+        if let LogicalPlan::TableScan(scan) = node {
+            let name = scan.table_name.table().to_lowercase();
+            let qualified = scan.table_name.to_string().to_lowercase();
+            if scan.table_name.schema().is_some() || !allowed.contains(&name) {
+                found.push(qualified);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(found)
 }
 
 /// The caller identity Shield evaluates policies against.
@@ -255,6 +311,21 @@ impl QueryExecutor {
         let table_refs = crate::query::sql_parser::extract_table_references(sql);
         debug!("Found table references: {:?}", table_refs);
 
+        // Refuse direct references to session table names (this query's and
+        // every table already registered by any caller): they bypass Shield.
+        let mut session_names: Vec<String> = table_refs.iter().map(|t| session_name(t)).collect();
+        session_names.extend(
+            self.registered_tables
+                .lock()
+                .expect("registered_tables mutex poisoned")
+                .iter()
+                .map(|t| session_name(t)),
+        );
+        if let Some(name) = session_name_reference(sql, &session_names) {
+            warn!("Refused direct reference to session table {}", name);
+            anyhow::bail!("{}", TABLE_REFERENCE_REFUSAL);
+        }
+
         // Check data policies via Shield (if enabled) and collect masking/row-filter directives.
         let mut masking_directives: Vec<MaskingDirective> = Vec::new();
         let mut row_filter_directives: Vec<RowFilterDirective> = Vec::new();
@@ -370,6 +441,13 @@ impl QueryExecutor {
             .sql_with_options(&transformed_sql, read_only_sql_options())
             .await
             .context("Failed to parse SQL")?;
+        // Every scan must be a table Shield checked for this query.
+        let allowed: HashSet<String> = table_refs.iter().map(|t| session_name(t)).collect();
+        let unchecked = unchecked_scans(df.logical_plan(), &allowed)?;
+        if !unchecked.is_empty() {
+            warn!("Refused scan of unchecked table(s): {:?}", unchecked);
+            anyhow::bail!("{}", TABLE_REFERENCE_REFUSAL);
+        }
         let df = match row_limit {
             Some(n) => df.limit(0, Some(n)).context("Failed to apply row limit")?,
             None => df,
@@ -832,6 +910,41 @@ mod tests {
             let err = plan_err(sql).await.unwrap_or_else(|| panic!("allowed: {sql}"));
             assert!(is_read_only_violation(&err), "{sql}: unexpected error {err}");
         }
+    }
+
+    #[test]
+    fn session_name_references_are_found_as_whole_identifiers() {
+        let names = vec!["sales_raw_orders".to_string()];
+        assert!(super::session_name_reference("SELECT * FROM sales_raw_orders", &names).is_some());
+        assert!(super::session_name_reference("select * from \"SALES_RAW_ORDERS\" o", &names).is_some());
+        assert!(super::session_name_reference("SELECT * FROM sales.raw.orders", &names).is_none());
+        assert!(super::session_name_reference("SELECT sales_raw_orders_x FROM t", &names).is_none());
+    }
+
+    #[tokio::test]
+    async fn plan_scans_outside_the_checked_set_are_found() {
+        use std::collections::HashSet;
+        let ctx = ReadOnlyCtx::new_with_config(
+            datafusion::prelude::SessionConfig::new().with_information_schema(true),
+        );
+        ctx.sql("CREATE TABLE a_b_ok AS VALUES (1)").await.unwrap().collect().await.unwrap();
+        ctx.sql("CREATE TABLE a_b_other AS VALUES (2)").await.unwrap().collect().await.unwrap();
+        let allowed: HashSet<String> = ["a_b_ok".to_string()].into();
+        let scans = |sql: &'static str| {
+            let ctx = ctx.clone();
+            let allowed = allowed.clone();
+            async move {
+                let df = ctx.sql_with_options(sql, read_only_sql_options()).await.unwrap();
+                super::unchecked_scans(df.logical_plan(), &allowed).unwrap()
+            }
+        };
+        assert!(scans("SELECT * FROM a_b_ok").await.is_empty());
+        assert_eq!(scans("SELECT * FROM a_b_other").await, vec!["a_b_other"]);
+        assert_eq!(
+            scans("SELECT * FROM a_b_ok WHERE column1 IN (SELECT column1 FROM a_b_other)").await,
+            vec!["a_b_other"]
+        );
+        assert!(!scans("SELECT * FROM information_schema.tables").await.is_empty());
     }
 
     #[tokio::test]
