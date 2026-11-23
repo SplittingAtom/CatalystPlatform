@@ -18,6 +18,7 @@ use tower_http::cors::CorsLayer;
 use tracing::{debug, error, info, warn};
 
 use arrow::array::Array;
+use arrow::record_batch::RecordBatch;
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
@@ -29,6 +30,10 @@ use crate::query::executor::QueryExecutor;
 pub struct SqlRequest {
     /// SQL query to execute
     sql: String,
+    /// Optional cap on returned rows (clamped to the server maximum). Rows past
+    /// the cap are not produced; the response then sets `truncated`.
+    #[serde(default)]
+    max_rows: Option<usize>,
 }
 
 /// Request body for SQL EXPLAIN.
@@ -72,6 +77,8 @@ pub struct QueryResult {
     row_count: usize,
     /// Execution time in milliseconds
     execution_time_ms: u64,
+    /// True when more rows existed than the effective row cap allowed
+    truncated: bool,
 }
 
 /// Error response.
@@ -480,6 +487,45 @@ fn array_to_json_values(
 /// Maximum query length in bytes (100KB).
 const MAX_QUERY_LENGTH: usize = 100_000;
 
+/// Server-side ceiling on rows returned by POST /query (matches the Python
+/// API's DUCKDB_MAX_RESULT_ROWS default). Override: FLIGHT_HTTP_MAX_RESULT_ROWS.
+const DEFAULT_MAX_RESULT_ROWS: usize = 1_000_000;
+
+fn server_max_result_rows() -> usize {
+    env::var("FLIGHT_HTTP_MAX_RESULT_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &usize| *n > 0)
+        .unwrap_or(DEFAULT_MAX_RESULT_ROWS)
+}
+
+/// The row cap for one request: the caller's `max_rows`, never above the
+/// server maximum, never zero.
+fn effective_row_cap(requested: Option<usize>, server_max: usize) -> usize {
+    requested.map_or(server_max, |n| n.clamp(1, server_max))
+}
+
+/// Keep the first `cap` rows of `batches`. Returns (batches, truncated).
+fn truncate_batches(batches: Vec<RecordBatch>, cap: usize) -> (Vec<RecordBatch>, bool) {
+    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    if total <= cap {
+        return (batches, false);
+    }
+    let mut remaining = cap;
+    let kept = batches
+        .into_iter()
+        .filter_map(|b| {
+            if remaining == 0 {
+                return None;
+            }
+            let take = remaining.min(b.num_rows());
+            remaining -= take;
+            Some(b.slice(0, take))
+        })
+        .collect();
+    (kept, true)
+}
+
 /// SQL keywords that are blocked via HTTP endpoint (DDL/DML).
 /// Only SELECT queries are allowed.
 const BLOCKED_SQL_KEYWORDS: &[&str] = &[
@@ -565,24 +611,19 @@ async fn execute_sql(
     info!("HTTP query: {}", sql);
     let start = std::time::Instant::now();
 
-    // Execute the query
-    let batches = {
+    // Execute the query, asking the plan for one row past the cap so a
+    // truncated result is detectable without producing the rest.
+    let row_cap = effective_row_cap(request.max_rows, server_max_result_rows());
+    let (batches, truncated) = {
         let executor = state.executor.read().await;
         let (raw_batches, masking_directives) = executor
-            .execute_sql_as(sql, token.as_deref(), principal.as_ref())
+            .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap + 1))
             .await
-            .map_err(|e| {
-                let error_str = e.to_string();
-                error!("Query execution failed: {}", error_str);
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorResponse {
-                        error: sanitize_error(&error_str),
-                    }),
-                )
-            })?;
+            .map_err(query_error_response)?;
         // Apply column masking to result batches.
-        crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives)
+        let masked =
+            crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives);
+        truncate_batches(masked, row_cap)
     };
 
     let execution_time_ms = start.elapsed().as_millis() as u64;
@@ -626,7 +667,30 @@ async fn execute_sql(
         data,
         row_count,
         execution_time_ms,
+        truncated,
     }))
+}
+
+/// Map an executor error to an HTTP response: read-only refusals are the
+/// caller's fault (400, with a clear message); anything else is a sanitized 500.
+fn query_error_response(e: anyhow::Error) -> (StatusCode, Json<ErrorResponse>) {
+    let full = format!("{:#}", e);
+    if crate::query::executor::is_read_only_violation(&full) {
+        warn!("Refused non-read-only statement: {}", full);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "Only read-only queries (SELECT, WITH, EXPLAIN) are permitted".to_string(),
+            }),
+        );
+    }
+    error!("Query execution failed: {}", full);
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ErrorResponse {
+            error: sanitize_error(&full),
+        }),
+    )
 }
 
 /// Get execution plan for SQL query.
@@ -828,4 +892,41 @@ async fn cache_status(
         cached_table_count: cached.len(),
         cached_tables: cached,
     }))
+}
+
+#[cfg(test)]
+mod row_cap_tests {
+    use super::{effective_row_cap, truncate_batches};
+    use arrow::array::Int64Array;
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    fn batch(n: i64) -> RecordBatch {
+        let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
+        RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from_iter_values(0..n))]).unwrap()
+    }
+
+    #[test]
+    fn cap_defaults_to_server_max_and_clamps() {
+        assert_eq!(effective_row_cap(None, 1000), 1000);
+        assert_eq!(effective_row_cap(Some(50), 1000), 50);
+        assert_eq!(effective_row_cap(Some(5000), 1000), 1000);
+        assert_eq!(effective_row_cap(Some(0), 1000), 1);
+    }
+
+    #[test]
+    fn truncate_keeps_first_rows_across_batches() {
+        let (kept, truncated) = truncate_batches(vec![batch(3), batch(3), batch(3)], 5);
+        assert!(truncated);
+        assert_eq!(kept.iter().map(|b| b.num_rows()).sum::<usize>(), 5);
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn truncate_is_noop_at_or_under_cap() {
+        let (kept, truncated) = truncate_batches(vec![batch(2), batch(3)], 5);
+        assert!(!truncated);
+        assert_eq!(kept.iter().map(|b| b.num_rows()).sum::<usize>(), 5);
+    }
 }

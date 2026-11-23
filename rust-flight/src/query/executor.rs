@@ -8,7 +8,7 @@ use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use datafusion::prelude::*;
-use datafusion::execution::context::SessionContext;
+use datafusion::execution::context::{SQLOptions, SessionContext};
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::datasource::listing::ListingOptions;
@@ -34,7 +34,28 @@ use crate::policy::models::{MaskingDirective, RowFilterDirective};
 use crate::policy::row_filter::apply_row_filters;
 use crate::storage::S3StorageConfig;
 
-/// SQL query executor using DataFusion.
+/// Planner options for every caller-supplied statement: queries only.
+///
+/// The SessionContext is shared by all callers, so DDL (`CREATE EXTERNAL TABLE
+/// ... LOCATION '<path>'` would read pod-local files and stay registered for
+/// everyone), DML (`INSERT`, `COPY ... TO`) and statements (`SET`) are refused
+/// by DataFusion's planner. Enforced here, under every entry point (HTTP and
+/// Flight), rather than by keyword checks a comment can slip past.
+pub fn read_only_sql_options() -> SQLOptions {
+    SQLOptions::new()
+        .with_allow_ddl(false)
+        .with_allow_dml(false)
+        .with_allow_statements(false)
+}
+
+/// True when `err` (formatted with `{:#}` so the cause chain is included) is a
+/// refusal from [`read_only_sql_options`].
+pub fn is_read_only_violation(err: &str) -> bool {
+    ["DDL not supported", "DML not supported", "Statement not supported"]
+        .iter()
+        .any(|m| err.contains(m))
+}
+
 /// The caller identity Shield evaluates policies against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ShieldUserContext {
@@ -215,6 +236,19 @@ impl QueryExecutor {
         token: Option<&str>,
         principal: Option<&Principal>,
     ) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
+        self.execute_sql_capped(sql, token, principal, None).await
+    }
+
+    /// [`Self::execute_sql_as`] with an optional row cap applied to the plan,
+    /// so DataFusion stops producing rows at `row_limit` instead of
+    /// materializing the full result.
+    pub async fn execute_sql_capped(
+        &self,
+        sql: &str,
+        token: Option<&str>,
+        principal: Option<&Principal>,
+        row_limit: Option<usize>,
+    ) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
         debug!("Executing SQL: {}", sql);
 
         // Extract table references from the SQL using AST parser
@@ -331,7 +365,15 @@ impl QueryExecutor {
         }
 
         // Execute the transformed query
-        let df = self.ctx.sql(&transformed_sql).await.context("Failed to parse SQL")?;
+        let df = self
+            .ctx
+            .sql_with_options(&transformed_sql, read_only_sql_options())
+            .await
+            .context("Failed to parse SQL")?;
+        let df = match row_limit {
+            Some(n) => df.limit(0, Some(n)).context("Failed to apply row limit")?,
+            None => df,
+        };
 
         // Collect results
         let batches = df.collect().await.context("Failed to execute query")?;
@@ -760,6 +802,50 @@ impl QueryExecutor {
 
 #[cfg(test)]
 mod tests {
+    use super::{is_read_only_violation, read_only_sql_options};
+    use datafusion::execution::context::SessionContext as ReadOnlyCtx;
+
+    async fn plan_err(sql: &str) -> Option<String> {
+        ReadOnlyCtx::new()
+            .sql_with_options(sql, read_only_sql_options())
+            .await
+            .err()
+            .map(|e| e.to_string())
+    }
+
+    #[tokio::test]
+    async fn read_only_allows_queries_and_explain() {
+        assert_eq!(plan_err("SELECT 1 AS x").await, None);
+        assert_eq!(plan_err("WITH t AS (SELECT 1 AS x) SELECT x FROM t").await, None);
+        assert_eq!(plan_err("EXPLAIN SELECT 1").await, None);
+    }
+
+    #[tokio::test]
+    async fn read_only_refuses_ddl_dml_and_statements() {
+        for sql in [
+            "CREATE EXTERNAL TABLE t STORED AS CSV LOCATION '/etc/passwd'",
+            "/* leading comment */ CREATE EXTERNAL TABLE t STORED AS CSV LOCATION '/etc/hosts'",
+            "CREATE VIEW v AS SELECT 1",
+            "COPY (SELECT 1) TO '/tmp/out.csv' STORED AS CSV",
+            "SET datafusion.execution.batch_size = 1",
+        ] {
+            let err = plan_err(sql).await.unwrap_or_else(|| panic!("allowed: {sql}"));
+            assert!(is_read_only_violation(&err), "{sql}: unexpected error {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_refusal_leaves_shared_context_clean() {
+        let ctx = ReadOnlyCtx::new();
+        let _ = ctx
+            .sql_with_options(
+                "CREATE EXTERNAL TABLE leak STORED AS CSV LOCATION '/etc/passwd'",
+                read_only_sql_options(),
+            )
+            .await;
+        assert!(ctx.table_exist("leak").unwrap() == false);
+    }
+
     use super::parse_metadata_count;
     use super::ShieldUserContext;
     use crate::flight::introspection::Principal;
