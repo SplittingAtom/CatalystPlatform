@@ -50,10 +50,12 @@ func registerExplorer(r *registrar, d Deps, cache *namespacesCache) {
 // descOpenLakehousePicker is spec-owned (CAT-241 contract, approved 2026-10-19).
 const descOpenLakehousePicker = "Open the Lakehouse Picker, a compact tree of the lake's catalogs, namespaces, tables and views; clicking an item inserts its identifier into the chat composer. Hosts that render MCP Apps show the picker; others receive the catalog list with totals."
 
-// pickerMeta is app-only (CAT-241): no model in any host is offered the
-// picker; an Apps host launches it from its own UI.
+// pickerMeta is UI-bearing and visible to models (owner decision 2026-11-23,
+// superseding CAT-241's app-only contract): app-only tools are hidden from
+// the model, so no agent could open the picker. Hosts without MCP Apps get
+// the catalog list as text.
 func pickerMeta() mcp.Meta {
-	return mcp.Meta{"ui": map[string]any{"resourceUri": app.PickerURI, "visibility": []string{"app"}}}
+	return mcp.Meta{"ui": map[string]any{"resourceUri": app.PickerURI, "visibility": []string{"model", "app"}}}
 }
 
 // explorerOutput is what both tree-bearing apps render first: the catalogs
