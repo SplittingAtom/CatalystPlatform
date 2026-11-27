@@ -1,0 +1,25 @@
+{
+  "engine": "duckdb",
+  "mix": "heavy",
+  "step_seconds": 180,
+  "steps": [
+    8
+  ],
+  "started_at": "2026-11-27T14:33:36.137Z",
+  "finished_at": "2026-11-27T14:36:36.664Z",
+  "rows": [
+    {
+      "vus": 8,
+      "ok": 3346,
+      "req_per_s": 18.589,
+      "p50_ms": 372.824,
+      "p95_ms": 922.3247499999999,
+      "p99_ms": 1280.5938999999998,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    }
+  ]
+}

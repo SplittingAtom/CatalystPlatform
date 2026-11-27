@@ -1,0 +1,36 @@
+# Scrape job for DuckDB query workers (CAT-260/261: query + engine-routing metrics),
+# added to the live ConfigMap prometheus-config (catalyst namespace) on
+# 2026-11-27. The Prometheus config itself is not kept in this repo; this file
+# records the job so it can be re-applied. Pod discovery (not the Service) so
+# each replica — the HPA runs 3–8 — is scraped. Metrics are on port 8000, which
+# the ingress never routes (it forwards the flight host to 8817 only).
+#
+# Insert under scrape_configs (before the alertmanager job), validate with
+#   kubectl exec prometheus-0 -- promtool check config --syntax-only <file>
+# ⚠️ prometheus-config holds TWO keys (prometheus.yml AND alerts.yml, both
+# subPath-mounted). Never `kubectl apply` a ConfigMap built from prometheus.yml
+# alone — apply drops alerts.yml (it happened 2026-11-27; restored from the
+# running pod). Edit the JSON (get -o json → change data["prometheus.yml"] →
+# kubectl replace) so both keys survive.
+# then RESTART the pod (kubectl delete pod prometheus-0): prometheus.yml is mounted
+# with subPath, so ConfigMap edits never reach the running pod and /-/reload
+# re-reads the old file. TSDB is on the PVC; the gap is under a minute.
+  - job_name: 'duckdb-query'
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: ['catalyst']
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: duckdb-query
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Running
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_ip]
+        target_label: __address__
+        replacement: '${1}:8000'
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+    metrics_path: '/metrics'
+    scrape_interval: 15s
