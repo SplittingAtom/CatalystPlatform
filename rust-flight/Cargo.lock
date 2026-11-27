@@ -772,6 +772,7 @@ dependencies = [
  "arrow-ipc",
  "arrow-schema",
  "async-stream",
+ "async-trait",
  "axum",
  "bytes",
  "chrono",

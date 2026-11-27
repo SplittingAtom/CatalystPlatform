@@ -31,6 +31,7 @@ url = "2"
 # Async runtime
 tokio = { version = "1", features = ["full", "rt-multi-thread", "macros"] }
 tokio-stream = "0.1"
+async-trait = "0.1"
 futures = "0.3"
 async-stream = "0.3"
 

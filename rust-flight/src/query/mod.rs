@@ -4,6 +4,7 @@
 //! with tables loaded via the Iceberg REST Catalog.
 
 pub mod executor;
+pub mod refreshing_table;
 pub mod sql_parser;
 
 pub use executor::QueryExecutor;

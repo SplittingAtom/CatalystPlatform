@@ -23,6 +23,11 @@ use iceberg_datafusion::IcebergStaticTableProvider;
 use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
 use object_store::aws::AmazonS3Builder;
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use datafusion::catalog::TableProvider;
+
+use crate::query::refreshing_table::{needs_check, refresh_interval, RefreshingTable, TableEntry};
 use std::sync::{Arc, Mutex};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -150,7 +155,10 @@ pub struct QueryExecutor {
     /// Registered tables (interior-mutable so the query hot path executes under a
     /// READ lock — C0-F2: registration is idempotent table bookkeeping, not a
     /// reason to serialize every query behind a global write lock).
-    registered_tables: Mutex<HashSet<String>>,
+    /// CAT-265: each entry records the metadata-location its provider was built
+    /// from and when the catalog was last checked, so tables refresh with bounded
+    /// staleness instead of being frozen at their first-query snapshot.
+    registered_tables: Mutex<HashMap<String, TableEntry>>,
 
     /// Server configuration
     config: Config,
@@ -286,7 +294,7 @@ impl QueryExecutor {
             catalog_client,
             shield_client: None,
             group_resolver: None,
-            registered_tables: Mutex::new(HashSet::new()),
+            registered_tables: Mutex::new(HashMap::new()),
             config: config.clone(),
         })
     }
@@ -352,7 +360,7 @@ impl QueryExecutor {
             self.registered_tables
                 .lock()
                 .expect("registered_tables mutex poisoned")
-                .iter()
+                .keys()
                 .map(|t| session_name(t)),
         );
         if let Some(name) = session_name_reference(sql, &session_names) {
@@ -454,18 +462,12 @@ impl QueryExecutor {
         }
         debug!("Transformed SQL: {}", transformed_sql);
 
-        // Register each referenced table if not already registered
+        // Register each referenced table, or refresh it if its last catalog
+        // check is older than the refresh interval (CAT-265).
         for table_ref in &table_refs {
-            let already_registered = self
-                .registered_tables
-                .lock()
-                .expect("registered_tables mutex poisoned")
-                .contains(table_ref);
-            if !already_registered {
-                if let Err(e) = self.register_table_with_token(table_ref, token).await {
-                    warn!("Failed to register table {}: {}", table_ref, e);
-                    // Continue - table might not exist or query might not actually need it
-                }
+            if let Err(e) = self.ensure_table_fresh(table_ref, token).await {
+                warn!("Failed to register table {}: {}", table_ref, e);
+                // Continue - table might not exist or query might not actually need it
             }
         }
 
@@ -582,20 +584,22 @@ impl QueryExecutor {
         let table_location = &table_response.metadata.location;
         let metadata_location = &table_response.metadata_location;
 
-        // Try native Iceberg registration first (manifest-based reads)
-        match self
-            .register_iceberg_table(
-                table_id,
-                metadata_location,
-                &table_response.config,
-            )
+        // Native Iceberg registration (manifest-based reads), wrapped so later
+        // refreshes can swap in a newer snapshot (CAT-265).
+        let handle = match self
+            .build_iceberg_provider(table_id, metadata_location, &table_response.config)
             .await
         {
-            Ok(()) => {
+            Ok(provider) => {
+                let handle = Arc::new(RefreshingTable::new(provider));
+                self.ctx
+                    .register_table(&session_name(table_id), handle.clone())
+                    .context("Failed to register Iceberg table with DataFusion")?;
                 info!(
                     "Registered table {} via Iceberg manifests (snapshot isolation, partition pruning enabled)",
                     table_id
                 );
+                Some(handle)
             }
             Err(e) if glob_fallback_allowed() => {
                 // Opt-in only: a glob scan ignores snapshots and delete/overwrite
@@ -607,6 +611,7 @@ impl QueryExecutor {
                 );
                 self.register_parquet_table(table_id, table_location, &creds)
                     .await?;
+                None
             }
             Err(e) => {
                 tracing::error!(
@@ -617,27 +622,108 @@ impl QueryExecutor {
                     "Failed to register Iceberg table {table_id}"
                 )));
             }
-        }
+        };
 
         self.registered_tables
             .lock()
             .expect("registered_tables mutex poisoned")
-            .insert(table_id.to_string());
+            .insert(
+                table_id.to_string(),
+                TableEntry {
+                    metadata_location: metadata_location.to_string(),
+                    checked_at: Instant::now(),
+                    handle,
+                },
+            );
         info!("Registered table: {}", table_id);
 
         Ok(())
     }
 
-    /// Register a table using native Iceberg manifests via iceberg-datafusion.
+    /// Register `table_id` on first use; afterwards re-check the catalog at most
+    /// once per refresh interval and swap in a new provider when the table's
+    /// metadata-location changed (CAT-265). Concurrent queries that find the
+    /// entry stale claim the check by bumping `checked_at`, so one query per
+    /// interval pays for the catalog round-trip.
+    async fn ensure_table_fresh(&self, table_id: &str, token: Option<&str>) -> Result<()> {
+        let now = Instant::now();
+        let stale_entry = {
+            let mut tables = self
+                .registered_tables
+                .lock()
+                .expect("registered_tables mutex poisoned");
+            match tables.get_mut(table_id) {
+                None => None,
+                Some(entry) if !needs_check(entry.checked_at, now, refresh_interval()) => {
+                    return Ok(());
+                }
+                Some(entry) => {
+                    entry.checked_at = now;
+                    Some(entry.clone())
+                }
+            }
+        };
+        match stale_entry {
+            None => self.register_table_with_token(table_id, token).await,
+            Some(entry) => {
+                if let Err(e) = self.refresh_table(table_id, &entry, token).await {
+                    // Keep serving the current snapshot; retry after the interval.
+                    warn!("Refresh of {} failed, serving cached snapshot: {:#}", table_id, e);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Reload `table_id` from the catalog and swap in a new provider if its
+    /// metadata-location moved on.
+    async fn refresh_table(
+        &self,
+        table_id: &str,
+        entry: &TableEntry,
+        token: Option<&str>,
+    ) -> Result<()> {
+        let Some(handle) = entry.handle.as_ref() else {
+            return Ok(()); // glob fallback re-lists files on every scan
+        };
+        let (namespace, table_name) = RestCatalogClient::parse_table_identifier(table_id)
+            .context("Invalid table identifier")?;
+        let table_response = self
+            .catalog_client
+            .load_table_with_token(&namespace, &table_name, token)
+            .await
+            .context("Failed to load table from catalog")?;
+        let latest = table_response.metadata_location;
+        if latest == entry.metadata_location {
+            return Ok(());
+        }
+        let provider = self
+            .build_iceberg_provider(table_id, &latest, &table_response.config)
+            .await?;
+        handle.swap(provider);
+        if let Some(current) = self
+            .registered_tables
+            .lock()
+            .expect("registered_tables mutex poisoned")
+            .get_mut(table_id)
+        {
+            current.metadata_location = latest.clone();
+        }
+        info!("Refreshed table {} to {}", table_id, latest);
+        Ok(())
+    }
+
+    /// Build a DataFusion provider for one Iceberg snapshot via iceberg-datafusion.
     ///
     /// This reads the Iceberg metadata file and uses manifest-based file listing,
-    /// enabling partition pruning and snapshot isolation.
-    async fn register_iceberg_table(
+    /// enabling partition pruning and snapshot isolation. The caller registers it
+    /// (wrapped in a [`RefreshingTable`]).
+    async fn build_iceberg_provider(
         &self,
         table_id: &str,
         metadata_location: &str,
         catalog_config: &HashMap<String, String>,
-    ) -> Result<()> {
+    ) -> Result<Arc<dyn TableProvider>> {
         debug!(
             "Attempting Iceberg manifest registration for {} from {}",
             table_id, metadata_location
@@ -668,15 +754,11 @@ impl QueryExecutor {
                 .context("Failed to convert Iceberg schema to Arrow schema for empty table")?;
             let provider = MemTable::try_new(Arc::new(arrow_schema), vec![vec![]])
                 .context("Failed to build empty MemTable for snapshot-less table")?;
-            let safe_table_id = table_id.replace('.', "_");
-            self.ctx
-                .register_table(&safe_table_id, Arc::new(provider))
-                .context("Failed to register empty table with DataFusion")?;
             info!(
-                "Registered empty (no-snapshot) table {} as {} with schema-only provider",
-                table_id, safe_table_id
+                "Empty (no-snapshot) table {} gets a schema-only provider until its first write",
+                table_id
             );
-            return Ok(());
+            return Ok(Arc::new(provider));
         }
 
         // Build table identifier from the dotted name (e.g., "baseball.mlb.batting")
@@ -702,18 +784,8 @@ impl QueryExecutor {
             .await
             .context("Failed to create IcebergStaticTableProvider")?;
 
-        // Register with DataFusion using safe name (dots -> underscores)
-        let safe_table_id = table_id.replace('.', "_");
-        self.ctx
-            .register_table(&safe_table_id, Arc::new(provider))
-            .context("Failed to register Iceberg table with DataFusion")?;
-
-        debug!(
-            "Registered Iceberg table {} as {} from metadata {}",
-            table_id, safe_table_id, metadata_location
-        );
-
-        Ok(())
+        debug!("Built Iceberg provider for {} from metadata {}", table_id, metadata_location);
+        Ok(Arc::new(provider))
     }
 
     /// Register a Parquet table from S3 (fallback when Iceberg registration fails).
@@ -893,7 +965,8 @@ impl QueryExecutor {
             .registered_tables
             .lock()
             .expect("registered_tables mutex poisoned")
-            .remove(table_id);
+            .remove(table_id)
+            .is_some();
         if was_registered {
             self.ctx = build_spill_session_context();
             self.registered_tables
@@ -911,7 +984,7 @@ impl QueryExecutor {
         self.registered_tables
             .lock()
             .expect("registered_tables mutex poisoned")
-            .iter()
+            .keys()
             .cloned()
             .collect()
     }
