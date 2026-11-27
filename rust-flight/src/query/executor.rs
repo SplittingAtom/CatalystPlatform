@@ -171,6 +171,40 @@ fn datafusion_memory_pool_bytes() -> usize {
         .saturating_mul(1024 * 1024)
 }
 
+/// Env switch for the legacy Parquet glob-scan fallback (CAT-264). Off by default:
+/// a glob over `<location>/data/` reads files removed by delete/overwrite snapshots,
+/// so it silently returns duplicate or stale rows. Only for emergency availability.
+const GLOB_FALLBACK_ENV: &str = "FLIGHT_ALLOW_GLOB_FALLBACK";
+
+fn glob_fallback_allowed() -> bool {
+    std::env::var(GLOB_FALLBACK_ENV)
+        .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        .unwrap_or(false)
+}
+
+/// Build an iceberg `Table` for a static (catalog-less) read.
+///
+/// iceberg-rust 0.10 made `TableBuilder::build()` require a `Runtime`; without it
+/// every build failed and every query silently used the glob fallback (CAT-264).
+/// Must be called from within a tokio runtime (the Flight/HTTP servers always are).
+fn build_iceberg_table(
+    file_io: FileIO,
+    metadata: iceberg::spec::TableMetadata,
+    identifier: TableIdent,
+    metadata_location: &str,
+) -> Result<IcebergTable> {
+    let runtime = iceberg::Runtime::try_current()
+        .context("No tokio runtime available for the Iceberg table")?;
+    IcebergTable::builder()
+        .file_io(file_io)
+        .metadata(metadata)
+        .identifier(identifier)
+        .metadata_location(metadata_location.to_string())
+        .runtime(runtime)
+        .build()
+        .context("Failed to build Iceberg Table")
+}
+
 /// Build a `SessionContext` with a bounded, spill-capable runtime (C0-F3).
 ///
 /// A `FairSpillPool` sized to `DATAFUSION_MEMORY_POOL_MB` reserves headroom for
@@ -563,13 +597,25 @@ impl QueryExecutor {
                     table_id
                 );
             }
-            Err(e) => {
-                warn!(
-                    "Iceberg registration failed for {}: {} — falling back to Parquet glob scan",
+            Err(e) if glob_fallback_allowed() => {
+                // Opt-in only: a glob scan ignores snapshots and delete/overwrite
+                // history, so it can return duplicate or stale rows (CAT-264).
+                tracing::error!(
+                    "Iceberg registration failed for {}: {:#} — FLIGHT_ALLOW_GLOB_FALLBACK=true, \
+                     falling back to Parquet glob scan (results may include deleted files)",
                     table_id, e
                 );
                 self.register_parquet_table(table_id, table_location, &creds)
                     .await?;
+            }
+            Err(e) => {
+                tracing::error!(
+                    "Iceberg registration failed for {}: {:#} (glob fallback disabled)",
+                    table_id, e
+                );
+                return Err(e.context(format!(
+                    "Failed to register Iceberg table {table_id}"
+                )));
             }
         }
 
@@ -647,14 +693,7 @@ impl QueryExecutor {
             .context("Failed to build NamespaceIdent")?;
         let table_ident = TableIdent::new(namespace, tbl_name.to_string());
 
-        // Build the Iceberg Table object
-        let table = IcebergTable::builder()
-            .file_io(file_io)
-            .metadata(table_metadata)
-            .identifier(table_ident)
-            .metadata_location(metadata_location.to_string())
-            .build()
-            .context("Failed to build Iceberg Table")?;
+        let table = build_iceberg_table(file_io, table_metadata, table_ident, metadata_location)?;
 
         // Create the DataFusion table provider from the Iceberg table.
         // (iceberg-datafusion 0.10 moved the catalog-less constructor to
@@ -881,6 +920,60 @@ impl QueryExecutor {
 #[cfg(test)]
 mod tests {
     use super::{is_read_only_violation, read_only_sql_options};
+
+    fn minimal_metadata() -> iceberg::spec::TableMetadata {
+        serde_json::from_value(serde_json::json!({
+            "format-version": 2,
+            "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
+            "location": "s3://bucket/warehouse/ns/t",
+            "last-sequence-number": 0,
+            "last-updated-ms": 1700000000000i64,
+            "last-column-id": 1,
+            "current-schema-id": 0,
+            "schemas": [{"type": "struct", "schema-id": 0, "fields": [
+                {"id": 1, "name": "x", "required": false, "type": "long"}]}],
+            "default-spec-id": 0,
+            "partition-specs": [{"spec-id": 0, "fields": []}],
+            "last-partition-id": 999,
+            "default-sort-order-id": 0,
+            "sort-orders": [{"order-id": 0, "fields": []}],
+            "properties": {},
+            "snapshots": [],
+            "snapshot-log": [],
+            "metadata-log": []
+        }))
+        .expect("valid minimal metadata")
+    }
+
+    /// CAT-264: the builder contract changed in iceberg-rust 0.10 (Runtime required);
+    /// this fails if registration would silently fall back again.
+    #[tokio::test]
+    async fn iceberg_table_builds_inside_tokio_runtime() {
+        let file_io = super::build_file_io(&std::collections::HashMap::new());
+        let ident = iceberg::TableIdent::new(
+            iceberg::NamespaceIdent::from_strs(["ns"]).unwrap(),
+            "t".to_string(),
+        );
+        let table = super::build_iceberg_table(
+            file_io,
+            minimal_metadata(),
+            ident,
+            "s3://bucket/warehouse/ns/t/metadata/v1.metadata.json",
+        );
+        assert!(table.is_ok(), "build failed: {:?}", table.err());
+    }
+
+    #[test]
+    fn glob_fallback_is_off_unless_explicitly_enabled() {
+        // Single test owns the env var to avoid cross-test races.
+        std::env::remove_var(super::GLOB_FALLBACK_ENV);
+        assert!(!super::glob_fallback_allowed());
+        std::env::set_var(super::GLOB_FALLBACK_ENV, "false");
+        assert!(!super::glob_fallback_allowed());
+        std::env::set_var(super::GLOB_FALLBACK_ENV, "TRUE");
+        assert!(super::glob_fallback_allowed());
+        std::env::remove_var(super::GLOB_FALLBACK_ENV);
+    }
     use datafusion::execution::context::SessionContext as ReadOnlyCtx;
 
     async fn plan_err(sql: &str) -> Option<String> {
