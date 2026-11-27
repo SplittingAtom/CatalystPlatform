@@ -108,3 +108,10 @@ async def test_flag_read_failure_keeps_last_value():
     client, seen = make(flag_reader=flaky)
     r = await client.post("/query/sql", json={"sql": "SELECT 1"})
     assert r.json() == {"served": "api"}, "unknown flag state defaults to in-process"
+
+
+def test_upstream_client_never_pools_connections():
+    """Pooled keep-alive connections pin all queries to one worker pod."""
+    mw = QueryOffloadMiddleware(inner_app, upstream="http://duckdb-query:8000", flag_reader=lambda k: True)
+    pool = mw._http()._transport._pool
+    assert pool._max_keepalive_connections == 0

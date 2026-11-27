@@ -100,9 +100,10 @@ class QueryOffloadMiddleware:
             self._client = httpx.AsyncClient(
                 base_url=self.upstream,
                 timeout=httpx.Timeout(UPSTREAM_TIMEOUT_SECONDS, connect=5.0),
-                # Short idle keep-alive: uvicorn on the worker closes idle
-                # sockets after 5 s; never reuse one it already closed (CAT-267).
-                limits=httpx.Limits(max_keepalive_connections=32, keepalive_expiry=2.0),
+                # No keep-alive: the duckdb-query ClusterIP Service balances per
+                # TCP connection, so a pooled connection pins every query to one
+                # worker (seen live). A fresh in-cluster connection costs ~1 ms.
+                limits=httpx.Limits(max_keepalive_connections=0),
                 transport=self._transport,
             )
         return self._client
