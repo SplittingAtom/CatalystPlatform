@@ -111,6 +111,10 @@ spec:
             # ceiling fits (core/duckdb_budget.py).
             - name: API_WORKER_PROCESSES
               value: "2"
+            # CAT-260: /query/* is forwarded here when the
+            # duckdb_query_workers_enabled feature flag is on.
+            - name: DUCKDB_QUERY_URL
+              value: http://duckdb-query:8000
             - name: QUERY_THREAD_POOL_SIZE
               value: "2"
             - name: DUCKDB_MEMORY_LIMIT

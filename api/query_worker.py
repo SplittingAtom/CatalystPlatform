@@ -1,0 +1,69 @@
+"""DuckDB query worker: the query endpoints only, in their own process (CAT-260).
+
+Runs from the api image as a separate, horizontally scaled Deployment
+(``duckdb-query``) so DuckDB query capacity scales independently of the api —
+which also serves auth, config, the Iceberg REST catalog, websockets and
+in-process schedulers — and so a runaway query can only take down a worker.
+
+The worker enforces exactly what the api does for these routes: the same
+AuthMiddleware (it never trusts forwarded identity — every request carries the
+caller's own Authorization / X-API-Key and is re-validated here), the same GBAC,
+Shield row filters / masking, audit logging and the shared Valkey-backed query
+rate limiter, because it mounts the very same ``api.routes.query`` router.
+
+    uvicorn api.query_worker:app --host 0.0.0.0 --port 8000 --workers 1
+"""
+
+from __future__ import annotations
+
+import logging
+
+from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
+
+from api.middleware.auth import AuthMiddleware
+from api.middleware.metrics import PrometheusMiddleware
+from api.middleware.security_headers import SecurityHeadersMiddleware
+from api.middleware.timeout import TimeoutMiddleware
+from api.middleware.trace_log import TraceLogMiddleware
+from api.routes import metrics, query
+
+logger = logging.getLogger(__name__)
+
+app = FastAPI(
+    title="Catalyst DuckDB Query Worker",
+    description="Query endpoints of the Catalyst API, run as a scalable worker",
+    version="0.1.0",
+)
+
+# Same order as api.main (last added = outermost). No CORS: browsers never call
+# the worker directly — the api forwards to it.
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(PrometheusMiddleware)
+app.add_middleware(TimeoutMiddleware)
+app.add_middleware(AuthMiddleware)
+app.add_middleware(TraceLogMiddleware)
+
+app.include_router(metrics.router)
+app.include_router(query.router)
+
+
+@app.get("/health", tags=["Health"])
+@app.get("/health/simple", tags=["Health"])
+async def health() -> dict:
+    """Liveness/readiness: the process serves requests (no dependency fan-out)."""
+    return {"status": "healthy", "service": "duckdb-query"}
+
+
+@app.on_event("startup")
+async def startup_event() -> None:
+    """Warm the catalog and report the DuckDB memory budget; no schedulers."""
+    from core.duckdb_budget import log_budget_at_startup
+
+    log_budget_at_startup()
+    try:
+        query.get_catalog()  # the query router owns its catalog instance
+    except Exception as exc:  # noqa: BLE001 — health endpoint reports it
+        logger.error("Catalog initialisation failed at startup: %s", exc)
+    logger.info("DuckDB query worker ready (query routes only)")

@@ -1,0 +1,350 @@
+# DuckDB query workers (CAT-260): the api's /query/* routes in their own,
+# horizontally scaled Deployment (api image, entrypoint api.query_worker).
+# The api forwards /query/* here when the duckdb_query_workers_enabled flag is on
+# (DUCKDB_QUERY_URL on the api); flag off = in-process again, no deploy needed.
+#
+# Sizing: 1 uvicorn worker x QUERY_THREAD_POOL_SIZE 2 x DUCKDB_MEMORY_LIMIT 1GB
+# = 2 GB DuckDB ceiling in a 3Gi pod (startup logs the check). Env mirrors the
+# api (generated from the live deployment 2026-11-27) minus compute-only vars.
+# Auth: the worker runs the same AuthMiddleware and re-validates the caller's
+# own credential on every request; NetworkPolicy admits only api + prometheus.
+#
+# Image is digest-pinned in practice like api — deploy with
+#   kubectl set image deployment/duckdb-query duckdb-query=localhost:30500/catalyst/api@sha256:<digest>
+# Never kubectl apply as-is (image is :latest); sed in the digest first.
+apiVersion: v1
+kind: Service
+metadata:
+  name: duckdb-query
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: duckdb-query
+    app.kubernetes.io/component: query-worker
+    app.kubernetes.io/part-of: catalyst
+spec:
+  selector:
+    app.kubernetes.io/name: duckdb-query
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: duckdb-query
+  namespace: catalyst
+  labels: &id001
+    app.kubernetes.io/name: duckdb-query
+    app.kubernetes.io/component: query-worker
+    app.kubernetes.io/part-of: catalyst
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: &id002
+      app.kubernetes.io/name: duckdb-query
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 150
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels: *id002
+        matchLabelKeys:
+        - pod-template-hash
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 50
+            preference:
+              matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                - compute5.atom.splittingatom.io
+                - compute6.atom.splittingatom.io
+                - compute7.atom.splittingatom.io
+      containers:
+      - name: duckdb-query
+        image: localhost:30500/catalyst/api:latest
+        command:
+        - python
+        - -m
+        - uvicorn
+        - api.query_worker:app
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8000'
+        - --workers
+        - '1'
+        - --timeout-graceful-shutdown
+        - '120'
+        ports:
+        - containerPort: 8000
+          name: http
+        env:
+        - name: PLATFORM_URL
+          value: catalyst-api.atom.splittingatom.io
+        - name: POLARS_RTCOMPAT
+          value: '1'
+        - name: CATALOG_NAME
+          value: catalyst
+        - name: CATALOG_DB_BACKEND
+          value: postgresql
+        - name: CATALOG_PG_HOST
+          value: postgres
+        - name: CATALOG_PG_PORT
+          value: '5432'
+        - name: CATALOG_PG_DATABASE
+          value: iceberg_catalog
+        - name: CATALOG_PG_USER
+          value: catalyst
+        - name: CATALOG_PG_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: POSTGRES_PASSWORD
+              name: catalyst-secrets
+        - name: APP_DB_HOST
+          value: supabase-db
+        - name: APP_DB_PORT
+          value: '5432'
+        - name: APP_DB_DATABASE
+          value: supabase
+        - name: APP_DB_USER
+          value: supabase
+        - name: APP_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: SUPABASE_DB_PASSWORD
+              name: catalyst-secrets
+        - name: DUCKDB_TEMP_DIR
+          value: /mnt/duckdb-spillover
+        - name: DUCKDB_MAX_RESULT_ROWS
+          value: '1000000'
+        - name: SUPABASE_URL
+          value: http://supabase-auth:9999
+        - name: SUPABASE_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: SUPABASE_JWT_SECRET
+              name: catalyst-secrets
+        - name: SUPABASE_ANON_KEY
+          valueFrom:
+            secretKeyRef:
+              key: SUPABASE_ANON_KEY
+              name: catalyst-secrets
+        - name: SUPABASE_SERVICE_KEY
+          valueFrom:
+            secretKeyRef:
+              key: SUPABASE_SERVICE_KEY
+              name: catalyst-secrets
+        - name: S3_ENDPOINT
+          value: http://192.168.1.5:9000
+        - name: S3_REGION
+          value: us-east-1
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: S3_ACCESS_KEY
+              name: catalyst-secrets
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: S3_SECRET_KEY
+              name: catalyst-secrets
+        - name: S3_BUCKET
+          value: data
+        - name: VALKEY_HOST
+          value: valkey
+        - name: VALKEY_PORT
+          value: '6379'
+        - name: VALKEY_ENABLED
+          value: 'true'
+        - name: VALKEY_RATE_LIMIT_ENABLED
+          value: 'true'
+        - name: VALKEY_CIRCUIT_BREAKER_ENABLED
+          value: 'true'
+        - name: CORS_ALLOWED_ORIGINS
+          value: https://catalyst.atom.splittingatom.io
+        - name: CORS_ALLOW_CREDENTIALS
+          value: 'true'
+        - name: FLIGHT_RUST_HOST
+          value: flight-rust
+        - name: FLIGHT_RUST_PORT
+          value: '8816'
+        - name: FLIGHT_HTTP_PORT
+          value: '8817'
+        - name: COMPUTE_SERVICE_URL
+          value: http://compute:8000
+        - name: SHIELD_URL
+          value: http://shield:8818
+        - name: SHIELD_TIMEOUT
+          value: '5'
+        - name: DB_POOL_ENABLED
+          value: 'true'
+        - name: DB_POOL_MIN
+          value: '2'
+        - name: DB_POOL_MAX
+          value: '10'
+        - name: SCHEDULER_ENABLED
+          value: 'true'
+        - name: SCHEDULER_CHECK_INTERVAL
+          value: '60'
+        - name: COMPUTE_INGRESS_DOMAIN
+          value: atom.splittingatom.io
+        - name: COMPUTE_SYSTEM_NAMESPACE
+          value: catalyst
+        - name: COMPUTE_IMAGE_REGISTRY
+          value: git.atom.splittingatom.io/catalyst-containers
+        - name: COMPUTE_BUILD_REGISTRY
+          value: git.atom.splittingatom.io/catalyst-containers
+        - name: COMPUTE_WORKSPACE_NS_PREFIX
+          value: catalyst-ws-
+        - name: COMPUTE_BUILD_NAMESPACE
+          value: catalyst-compute-builds
+        - name: COMPUTE_TRAEFIK_ENTRYPOINT
+          value: websecure
+        - name: COMPUTE_STORAGE_CLASS
+          value: longhorn
+        - name: COMPUTE_MAX_WORKSPACES_PER_USER
+          value: '5'
+        - name: FUSION_HOT_TIER_PATH
+          value: /tmp/fusion
+        - name: STORAGE_ENCRYPTION_KEY
+          valueFrom:
+            secretKeyRef:
+              key: STORAGE_ENCRYPTION_KEY
+              name: catalyst-secrets
+        - name: QUERY_RATE_LIMIT_OVERRIDES
+          value: 6d306325-7d24-4b53-ab92-da6020b64765=3000/100000
+        - name: API_WORKER_PROCESSES
+          value: '1'
+        - name: QUERY_THREAD_POOL_SIZE
+          value: '2'
+        - name: DUCKDB_MEMORY_LIMIT
+          value: 1GB
+        - name: DUCKDB_THREADS
+          value: '2'
+        volumeMounts:
+        - name: duckdb-temp
+          mountPath: /mnt/duckdb-spillover
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        resources:
+          requests:
+            cpu: '1'
+            memory: 1536Mi
+          limits:
+            cpu: '2'
+            memory: 3Gi
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 5
+          failureThreshold: 3
+      volumes:
+      - name: duckdb-temp
+        emptyDir:
+          sizeLimit: 10Gi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: duckdb-query
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: duckdb-query
+    app.kubernetes.io/component: query-worker
+    app.kubernetes.io/part-of: catalyst
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: duckdb-query
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: duckdb-query
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: duckdb-query
+    app.kubernetes.io/component: query-worker
+    app.kubernetes.io/part-of: catalyst
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: duckdb-query
+  minReplicas: 3
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      policies:
+      - type: Pods
+        value: 2
+        periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Pods
+        value: 1
+        periodSeconds: 120
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: duckdb-query
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: duckdb-query
+    app.kubernetes.io/component: query-worker
+    app.kubernetes.io/part-of: catalyst
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: duckdb-query
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: api
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+    ports:
+    - protocol: TCP
+      port: 8000

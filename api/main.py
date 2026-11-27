@@ -148,6 +148,12 @@ app.add_middleware(TimeoutMiddleware)
 # Add authentication middleware
 app.add_middleware(AuthMiddleware)
 
+# CAT-260: forward /query/* to the DuckDB query workers when the
+# duckdb_query_workers_enabled flag is on. Outside Auth (the worker validates
+# the caller's own credential), inside CORS (browsers still get CORS headers).
+from api.middleware.query_offload import QueryOffloadMiddleware
+app.add_middleware(QueryOffloadMiddleware)
+
 # Add CORS middleware LAST so it's the outermost layer
 # This ensures CORS headers are added to ALL responses, including errors from other middleware
 app.add_middleware(
