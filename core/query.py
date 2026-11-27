@@ -19,6 +19,7 @@ from pyiceberg.expressions import (
 )
 
 from core.catalog import Catalog
+from core.sequential_scan import count_only_projection, sequential_batch_reader
 from core.ttl_cache import TTLCache
 
 logger = logging.getLogger(__name__)
@@ -853,6 +854,9 @@ def _setup_duckdb_with_tables(
                 selected_fields = _extract_columns_for_table(
                     sql, full_table_name, column_names
                 )
+                if not selected_fields:
+                    # CAT-269: a bare count(*) reads one narrow column, not all.
+                    selected_fields = count_only_projection(sql, schema)
                 if selected_fields:
                     logger.info(
                         f"Column pruning: {len(selected_fields)}/{len(column_names)} "
@@ -923,11 +927,13 @@ def _setup_duckdb_with_tables(
 
                 temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
                 if stream_this:
-                    batch_reader = scan.to_arrow_batch_reader()
+                    # CAT-269: pyiceberg's to_arrow_batch_reader() reads every
+                    # file concurrently and buffers them; read one file at a time.
+                    batch_reader = sequential_batch_reader(scan)
                     con.register(temp_name, batch_reader)
                     logger.info(
                         f"Streaming {full_table_name} into DuckDB "
-                        f"(Arrow batch reader — no full materialization)"
+                        f"(sequential per-file batch reader — bounded memory)"
                     )
                 else:
                     logger.debug(f"Scanning table {full_table_name} to Arrow...")
