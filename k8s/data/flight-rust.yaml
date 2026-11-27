@@ -28,7 +28,14 @@ metadata:
     app.kubernetes.io/component: dataplane
     app.kubernetes.io/part-of: catalyst
 spec:
-  replicas: 1
+  # CAT-258: stateless (the Flight ticket carries the SQL), so it scales out.
+  # The HPA below owns the replica count; this is the floor it starts from.
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: flight-rust
@@ -39,6 +46,29 @@ spec:
         app.kubernetes.io/component: dataplane
         app.kubernetes.io/part-of: catalyst
     spec:
+      # Long enough to drain the slowest in-flight query (client timeout 120 s);
+      # the server stops accepting on SIGTERM and finishes running queries.
+      terminationGracePeriodSeconds: 150
+      # Spread replicas across nodes; prefer the 12-CPU nodes (compute5-7).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: flight-rust
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 50
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - compute5.atom.splittingatom.io
+                      - compute6.atom.splittingatom.io
+                      - compute7.atom.splittingatom.io
       containers:
         - name: flight-rust
           image: localhost:30500/catalyst/flight-rust:latest
@@ -119,10 +149,18 @@ spec:
             # heavy joins spill/back-pressure instead of OOM-killing the pod.
             - name: DATAFUSION_MEMORY_POOL_MB
               value: "3072"
+          lifecycle:
+            # Give Traefik / kube-proxy time to drop this endpoint before the
+            # server stops accepting connections.
+            preStop:
+              sleep:
+                seconds: 5
           resources:
             requests:
               memory: 1Gi
-              cpu: 250m
+              # CAT-258: the HPA measures utilization against this request; at
+              # 250m it would scale out at ~175m of real CPU.
+              cpu: "1"
             limits:
               memory: 4Gi
               # C2-L1 (CAT-116): raised 1->2. P2-B removed the executor write-lock
@@ -145,3 +183,56 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 30
             timeoutSeconds: 5
+---
+# CAT-258: keep at least 2 query pods during voluntary disruption (drains, upgrades).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: flight-rust
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: flight-rust
+    app.kubernetes.io/part-of: catalyst
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: flight-rust
+---
+# CAT-258: scale on CPU (metrics-server ships with k3s). Slow scale-down so
+# long queries aren't churned; pods drain on SIGTERM anyway.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: flight-rust
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: flight-rust
+    app.kubernetes.io/part-of: catalyst
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: flight-rust
+  minReplicas: 3
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120

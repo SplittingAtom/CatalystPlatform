@@ -36,7 +36,7 @@
 |---------|------|----------|-------|-------|------|
 | api | Deployment | 1 | catalyst/api:latest | 8000 | compute4 |
 | ui | Deployment | 1 | catalyst/ui:latest | 3000 | compute1 |
-| flight-rust | Deployment | 1 | catalyst/flight-rust:latest | 8816, 8817 | compute2 |
+| flight-rust | Deployment | 3–6 (HPA, CPU 70%) | catalyst/flight-rust@sha256 (digest-pinned) | 8816, 8817 | spread across nodes, prefers compute5–7 |
 | postgres | StatefulSet | 1 | postgres:16-alpine | 5432 | compute4 |
 | supabase-db | StatefulSet | 1 | postgres:15-alpine | 5432 | compute3 |
 | valkey | StatefulSet | 1 | valkey/valkey:7.2-alpine | 6379 | compute3 |
@@ -69,7 +69,7 @@
 | Pod | Request (mem/cpu) | Limit (mem/cpu) |
 |-----|-------------------|-----------------|
 | api | 2Gi / 500m | 6Gi / 2000m |
-| flight-rust | 256Mi / 250m | 1Gi / 1000m |
+| flight-rust | 1Gi / 1000m (×3–6 replicas) | 4Gi / 2000m |
 | postgres | 256Mi / 250m | 1Gi / 1000m |
 | supabase-db | 256Mi / 250m | 1Gi / 1000m |
 | valkey | 128Mi / 100m | 384Mi / 500m |
@@ -95,7 +95,7 @@ Services are reachable by short name within the namespace:
 - `supabase-db:5432` — App DB
 - `valkey:6379` — Cache
 - `api:8000` — Python API
-- `flight-rust:8816` (gRPC) / `flight-rust:8817` (HTTP)
+- `flight-rust:8816` (gRPC) / `flight-rust:8817` (HTTP) — ClusterIP balances per TCP connection; in-cluster clients must not hold keep-alive pools (catalyst-mcp disables keep-alives for this upstream) or traffic pins to one replica. External traffic via Traefik is balanced per request.
 - `supabase-auth:9999` — GoTrue auth
 - `shield:8818` — Data policy engine
 

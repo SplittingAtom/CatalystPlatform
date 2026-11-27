@@ -141,5 +141,8 @@ func flightProxy(cfg config.Config, logger *slog.Logger) *proxy.Client {
 		MaxResponseBytes: cfg.MaxResponseBytes,
 		Logger:           logger,
 		UserAgent:        "catalyst-mcp/" + version,
+		// rust-flight runs as several replicas behind a ClusterIP Service:
+		// per-request connections spread queries across them (CAT-258).
+		DisableKeepAlives: true,
 	})
 }

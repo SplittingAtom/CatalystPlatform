@@ -110,21 +110,85 @@ async fn main() -> Result<()> {
     info!("Starting Flight server on {}", flight_addr);
     info!("Starting HTTP server on {}", http_addr);
 
-    // Run both servers concurrently
+    // Run both servers concurrently. SIGTERM (or ctrl-c) stops both from
+    // accepting new work and lets in-flight queries finish (CAT-258); if either
+    // server exits on its own, the other is shut down too so the pod restarts.
     let http_listener = tokio::net::TcpListener::bind(&http_addr).await?;
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let stop_tx = Arc::new(stop_tx);
 
-    tokio::select! {
-        result = flight_server.serve(&flight_addr) => {
-            error!("Flight server exited: {:?}", result);
-            result?;
-        }
-        result = axum::serve(http_listener, http_router) => {
-            error!("HTTP server exited: {:?}", result);
-            result?;
-        }
+    let signal_tx = stop_tx.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        info!("Shutdown signal received: draining in-flight requests");
+        let _ = signal_tx.send(true);
+    });
+
+    let flight_tx = stop_tx.clone();
+    let flight_rx = stop_rx.clone();
+    let flight = async move {
+        let result = flight_server
+            .serve_with_shutdown(&flight_addr, wait_for_stop(flight_rx))
+            .await;
+        let _ = flight_tx.send(true);
+        result
+    };
+    let http_tx = stop_tx.clone();
+    let http_rx = stop_rx.clone();
+    let http = async move {
+        let result = axum::serve(http_listener, http_router)
+            .with_graceful_shutdown(wait_for_stop(http_rx))
+            .await;
+        let _ = http_tx.send(true);
+        result
+    };
+
+    let (flight_result, http_result) = tokio::join!(flight, http);
+    if let Err(e) = &flight_result {
+        error!("Flight server exited: {:?}", e);
     }
+    if let Err(e) = &http_result {
+        error!("HTTP server exited: {:?}", e);
+    }
+    flight_result?;
+    http_result?;
+    info!("Servers stopped cleanly");
 
     Ok(())
+}
+
+/// Resolves once the stop flag flips to true (or its sender is gone).
+async fn wait_for_stop(mut rx: tokio::sync::watch::Receiver<bool>) {
+    while !*rx.borrow() {
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// SIGTERM (Kubernetes pod termination) or ctrl-c.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                error!("Cannot install SIGTERM handler: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
 
 /// Initialize tracing/logging subsystem.

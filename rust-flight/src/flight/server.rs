@@ -77,7 +77,12 @@ impl FlightServer {
     }
 
     /// Start the Flight server.
-    pub async fn serve(self, addr: &str) -> Result<()> {
+    /// Serve until `shutdown` resolves, then stop accepting and drain in-flight
+    /// streams (CAT-258: scale-down / rollouts must not abort running queries).
+    pub async fn serve_with_shutdown<F>(self, addr: &str, shutdown: F) -> Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send,
+    {
         let addr = addr.parse().context("Invalid server address")?;
 
         info!("Starting Flight server on {}", addr);
@@ -91,7 +96,7 @@ impl FlightServer {
 
         Server::builder()
             .add_service(FlightServiceServer::new(service))
-            .serve(addr)
+            .serve_with_shutdown(addr, shutdown)
             .await
             .context("Flight server failed")?;
 

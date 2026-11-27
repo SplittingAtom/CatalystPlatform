@@ -39,6 +39,11 @@ type Options struct {
 	UserAgent        string
 	// DialTimeout bounds connection setup; zero means 5 s.
 	DialTimeout time.Duration
+	// DisableKeepAlives opens a fresh connection per request. A ClusterIP
+	// Service balances per TCP connection, so pooled keep-alive connections
+	// pin traffic to whichever replicas they first reached; with this set each
+	// request is balanced (CAT-258). Costs one in-cluster TCP handshake.
+	DisableKeepAlives bool
 }
 
 // Client is safe for concurrent use and holds no per-caller state.
@@ -80,6 +85,7 @@ func New(opts Options) *Client {
 		ResponseHeaderTimeout: opts.Timeout,
 		IdleConnTimeout:       idleConnTimeout,
 		MaxIdleConnsPerHost:   maxIdleConnsPerHost,
+		DisableKeepAlives:     opts.DisableKeepAlives,
 	}
 	return &Client{
 		base: opts.BaseURL,
