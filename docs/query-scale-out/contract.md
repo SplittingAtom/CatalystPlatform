@@ -38,7 +38,7 @@ role `user`, platform user id `public.users.id = 6d306325-7d24-4b53-ab92-da6020b
 limited per user (default 20/min, 200/hour — `api/middleware/query_rate_limit.py`).
 The bench principal has an explicit override on the api deployment:
 
-    QUERY_RATE_LIMIT_OVERRIDES=6d306325-7d24-4b53-ab92-da6020b64765=3000/100000
+    QUERY_RATE_LIMIT_OVERRIDES=6d306325-7d24-4b53-ab92-da6020b64765=60000/1000000
 
 Every other principal keeps the defaults. DataFusion (rust-flight) has no per-user query
 limit; its introspection results are cached 30 s per credential.

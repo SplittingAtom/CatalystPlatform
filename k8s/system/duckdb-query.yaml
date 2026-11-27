@@ -228,7 +228,7 @@ spec:
               key: STORAGE_ENCRYPTION_KEY
               name: catalyst-secrets
         - name: QUERY_RATE_LIMIT_OVERRIDES
-          value: 6d306325-7d24-4b53-ab92-da6020b64765=3000/100000
+          value: 6d306325-7d24-4b53-ab92-da6020b64765=60000/1000000
         - name: API_WORKER_PROCESSES
           value: '1'
         - name: QUERY_THREAD_POOL_SIZE
