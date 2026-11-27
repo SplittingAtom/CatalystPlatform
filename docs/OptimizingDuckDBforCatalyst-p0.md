@@ -1,3 +1,10 @@
+> **⚠️ Correction (CAT-84, 2026-11-27).** The `DUCKDB_MEMORY_LIMIT=16GB` examples below
+> are historical guidance for a large single host and were never the k3s setting. In k3s the
+> api pod is limited to 6Gi, and every query opens its own DuckDB database with its own
+> `memory_limit`, so the real ceiling is *uvicorn workers × QUERY_THREAD_POOL_SIZE ×
+> DUCKDB_MEMORY_LIMIT*. Live values: 2 × 2 × 768MB (see `k8s/system/api.yaml`); the api logs at
+> startup whether the ceiling fits (`core/duckdb_budget.py`). Do not copy 16GB into k8s config.
+
 # Optimizing DuckDB for Catalyst
 
 **Priority**: P0 (Critical)

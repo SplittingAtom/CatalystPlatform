@@ -310,6 +310,10 @@ async def startup_event():
     import os
     from config.settings import is_feature_enabled, get_settings
 
+    # CAT-84: log whether workers x pool x DUCKDB_MEMORY_LIMIT fits the pod.
+    from core.duckdb_budget import log_budget_at_startup
+    log_budget_at_startup()
+
     logger = logging.getLogger(__name__)
 
     # spec §3.2 (D9): refuse to start when encrypted connector tokens exist

@@ -780,6 +780,10 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
     if not request.column.strip():
         raise HTTPException(status_code=400, detail="Column name cannot be empty")
 
+    # CAT-84: the most expensive query endpoint (re-runs the base query per stat)
+    # shares the per-user query rate limit with /query/sql.
+    _check_query_rate_limit(http_request)
+
     _enforce_ddl_block(sql, http_request)
 
     # Check data policies (access check only — stats are scalar aggregates).
