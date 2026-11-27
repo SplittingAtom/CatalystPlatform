@@ -8,7 +8,8 @@
 # in a 4Gi pod (startup logs the DuckDB check). Env mirrors the
 # api (generated from the live deployment 2026-11-27) minus compute-only vars.
 # Auth: the worker runs the same AuthMiddleware and re-validates the caller's
-# own credential on every request; NetworkPolicy admits only api + prometheus.
+# own credential on every request; NetworkPolicy admits only api, prometheus and
+# Traefik (CAT-271: external /query/* is routed straight here by the ingress).
 #
 # Image is digest-pinned in practice like api — deploy with
 #   kubectl set image deployment/duckdb-query duckdb-query=localhost:30500/catalyst/api@sha256:<digest>
@@ -350,6 +351,12 @@ spec:
     - podSelector:
         matchLabels:
           app.kubernetes.io/name: prometheus
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
     ports:
     - protocol: TCP
       port: 8000

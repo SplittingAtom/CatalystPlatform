@@ -30,6 +30,17 @@ spec:
     - host: catalyst-api.atom.splittingatom.io
       http:
         paths:
+          # CAT-271: DuckDB queries go straight to the scaled duckdb-query
+          # workers (they authenticate every request themselves); everything
+          # else on this host stays with the api. Prefix matches /query and
+          # /query/..., not /query-history.
+          - path: /query
+            pathType: Prefix
+            backend:
+              service:
+                name: duckdb-query
+                port:
+                  number: 8000
           # MCP cutover (CAT-233, spec M3/M23): /mcp and /mcp/ go to the Go
           # MCP server; the longer prefix wins over the API's "/". Rollback =
           # delete this path (the Python /mcp mount stays until CAT-234).

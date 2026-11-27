@@ -46,13 +46,27 @@ app = FastAPI(
     version="0.1.0",
 )
 
-# Same order as api.main (last added = outermost). No CORS: browsers never call
-# the worker directly — the api forwards to it.
+# Same order as api.main (last added = outermost).
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(PrometheusMiddleware)
 app.add_middleware(TimeoutMiddleware)
 app.add_middleware(AuthMiddleware)
+
+# CAT-271: Traefik routes browser /query/* straight here, so CORS must match the
+# api exactly (same origins/credentials/headers as api.main).
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from config.settings import get_settings  # noqa: E402
+
+_settings = get_settings()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_settings.cors.origins_list,
+    allow_credentials=_settings.cors.allow_credentials,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
+    allow_headers=["Content-Type", "Authorization", "X-API-Key", "X-Session-ID"],
+    expose_headers=["X-Request-ID"],
+)
 app.add_middleware(TraceLogMiddleware)
 
 app.include_router(metrics.router)

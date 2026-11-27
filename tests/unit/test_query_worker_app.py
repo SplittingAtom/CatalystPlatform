@@ -23,3 +23,16 @@ def test_worker_does_not_mount_admin_or_catalog_routes():
     paths = set(app.openapi()["paths"])
     for forbidden in ("/auth/introspect", "/users", "/config/v2/flags", "/v1/config", "/logs", "/storage"):
         assert not any(p == forbidden or p.startswith(forbidden + "/") for p in paths), forbidden
+
+
+def test_worker_cors_matches_api():
+    """CAT-271: browsers reach the worker directly through the ingress."""
+    from fastapi.middleware.cors import CORSMiddleware
+
+    import api.main as api_main
+
+    def cors(app):
+        (m,) = [m for m in app.user_middleware if m.cls is CORSMiddleware]
+        return {k: m.kwargs[k] for k in ("allow_origins", "allow_credentials", "allow_methods", "allow_headers")}
+
+    assert cors(app) == cors(api_main.app)
