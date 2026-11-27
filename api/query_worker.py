@@ -17,6 +17,16 @@ rate limiter, because it mounts the very same ``api.routes.query`` router.
 from __future__ import annotations
 
 import logging
+import os
+
+# Same root logging setup as api.main: without it, module loggers' INFO lines
+# (budget check, query execution, audit) are swallowed by the lastResort handler.
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+for _noisy in ("botocore", "boto3", "urllib3", "s3transfer", "aiobotocore", "pyiceberg.io"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
