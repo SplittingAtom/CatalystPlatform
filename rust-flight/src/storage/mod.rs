@@ -2,6 +2,8 @@
 //!
 //! This module handles S3 storage configuration for reading Parquet files.
 
+pub mod read_cache;
+
 use anyhow::Result;
 use object_store::aws::AmazonS3Builder;
 use std::sync::Arc;

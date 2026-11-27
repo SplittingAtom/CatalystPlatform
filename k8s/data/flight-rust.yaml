@@ -149,6 +149,14 @@ spec:
             # heavy joins spill/back-pressure instead of OOM-killing the pod.
             - name: DATAFUSION_MEMORY_POOL_MB
               value: "3072"
+            # CAT-266: process-wide cache of immutable Iceberg file bytes (MiB);
+            # 0 disables. Lives outside the DataFusion pool — the 5Gi limit
+            # covers pool (3 GiB) + cache (1 GiB) + runtime overhead.
+            - name: FLIGHT_READ_CACHE_MB
+              value: "1024"
+            # CAT-265: max seconds a table's snapshot may lag the catalog.
+            - name: FLIGHT_TABLE_REFRESH_SECONDS
+              value: "10"
           lifecycle:
             # Give Traefik / kube-proxy time to drop this endpoint before the
             # server stops accepting connections.
@@ -157,12 +165,12 @@ spec:
                 seconds: 5
           resources:
             requests:
-              memory: 1Gi
+              memory: 2Gi
               # CAT-258: the HPA measures utilization against this request; at
               # 250m it would scale out at ~175m of real CPU.
               cpu: "1"
             limits:
-              memory: 4Gi
+              memory: 5Gi
               # C2-L1 (CAT-116): raised 1->2. P2-B removed the executor write-lock
               # (concurrency 1.0->2.80x); the flight pod's single vCPU was then the
               # binding ceiling. tokio worker threads + DataFusion target_partitions

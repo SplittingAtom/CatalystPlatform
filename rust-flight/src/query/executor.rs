@@ -39,6 +39,7 @@ use crate::groups::GroupResolver;
 use crate::policy::ShieldClient;
 use crate::policy::models::{MaskingDirective, RowFilterDirective};
 use crate::policy::row_filter::apply_row_filters;
+use crate::storage::read_cache;
 use crate::storage::S3StorageConfig;
 
 /// Planner options for every caller-supplied statement: queries only.
@@ -246,9 +247,15 @@ fn build_file_io(props: &HashMap<String, String>) -> FileIO {
     props
         .entry("s3.path-style-access".to_string())
         .or_insert_with(|| "true".to_string());
-    FileIOBuilder::new(Arc::new(OpenDalResolvingStorageFactory::new()))
-        .with_props(props)
-        .build()
+    let opendal: Arc<dyn iceberg::io::StorageFactory> =
+        Arc::new(OpenDalResolvingStorageFactory::new());
+    // CAT-266: every table's FileIO reads through one process-wide cache of
+    // immutable Iceberg file bytes, so repeat queries skip MinIO.
+    let factory: Arc<dyn iceberg::io::StorageFactory> = match read_cache::global_cache() {
+        Some(cache) => Arc::new(read_cache::CachingStorageFactory::new(opendal, cache)),
+        None => opendal,
+    };
+    FileIOBuilder::new(factory).with_props(props).build()
 }
 
 /// Detect a metadata-only `SELECT count(*) [AS <alias>] FROM <table>` (C0-F2).

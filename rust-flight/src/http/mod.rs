@@ -845,6 +845,8 @@ pub struct CacheStatusResponse {
     cached_table_count: usize,
     /// List of cached table IDs
     cached_tables: Vec<String>,
+    /// CAT-266: shared Iceberg byte-range cache counters.
+    read_cache: crate::storage::read_cache::ReadCacheStats,
 }
 
 /// Invalidate table cache (all or specific table).
@@ -908,6 +910,7 @@ async fn cache_status(
     Ok(Json(CacheStatusResponse {
         cached_table_count: cached.len(),
         cached_tables: cached,
+        read_cache: crate::storage::read_cache::global_stats().await,
     }))
 }
 

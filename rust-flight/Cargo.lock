@@ -785,6 +785,7 @@ dependencies = [
  "iceberg-datafusion",
  "iceberg-storage-opendal",
  "jsonwebtoken",
+ "moka",
  "object_store",
  "prost",
  "regex",
@@ -802,6 +803,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+ "typetag",
  "url",
  "uuid",
 ]
