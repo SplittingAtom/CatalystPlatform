@@ -115,6 +115,11 @@ spec:
             # duckdb_query_workers_enabled feature flag is on.
             - name: DUCKDB_QUERY_URL
               value: http://duckdb-query:8000
+            # CAT-272: the in-process event-log drain flushed catalyst.system.events
+            # every 1,000 events — at ~200 queries/s an Iceberg commit every ~5 s
+            # (api CPU + snapshot explosion). Time-based flush (60 s) now dominates.
+            - name: EVENT_LOG_FLUSH_BATCH_SIZE
+              value: "20000"
             - name: QUERY_THREAD_POOL_SIZE
               value: "2"
             - name: DUCKDB_MEMORY_LIMIT
