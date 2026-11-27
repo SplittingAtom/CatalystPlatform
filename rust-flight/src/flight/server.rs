@@ -3,6 +3,7 @@
 //! This module implements the Arrow Flight service that streams query results
 //! to clients using Apache Arrow's columnar format.
 
+use crate::admission::{GateConfig, GateError, QueryGate};
 use anyhow::{Context, Result};
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
@@ -32,6 +33,7 @@ pub struct FlightServer {
     config: Config,
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
+    gate: Arc<QueryGate>,
     authenticator: Option<Arc<Authenticator>>,
 }
 
@@ -57,6 +59,7 @@ impl FlightServer {
             config,
             catalog_client,
             query_executor,
+            gate: Arc::new(QueryGate::new(GateConfig::from_env())),
             authenticator,
         })
     }
@@ -66,12 +69,14 @@ impl FlightServer {
         config: Config,
         catalog_client: Arc<RestCatalogClient>,
         query_executor: Arc<RwLock<QueryExecutor>>,
+        gate: Arc<QueryGate>,
         authenticator: Option<Arc<Authenticator>>,
     ) -> Self {
         Self {
             config,
             catalog_client,
             query_executor,
+            gate,
             authenticator,
         }
     }
@@ -90,6 +95,7 @@ impl FlightServer {
         let service = FlightServiceImpl {
             catalog_client: self.catalog_client,
             query_executor: self.query_executor,
+            gate: self.gate,
             authenticator: self.authenticator,
             config: self.config,
         };
@@ -104,10 +110,22 @@ impl FlightServer {
     }
 }
 
+/// Map an admission/deadline failure to a gRPC status (CAT-259).
+fn gate_status(e: GateError) -> Status {
+    match e {
+        GateError::Busy => Status::resource_exhausted(e.to_string()),
+        GateError::Timeout(_) => {
+            tracing::warn!("Flight query cancelled at server deadline");
+            Status::deadline_exceeded(e.to_string())
+        }
+    }
+}
+
 /// Flight service implementation.
 struct FlightServiceImpl {
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
+    gate: Arc<QueryGate>,
     authenticator: Option<Arc<Authenticator>>,
     config: Config,
 }
@@ -271,16 +289,20 @@ impl FlightService for FlightServiceImpl {
         info!("Executing query: {}", sql);
 
         let executor = self.query_executor.clone();
+        let gate = self.gate.clone();
         let _batch_size = self.config.flight.batch_size;
 
-        // Execute the query and stream results
+        // Execute the query and stream results. The admission is held for the
+        // stream's whole life and released when it ends or the client drops it.
         let stream = async_stream::try_stream! {
+            let _admission = gate.admit().await.map_err(gate_status)?;
             let executor_guard = executor.read().await;
 
             // Execute the query (pass token for catalog API authentication)
-            let (batches, masking_directives) = executor_guard
-                .execute_sql_as(&sql, token.as_deref(), principal.as_ref())
+            let (batches, masking_directives) = gate
+                .with_deadline(executor_guard.execute_sql_as(&sql, token.as_deref(), principal.as_ref()))
                 .await
+                .map_err(gate_status)?
                 .map_err(|e| {
                     error!("Query execution failed: {}", e);
                     Status::internal(format!("Query execution failed: {}", e))

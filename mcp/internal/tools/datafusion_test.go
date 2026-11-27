@@ -185,3 +185,26 @@ func TestFlightErrorAsDetailLeavesOtherBodiesAlone(t *testing.T) {
 		t.Fatalf("detail = %v %v", detail, err)
 	}
 }
+
+// CAT-259: a saturated rust-flight pod answers 429 with a retry hint; the tool
+// surfaces it as a structured, retryable error rather than a generic failure.
+func TestQuerySQLDataFusionBusyIsStructuredAndRetryable(t *testing.T) {
+	api, flight := newStubAPI(t), newStubAPI(t)
+	flight.route("/query", 429, `{"error":"DataFusion engine is busy; retry in 1s"}`)
+	cs := sessionWithFlight(t, api, flight)
+	res, err := call(t, cs, "query_sql_datafusion", map[string]any{"sql": "SELECT 1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatalf("want isError, got %+v", res)
+	}
+	var out struct {
+		StatusCode int    `json:"status_code"`
+		Detail     string `json:"detail"`
+	}
+	structuredOf(t, res, &out)
+	if out.StatusCode != 429 || out.Detail != "DataFusion engine is busy; retry in 1s" {
+		t.Fatalf("structured = %+v", out)
+	}
+}

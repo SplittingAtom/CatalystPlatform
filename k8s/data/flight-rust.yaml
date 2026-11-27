@@ -82,6 +82,9 @@ spec:
               name: grpc
             - containerPort: 8817
               name: http
+            # CAT-259: Prometheus metrics (pod-IP only; not behind the ingress).
+            - containerPort: 9817
+              name: metrics
           env:
             - name: FLIGHT_RUST_HOST
               value: "0.0.0.0"
@@ -162,6 +165,19 @@ spec:
             # CAT-265: max seconds a table's snapshot may lag the catalog.
             - name: FLIGHT_TABLE_REFRESH_SECONDS
               value: "10"
+            # CAT-259: per-pod admission control. 2 slots per CPU (limit 2), a
+            # queue 4x that deep with a 10 s wait, then 429 + Retry-After.
+            # Queries are cancelled at 110 s (below the 120 s client timeout).
+            - name: FLIGHT_MAX_CONCURRENT_QUERIES
+              value: "4"
+            - name: FLIGHT_QUEUE_MAX
+              value: "16"
+            - name: FLIGHT_QUEUE_TIMEOUT_MS
+              value: "10000"
+            - name: FLIGHT_QUERY_TIMEOUT_SECONDS
+              value: "110"
+            - name: FLIGHT_METRICS_PORT
+              value: "9817"
           lifecycle:
             # Give Traefik / kube-proxy time to drop this endpoint before the
             # server stops accepting connections.

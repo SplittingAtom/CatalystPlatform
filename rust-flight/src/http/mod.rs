@@ -23,6 +23,7 @@ use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
 use crate::flight::introspection::{client_ip, Credential};
+use crate::admission::{GateError, QueryGate};
 use crate::query::executor::QueryExecutor;
 
 /// Request body for SQL query execution.
@@ -92,16 +93,20 @@ struct ErrorResponse {
 pub struct AppState {
     executor: Arc<RwLock<QueryExecutor>>,
     authenticator: Option<Arc<Authenticator>>,
+    /// CAT-259: per-pod admission control + query deadline.
+    gate: Arc<QueryGate>,
 }
 
 /// Create the HTTP router for query execution.
 pub fn create_router(
     executor: Arc<RwLock<QueryExecutor>>,
     authenticator: Option<Arc<Authenticator>>,
+    gate: Arc<QueryGate>,
 ) -> Router {
     let state = AppState {
         executor,
         authenticator,
+        gate,
     };
 
     // Configure CORS with explicit allowed origins
@@ -113,6 +118,7 @@ pub fn create_router(
         .route("/cache/invalidate", post(invalidate_cache))
         .route("/cache/status", axum::routing::get(cache_status))
         .route("/health", axum::routing::get(health_check))
+        .layer(axum::middleware::map_response(add_retry_after))
         .layer(cors)
         .with_state(state)
 }
@@ -586,6 +592,39 @@ fn sanitize_error(error: &str) -> String {
     }
 }
 
+/// Map an admission/deadline failure to an HTTP error (CAT-259).
+fn gate_error_response(e: GateError, sql: &str) -> (StatusCode, Json<ErrorResponse>) {
+    let status = match &e {
+        GateError::Busy => StatusCode::TOO_MANY_REQUESTS,
+        GateError::Timeout(_) => {
+            warn!("Query cancelled at server deadline (sql hash {:016x})", sql_hash(sql));
+            StatusCode::GATEWAY_TIMEOUT
+        }
+    };
+    (status, Json(ErrorResponse { error: e.to_string() }))
+}
+
+/// Stable short hash so logs can correlate a query without printing it twice.
+fn sql_hash(sql: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sql.hash(&mut h);
+    h.finish()
+}
+
+/// Tell clients when to retry a busy (429) response.
+async fn add_retry_after(mut response: axum::response::Response) -> axum::response::Response {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS
+        && !response.headers().contains_key(axum::http::header::RETRY_AFTER)
+    {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from(crate::admission::RETRY_AFTER_SECS),
+        );
+    }
+    response
+}
+
 /// Execute SQL query and return results as JSON.
 async fn execute_sql(
     State(state): State<AppState>,
@@ -614,17 +653,21 @@ async fn execute_sql(
     // Execute the query, asking the plan for one row past the cap so a
     // truncated result is detectable without producing the rest.
     let row_cap = effective_row_cap(request.max_rows, server_max_result_rows());
-    let (batches, truncated) = {
-        let executor = state.executor.read().await;
-        let (raw_batches, masking_directives) = executor
-            .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap.saturating_add(1)))
-            .await
-            .map_err(query_error_response)?;
-        // Apply column masking to result batches.
-        let masked =
-            crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives);
-        truncate_batches(masked, row_cap)
-    };
+    let (batches, truncated) = state
+        .gate
+        .run(async {
+            let executor = state.executor.read().await;
+            let (raw_batches, masking_directives) = executor
+                .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap.saturating_add(1)))
+                .await
+                .map_err(query_error_response)?;
+            // Apply column masking to result batches.
+            let masked =
+                crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives);
+            Ok::<_, (StatusCode, Json<ErrorResponse>)>(truncate_batches(masked, row_cap))
+        })
+        .await
+        .map_err(|e| gate_error_response(e, sql))??;
 
     let execution_time_ms = start.elapsed().as_millis() as u64;
 
@@ -734,8 +777,9 @@ async fn explain_sql(
     info!("HTTP explain: {}", explain_sql);
     let start = std::time::Instant::now();
 
-    // Execute the EXPLAIN query (masking not applicable to EXPLAIN output)
-    let batches = {
+    // Execute the EXPLAIN query (masking not applicable to EXPLAIN output).
+    // EXPLAIN ANALYZE runs the query, so it goes through the gate too (CAT-259).
+    let batches = state.gate.run(async {
         let executor = state.executor.read().await;
         let (batches, _masking_directives) = executor
             .execute_sql_as(&explain_sql, token.as_deref(), principal.as_ref())
@@ -750,8 +794,10 @@ async fn explain_sql(
                     }),
                 )
             })?;
-        batches
-    };
+        Ok::<_, (StatusCode, Json<ErrorResponse>)>(batches)
+    })
+    .await
+    .map_err(|e| gate_error_response(e, &explain_sql))??;
 
     let execution_time_ms = start.elapsed().as_millis() as u64;
 
@@ -948,5 +994,32 @@ mod row_cap_tests {
         let (kept, truncated) = truncate_batches(vec![batch(2), batch(3)], 5);
         assert!(!truncated);
         assert_eq!(kept.iter().map(|b| b.num_rows()).sum::<usize>(), 5);
+    }
+}
+
+#[cfg(test)]
+mod gate_http_tests {
+    use super::{add_retry_after, gate_error_response};
+    use crate::admission::GateError;
+    use axum::http::{header::RETRY_AFTER, StatusCode};
+    use axum::response::IntoResponse;
+    use std::time::Duration;
+
+    #[test]
+    fn busy_maps_to_429_and_timeout_to_504() {
+        let (status, body) = gate_error_response(GateError::Busy, "SELECT 1");
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(body.0.error.contains("busy"));
+        let (status, body) = gate_error_response(GateError::Timeout(Duration::from_secs(110)), "SELECT 1");
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.0.error.contains("110s"));
+    }
+
+    #[tokio::test]
+    async fn retry_after_added_only_to_429() {
+        let busy = add_retry_after((StatusCode::TOO_MANY_REQUESTS, "busy").into_response()).await;
+        assert_eq!(busy.headers().get(RETRY_AFTER).unwrap(), "1");
+        let ok = add_retry_after((StatusCode::OK, "ok").into_response()).await;
+        assert!(ok.headers().get(RETRY_AFTER).is_none());
     }
 }

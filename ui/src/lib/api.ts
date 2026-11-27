@@ -417,7 +417,29 @@ export async function getColumnStats(
  * Execute SQL via Rust Flight HTTP endpoint.
  * Uses DataFusion for query execution - handles large datasets better than Python.
  */
-export async function executeSqlViaRust(sql: string): Promise<ApiResponse<QueryResult>> {
+/** How many times a "busy" (429) DataFusion response is retried (CAT-259). */
+export const RUST_BUSY_MAX_ATTEMPTS = 3;
+const RUST_BUSY_MIN_WAIT_MS = 500;
+const RUST_BUSY_MAX_WAIT_MS = 5000;
+
+export interface RustQueryOptions {
+  /** Called before each automatic retry after a 429 "engine busy" response. */
+  onBusyRetry?: (attempt: number, waitMs: number) => void;
+  /** Injectable for tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+function retryAfterMs(response: Response): number {
+  const seconds = Number(response.headers.get("Retry-After"));
+  const ms = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000;
+  return Math.min(Math.max(ms, RUST_BUSY_MIN_WAIT_MS), RUST_BUSY_MAX_WAIT_MS);
+}
+
+export async function executeSqlViaRust(
+  sql: string,
+  options: RustQueryOptions = {},
+): Promise<ApiResponse<QueryResult>> {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   try {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -428,31 +450,44 @@ export async function executeSqlViaRust(sql: string): Promise<ApiResponse<QueryR
       headers["Authorization"] = `Bearer ${getToken()}`;
     }
 
-    const response = await fetch(`${RUST_API_BASE}/query`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ sql }),
-    });
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetch(`${RUST_API_BASE}/query`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ sql }),
+      });
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => null);
-      const errorMessage = errorData?.error || `HTTP ${response.status}`;
-      return { error: errorMessage };
+      // A saturated DataFusion pod sheds load with 429 + Retry-After (CAT-259).
+      if (response.status === 429 && attempt < RUST_BUSY_MAX_ATTEMPTS) {
+        const waitMs = retryAfterMs(response);
+        options.onBusyRetry?.(attempt, waitMs);
+        await sleep(waitMs);
+        continue;
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        const fallback = response.status === 429
+          ? "The DataFusion engine is busy. Please try again in a moment."
+          : `HTTP ${response.status}`;
+        const errorMessage = errorData?.error || fallback;
+        return { error: errorMessage };
+      }
+
+      const data = await response.json();
+      // Map execution_time_ms to match Python API response format
+      return {
+        data: {
+          schema: data.schema.map((col: { name: string; type: string }) => ({
+            name: col.name,
+            type: col.type,
+          })),
+          data: data.data,
+          row_count: data.row_count,
+          execution_time_ms: data.execution_time_ms,
+        },
+      };
     }
-
-    const data = await response.json();
-    // Map execution_time_ms to match Python API response format
-    return {
-      data: {
-        schema: data.schema.map((col: { name: string; type: string }) => ({
-          name: col.name,
-          type: col.type,
-        })),
-        data: data.data,
-        row_count: data.row_count,
-        execution_time_ms: data.execution_time_ms,
-      },
-    };
   } catch (error) {
     return { error: String(error) };
   }

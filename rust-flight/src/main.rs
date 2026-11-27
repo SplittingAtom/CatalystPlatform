@@ -25,6 +25,8 @@ use tokio::sync::RwLock;
 use tracing::{error, info};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
+mod admission;
+mod metrics;
 mod catalog;
 mod config;
 mod flight;
@@ -91,11 +93,23 @@ async fn main() -> Result<()> {
         info!("Authentication mode: {:?}", a.mode());
     }
 
+    // CAT-259: one admission gate (slots + queue + deadline) for both servers.
+    let gate = Arc::new(admission::QueryGate::new(admission::GateConfig::from_env()));
+    {
+        let c = gate.config();
+        info!(
+            "Admission control: {} concurrent, queue {}, queue wait {:?}, deadline {:?}",
+            c.max_concurrent, c.queue_max, c.queue_timeout, c.query_timeout
+        );
+    }
+    tokio::spawn(metrics::serve(gate.clone()));
+
     // Create the Flight (gRPC) server with shared resources
     let flight_server = FlightServer::with_shared(
         config.clone(),
         catalog_client,
         query_executor.clone(),
+        gate.clone(),
         authenticator.clone(),
     );
     let flight_addr = config.flight_addr();
@@ -104,6 +118,7 @@ async fn main() -> Result<()> {
     let http_router = http::create_router(
         query_executor,
         authenticator,
+        gate,
     );
     let http_addr = config.http_addr();
 
