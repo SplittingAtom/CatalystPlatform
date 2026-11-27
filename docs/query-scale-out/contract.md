@@ -10,6 +10,7 @@ untouched. If anything below changes, re-baseline and say so in the affected tic
 |---|---|
 | `scripts/bench-lake/k6-concurrency.js` | closed-model ladder, one engine × one mix per run, per-step JSON summary |
 | `scripts/bench-lake/collect-cluster.sh` | samples api / flight-rust / duckdb-query pods every 15s: CPU, memory, restarts, last termination reason (OOMKilled), node |
+| `scripts/bench-lake/summarize-concurrency.py` | renders a results dir as markdown tables (`--compare <dir>` adds ×-ratios) |
 | `scripts/bench-lake/run-concurrency.sh` | runs all 4 engine × mix ladders with the collector, writes `docs/query-scale-out/results/<label>/` |
 
 sha256 of each file is recorded in each results directory's `harness.sha256`.
@@ -48,5 +49,7 @@ req/s (successful), p50 / p95 / p99 latency of successful requests, failure rate
 into 429 / 5xx / timeout(status 0) / other, plus from the collector: max CPU and memory per pod,
 restarts and OOMKilled during the run.
 
-**Saturation point** = the lowest step where p95 ≥ 2× the 1-VU p95, or failures > 1%.
-The req/s at that step is the number later tickets must raise.
+**Comparison metric** = peak req/s and req/s at each step ≥ 4 VUs. Repeat runs agree within ±10% at
+those steps (baseline.md). The 1-VU step is jitter-dominated (up to ±22%), so it is reported but not gated on.
+
+**Saturation point** (descriptive) = the lowest step where p95 ≥ 2× the 1-VU p95, or failures > 1%.

@@ -1,0 +1,81 @@
+{
+  "engine": "duckdb",
+  "mix": "light",
+  "step_seconds": 180,
+  "steps": [
+    1,
+    4,
+    8,
+    16,
+    32
+  ],
+  "started_at": "2026-11-27T05:34:09.157Z",
+  "finished_at": "2026-11-27T05:50:11.922Z",
+  "rows": [
+    {
+      "vus": 1,
+      "ok": 756,
+      "req_per_s": 4.2,
+      "p50_ms": 205.4135,
+      "p95_ms": 357.0677499999999,
+      "p99_ms": 1231.9596,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 4,
+      "ok": 2941,
+      "req_per_s": 16.339,
+      "p50_ms": 202.253,
+      "p95_ms": 396.762,
+      "p99_ms": 1364.8113999999998,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 8,
+      "ok": 2960,
+      "req_per_s": 16.444,
+      "p50_ms": 389.9875,
+      "p95_ms": 1070.6854499999974,
+      "p99_ms": 2475.52086,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 16,
+      "ok": 2571,
+      "req_per_s": 14.283,
+      "p50_ms": 882.18,
+      "p95_ms": 3023.0315,
+      "p99_ms": 4844.3431,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 32,
+      "ok": 2682,
+      "req_per_s": 14.9,
+      "p50_ms": 1775.0005,
+      "p95_ms": 5109.656699999994,
+      "p99_ms": 9299.895009999998,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    }
+  ]
+}
