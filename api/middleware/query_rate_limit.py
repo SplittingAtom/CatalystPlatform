@@ -9,7 +9,8 @@ override only changes how many authenticated queries a principal may run.
 Environment:
     QUERY_RATE_LIMIT_PER_MINUTE   default 20
     QUERY_RATE_LIMIT_PER_HOUR     default 200
-    QUERY_RATE_LIMIT_OVERRIDES    "<user_id>=<per_min>/<per_hour>,..."  (optional)
+    QUERY_RATE_LIMIT_OVERRIDES    "<user_id>=<per_min>/<per_hour>,..."  (optional;
+                                  user_id = platform public.users.id, not the JWT sub)
 
 Invalid values are logged and ignored, so a typo falls back to the stricter
 default rather than loosening anything.

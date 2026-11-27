@@ -116,7 +116,7 @@ spec:
             # Override = the benchmark principal claude@splittingatom.com (AI/automated
             # testing account) so concurrency ladders aren't 429-bound. Auth still applies.
             - name: QUERY_RATE_LIMIT_OVERRIDES
-              value: "7b216730-b3ba-4bbd-80bc-0b9161e1473c=3000/100000"
+              value: "6d306325-7d24-4b53-ab92-da6020b64765=3000/100000"
 
             # Auth
             - name: SUPABASE_URL

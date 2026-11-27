@@ -33,11 +33,11 @@ pod (memory `api-oom-lineitem-crashloop`) and would take the shared cluster down
 ## Auth and the query rate limit
 
 Auth stays ON. The load runs as `claude@splittingatom.com` (AI/automated testing account,
-role `user`, id `7b216730-b3ba-4bbd-80bc-0b9161e1473c`). The DuckDB query endpoints are
+role `user`, platform user id `public.users.id = 6d306325-7d24-4b53-ab92-da6020b64765` — NOT the GoTrue `sub` 7b216730…; overrides key on the platform id). The DuckDB query endpoints are
 limited per user (default 20/min, 200/hour — `api/middleware/query_rate_limit.py`).
 The bench principal has an explicit override on the api deployment:
 
-    QUERY_RATE_LIMIT_OVERRIDES=7b216730-b3ba-4bbd-80bc-0b9161e1473c=3000/100000
+    QUERY_RATE_LIMIT_OVERRIDES=6d306325-7d24-4b53-ab92-da6020b64765=3000/100000
 
 Every other principal keeps the defaults. DataFusion (rust-flight) has no per-user query
 limit; its introspection results are cached 30 s per credential.
