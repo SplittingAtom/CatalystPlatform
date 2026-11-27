@@ -88,8 +88,20 @@ def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -
         },
     )
 
-# Query-specific rate limiter (tighter than global: 20/min, 200/hour per user)
-_query_rate_limiter = None
+# Query-specific rate limiter (tighter than global; default 20/min, 200/hour per
+# user, configurable + per-principal overrides — see api/middleware/query_rate_limit.py)
+_query_rate_registry = None
+
+
+def _get_query_rate_registry():
+    global _query_rate_registry
+    if _query_rate_registry is None:
+        from api.middleware.query_rate_limit import (
+            QueryRateLimiterRegistry,
+            load_query_rate_config,
+        )
+        _query_rate_registry = QueryRateLimiterRegistry(load_query_rate_config())
+    return _query_rate_registry
 
 
 def _check_query_rate_limit(request: Request) -> None:
@@ -98,42 +110,16 @@ def _check_query_rate_limit(request: Request) -> None:
     Raises HTTPException(429) if the user has exceeded the query rate limit.
     Uses a separate limiter from the global middleware for tighter control.
     """
-    global _query_rate_limiter
-    if _query_rate_limiter is None:
-        from api.middleware.rate_limit import SlidingWindowRateLimiter
-        try:
-            from config.settings import get_valkey_config
-            from api.middleware.rate_limit import ValkeyRateLimiter
-            valkey_config = get_valkey_config()
-            if valkey_config.enabled and valkey_config.rate_limit_enabled:
-                from core.valkey_client import get_valkey_client
-                client = get_valkey_client()
-                if client.is_available():
-                    _query_rate_limiter = ValkeyRateLimiter(
-                        requests_per_minute=20,
-                        requests_per_hour=200,
-                    )
-                else:
-                    _query_rate_limiter = SlidingWindowRateLimiter(
-                        requests_per_minute=20, requests_per_hour=200,
-                    )
-            else:
-                _query_rate_limiter = SlidingWindowRateLimiter(
-                    requests_per_minute=20, requests_per_hour=200,
-                )
-        except Exception:
-            _query_rate_limiter = SlidingWindowRateLimiter(
-                requests_per_minute=20, requests_per_hour=200,
-            )
-
     user = getattr(getattr(request, "state", None), "user", None)
-    if user and hasattr(user, "id"):
-        key = f"query:user:{user.id}"
+    user_id = str(user.id) if user is not None and getattr(user, "id", None) else None
+    if user_id is not None:
+        key = f"query:user:{user_id}"
     else:
         client_ip = getattr(request, "client", None)
         key = f"query:ip:{client_ip.host if client_ip else 'unknown'}"
 
-    allowed, retry_after = _query_rate_limiter.is_allowed(key)
+    limiter = _get_query_rate_registry().limiter_for(user_id)
+    allowed, retry_after = limiter.is_allowed(key)
     if not allowed:
         raise HTTPException(
             status_code=429,
