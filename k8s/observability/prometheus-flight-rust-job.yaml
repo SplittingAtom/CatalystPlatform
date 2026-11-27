@@ -7,6 +7,11 @@
 #
 # Insert under scrape_configs (before the alertmanager job), validate with
 #   kubectl exec prometheus-0 -- promtool check config --syntax-only <file>
+# ⚠️ prometheus-config holds TWO keys (prometheus.yml AND alerts.yml, both
+# subPath-mounted). Never `kubectl apply` a ConfigMap built from prometheus.yml
+# alone — apply drops alerts.yml (it happened 2026-11-27; restored from the
+# running pod). Edit the JSON (get -o json → change data["prometheus.yml"] →
+# kubectl replace) so both keys survive.
 # then RESTART the pod (kubectl delete pod prometheus-0): prometheus.yml is mounted
 # with subPath, so ConfigMap edits never reach the running pod and /-/reload
 # re-reads the old file. TSDB is on the PVC; the gap is under a minute.
