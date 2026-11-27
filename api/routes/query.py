@@ -19,6 +19,17 @@ from core.catalog import Catalog
 from core import event_types
 from core.ingestion import ingest_dataframe
 from core.metrics import QUERY_EXECUTION_TOTAL
+from api.query_routing import (
+    AUTO_FLAG,
+    DataFusionClient,
+    DataFusionError,
+    RouteDecision,
+    Thresholds,
+    decide,
+    may_fall_back,
+    record_route,
+    table_size,
+)
 from core.query import (
     _extract_table_references,
     count_rows,
@@ -357,6 +368,13 @@ def _check_table_policies_with_masking(
 class SQLQueryRequest(BaseModel):
     """Request for SQL query execution."""
     sql: str = Field(..., max_length=100_000)
+    engine: Optional[Literal["duckdb", "datafusion", "auto"]] = Field(
+        default=None,
+        description=(
+            "Execution engine (CAT-261). Omitted = DuckDB, or cost-based 'auto' when the "
+            "query_auto_routing flag is on. 'auto' sends large-table queries to DataFusion."
+        ),
+    )
     read_only: bool = Field(
         default=False,
         description=(
@@ -516,6 +534,59 @@ def _execute_table_query_sync(
     }
 
 
+_auto_route_flag = None
+_datafusion = None
+
+
+def _auto_routing_enabled() -> bool:
+    global _auto_route_flag
+    if _auto_route_flag is None:
+        from api.middleware.query_offload import _FlagCache, _default_flag_reader
+        _auto_route_flag = _FlagCache(_default_flag_reader, key=AUTO_FLAG)
+    return _auto_route_flag.enabled()
+
+
+async def _route_query(body: "SQLQueryRequest") -> RouteDecision:
+    """Pick the engine; catalog lookups run off the event loop."""
+    if body.engine in ("duckdb", "datafusion"):
+        return RouteDecision(body.engine, "explicit")
+    auto = _auto_routing_enabled()
+    if body.engine is None and not auto:
+        return RouteDecision("duckdb", "default")
+    catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+    try:
+        return await loop.run_in_executor(
+            None,
+            lambda: decide(body.engine, body.sql, auto, lambda t: table_size(catalog, t), Thresholds.from_env()),
+        )
+    except Exception as exc:  # noqa: BLE001 — routing must never fail a query
+        logger.warning("Engine routing failed (%s); using DuckDB", exc)
+        return RouteDecision("duckdb", "auto:error")
+
+
+async def _execute_on_datafusion(body, request: Request, decision: RouteDecision):
+    """Run on rust-flight. Returns None when an auto-routed query should fall back."""
+    global _datafusion
+    if _datafusion is None:
+        _datafusion = DataFusionClient()
+    _audit_query(request, "sql", body.sql, engine="datafusion", routed_reason=decision.reason)
+    try:
+        result = await _datafusion.query(body.sql, dict(request.headers), max_rows=_get_max_result_rows())
+    except DataFusionError as e:
+        if may_fall_back(decision, e.status, Thresholds.from_env()):
+            logger.warning("DataFusion failed (%s) for an auto-routed query; falling back to DuckDB", e.status)
+            record_route("datafusion", "error-fallback")
+            return None
+        _audit_query(request, "sql_error", body.sql, engine="datafusion", error=f"http_{e.status}")
+        record_route("datafusion", "error")
+        headers = {"Retry-After": e.retry_after} if e.retry_after else None
+        raise HTTPException(status_code=e.status if e.status >= 400 else 502, detail=e.detail, headers=headers)
+    _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0), engine="datafusion")
+    record_route("datafusion", decision.reason)
+    return {**result, "engine": "datafusion", "routed_reason": decision.reason}
+
+
 @router.post("/sql")
 async def execute_sql_query(body: SQLQueryRequest, request: Request):
     """Execute a SQL query against the AI datalake tables.
@@ -539,6 +610,15 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     _enforce_ddl_block(sql, request)
     if body.read_only:
         _require_read_only(body.sql)
+
+    # CAT-261: cost-based engine routing. DataFusion applies Shield for the
+    # caller itself (original SQL, caller's credential), so it returns here.
+    decision = await _route_query(body)
+    if decision.engine == "datafusion":
+        routed = await _execute_on_datafusion(body, request, decision)
+        if routed is not None:
+            return routed
+        decision = RouteDecision("duckdb", "auto:fallback", decision.est_bytes, decision.est_rows)
 
     # Check data policies before executing (returns masking + row filter directives)
     masking_directives = []
@@ -575,7 +655,10 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             from core.data_policies.masking import apply_masking
             result_columns = [col["name"] for col in result.get("schema", [])]
             result["data"] = apply_masking(result["data"], masking_directives, result_columns)
-        _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0))
+        _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0), engine="duckdb")
+        result["engine"] = "duckdb"
+        result["routed_reason"] = decision.reason
+        record_route("duckdb", decision.reason)
 
         # Publish query event
         try:

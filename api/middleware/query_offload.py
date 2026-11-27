@@ -45,8 +45,9 @@ def is_query_path(path: str) -> bool:
 class _FlagCache:
     """Feature flag lookup cached for a few seconds (flags are DB-backed)."""
 
-    def __init__(self, reader: Callable[[str], bool], ttl: float = FLAG_TTL_SECONDS):
+    def __init__(self, reader: Callable[[str], bool], ttl: float = FLAG_TTL_SECONDS, key: str = FLAG_KEY):
         self._reader = reader
+        self._key = key
         self._ttl = ttl
         self._value = False
         self._checked = 0.0
@@ -55,9 +56,9 @@ class _FlagCache:
         now = time.monotonic()
         if now - self._checked >= self._ttl:
             try:
-                self._value = bool(self._reader(FLAG_KEY))
+                self._value = bool(self._reader(self._key))
             except Exception as exc:  # noqa: BLE001 — keep the last known value
-                logger.warning("Cannot read flag %s (%s); keeping %s", FLAG_KEY, exc, self._value)
+                logger.warning("Cannot read flag %s (%s); keeping %s", self._key, exc, self._value)
             self._checked = now
         return self._value
 
