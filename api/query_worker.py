@@ -63,7 +63,16 @@ app.include_router(query.router)
 @app.get("/health/simple", tags=["Health"])
 async def health() -> dict:
     """Liveness/readiness: the process serves requests (no dependency fan-out)."""
-    return {"status": "healthy", "service": "duckdb-query"}
+    from dataclasses import asdict
+
+    from core.iceberg_read_cache import global_cache
+
+    cache = global_cache()
+    return {
+        "status": "healthy",
+        "service": "duckdb-query",
+        "read_cache": asdict(cache.stats()) if cache is not None else None,
+    }
 
 
 @app.on_event("startup")

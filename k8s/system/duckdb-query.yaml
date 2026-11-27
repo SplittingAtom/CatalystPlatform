@@ -4,7 +4,8 @@
 # (DUCKDB_QUERY_URL on the api); flag off = in-process again, no deploy needed.
 #
 # Sizing: 1 uvicorn worker x QUERY_THREAD_POOL_SIZE 2 x DUCKDB_MEMORY_LIMIT 1GB
-# = 2 GB DuckDB ceiling in a 3Gi pod (startup logs the check). Env mirrors the
+# = 2 GB DuckDB ceiling + 768 MiB Iceberg read cache (CAT-270, files <= 64 MiB)
+# in a 4Gi pod (startup logs the DuckDB check). Env mirrors the
 # api (generated from the live deployment 2026-11-27) minus compute-only vars.
 # Auth: the worker runs the same AuthMiddleware and re-validates the caller's
 # own credential on every request; NetworkPolicy admits only api + prometheus.
@@ -236,6 +237,10 @@ spec:
           value: 1GB
         - name: DUCKDB_THREADS
           value: '2'
+        - name: ICEBERG_READ_CACHE_MB
+          value: '768'
+        - name: ICEBERG_READ_CACHE_MAX_FILE_MB
+          value: '64'
         volumeMounts:
         - name: duckdb-temp
           mountPath: /mnt/duckdb-spillover
@@ -249,7 +254,7 @@ spec:
             memory: 1536Mi
           limits:
             cpu: '2'
-            memory: 3Gi
+            memory: 4Gi
         readinessProbe:
           httpGet:
             path: /health
