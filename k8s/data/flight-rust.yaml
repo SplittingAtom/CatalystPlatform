@@ -50,13 +50,18 @@ spec:
       # the server stops accepting on SIGTERM and finishes running queries.
       terminationGracePeriodSeconds: 150
       # Spread replicas across nodes; prefer the 12-CPU nodes (compute5-7).
+      # Hard spread (CAT-258): with ScheduleAnyway the scheduler packed two
+      # replicas on one node during a rollout. matchLabelKeys limits the count
+      # to the current ReplicaSet so terminating old pods don't skew it.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
+          whenUnsatisfiable: DoNotSchedule
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: flight-rust
+          matchLabelKeys:
+            - pod-template-hash
       affinity:
         nodeAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
