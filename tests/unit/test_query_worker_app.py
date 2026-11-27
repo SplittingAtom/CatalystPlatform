@@ -36,3 +36,13 @@ def test_worker_cors_matches_api():
         return {k: m.kwargs[k] for k in ("allow_origins", "allow_credentials", "allow_methods", "allow_headers")}
 
     assert cors(app) == cors(api_main.app)
+
+
+def test_every_api_query_route_is_served_by_the_worker():
+    """CAT-271: the ingress sends /query and /query/* to the worker, so a route
+    added there only on the api would 404 for external callers."""
+    import api.main as api_main
+
+    api_paths = set(api_main.app.openapi()["paths"])
+    query_paths = {p for p in api_paths if p == "/query" or p.startswith("/query/")}
+    assert query_paths <= set(app.openapi()["paths"])

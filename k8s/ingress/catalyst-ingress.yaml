@@ -32,9 +32,18 @@ spec:
         paths:
           # CAT-271: DuckDB queries go straight to the scaled duckdb-query
           # workers (they authenticate every request themselves); everything
-          # else on this host stays with the api. Prefix matches /query and
-          # /query/..., not /query-history.
+          # else on this host stays with the api.
+          # ⚠️ Traefik implements pathType Prefix as a STRING prefix: "/query"
+          # Prefix also captured /query-history (broke it live 2026-11-27).
+          # Hence Exact "/query" + Prefix "/query/".
           - path: /query
+            pathType: Exact
+            backend:
+              service:
+                name: duckdb-query
+                port:
+                  number: 8000
+          - path: /query/
             pathType: Prefix
             backend:
               service:
