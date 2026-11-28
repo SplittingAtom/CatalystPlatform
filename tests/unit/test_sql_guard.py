@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from core.sql_guard import ReadOnlyViolation, lock_down, require_single_select
+from core.view_access import ViewRecord  # public by default
 
 
 CORPUS_PATH = Path(__file__).resolve().parents[1] / "sql_guard_corpus.yaml"
@@ -123,7 +124,7 @@ class TestReadOnlyReviewFixes:
 
         evil = ("SELECT 1 AS a) SELECT 1; CREATE TABLE pwn AS SELECT 99 AS a; "
                 "WITH c_n_v AS (SELECT * FROM pwn")
-        with patch("core.query._get_available_views", return_value={"c.n.v": evil}), \
+        with patch("core.query._get_available_views", return_value={"c.n.v": ViewRecord(evil)}), \
              patch("core.query._get_fusion_identifiers", return_value={}):
             with pytest.raises(ReadOnlyViolation):
                 query_sql(catalog, "SELECT * FROM c.n.v", read_only=True)

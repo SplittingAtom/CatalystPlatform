@@ -18,6 +18,7 @@ from core.sql_guard import (
     enforce_statement_policy,
     require_single_statement,
 )
+from core.view_access import ViewRecord  # public by default
 
 HOSTS = "/etc/hosts"
 
@@ -158,7 +159,7 @@ class TestCoreQueryPaths:
         from core.query import query_sql
 
         evil = "SELECT 1 AS a) SELECT 1; COPY (SELECT 1) TO '/tmp/pwn.csv'; WITH x AS (SELECT 1"
-        with patch("core.query._get_available_views", return_value={"c.n.v": evil}):
+        with patch("core.query._get_available_views", return_value={"c.n.v": ViewRecord(evil)}):
             with pytest.raises(ForbiddenStatement):
                 query_sql(catalog, "SELECT * FROM c.n.v")
 

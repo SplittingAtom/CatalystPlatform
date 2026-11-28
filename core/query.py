@@ -495,22 +495,26 @@ def _table_scan_count(sql: str, full_table_name: str) -> int:
     return len(re.findall(pattern, normalized, re.IGNORECASE))
 
 
-def _get_available_views() -> dict[str, str]:
-    """Available views, memoized behind a short TTL (see :func:`_load_available_views`).
+def _get_available_views() -> dict[str, "ViewRecord"]:
+    """Every view with its access metadata, memoized behind a short TTL
+    (see :func:`_load_available_views`).
 
     Cached to avoid a fresh DB connection per query (C0-F4). The returned dict is
-    shared — treat it as read-only.
+    shared — treat it as read-only, and filter it per caller with
+    core.view_access.visible_views before use (L10).
     """
     return _get_views_cache().get_or_load(_load_available_views)
 
 
-def _load_available_views() -> dict[str, str]:
-    """
-    Get all available views from the views repository.
+def _load_available_views() -> dict[str, "ViewRecord"]:
+    """Load every view's current SQL plus owner, visibility and shared groups.
 
     Returns:
-        Dict mapping view identifier (catalog.namespace.name) to view SQL
+        Dict mapping lower-cased ``catalog.namespace.name`` to a ViewRecord.
+        Callers must apply core.view_access.visible_views (L10).
     """
+    from core.view_access import ViewRecord
+
     try:
         from config.settings import get_catalog_db_uri
         from core.views_repository import ViewsRepository
@@ -520,25 +524,48 @@ def _load_available_views() -> dict[str, str]:
             return {}
 
         repo = ViewsRepository(connection_string)
-
-        # Get all views (we need a way to list all views without user filtering)
-        # Use a direct query to get all public views and their SQL
-        views_sql = {}
+        views: dict[str, ViewRecord] = {}
         with repo._get_cursor() as cursor:
             cursor.execute("""
-                SELECT v.catalog, v.namespace, v.name, vv.sql_text
+                SELECT v.catalog, v.namespace, v.name, vv.sql_text,
+                       v.owner_id, v.visibility,
+                       array_agg(vga.group_id) AS group_ids
                 FROM views v
                 JOIN view_versions vv ON vv.view_id = v.id
                     AND vv.version_id = v.current_version_id
+                LEFT JOIN view_group_access vga ON vga.view_id = v.id
+                GROUP BY v.id, v.catalog, v.namespace, v.name, vv.sql_text,
+                         v.owner_id, v.visibility
             """)
             for row in cursor.fetchall():
-                identifier = f"{row['catalog']}.{row['namespace']}.{row['name']}"
-                views_sql[identifier.lower()] = row['sql_text']
-
-        return views_sql
+                identifier = f"{row['catalog']}.{row['namespace']}.{row['name']}".lower()
+                views[identifier] = ViewRecord(
+                    sql=row["sql_text"],
+                    owner_id=str(row["owner_id"]) if row["owner_id"] is not None else None,
+                    visibility=str(row["visibility"]),
+                    group_ids=frozenset(str(g) for g in (row["group_ids"] or []) if g is not None),
+                )
+        return views
     except Exception as e:
-        logger.debug(f"Could not load views: {e}")
+        logger.warning(f"Could not load views: {e}")
         return {}
+
+
+def _caller_views(policy_resolver: Optional[PolicyResolver], lake_tables: set[str]) -> dict[str, str]:
+    """The views the resolver's principal may splice in; real tables win (L10)."""
+    from core.data_policies.principal import viewer_of
+    from core.view_access import visible_views
+
+    return visible_views(_get_available_views(), viewer_of(policy_resolver), lake_tables)
+
+
+def _list_lake_tables(catalog: Catalog) -> set[str]:
+    """Lower-cased ``catalog.namespace.table`` for every lake table."""
+    tables: set[str] = set()
+    for namespace in catalog.list_namespaces():
+        for table_name in catalog.list_tables(namespace):
+            tables.add(f"{namespace}.{table_name}".lower())
+    return tables
 
 
 def _get_fusion_identifiers() -> dict[str, str]:
@@ -896,8 +923,20 @@ def _setup_duckdb_with_tables(
 
     duckdb_config = get_duckdb_config()
 
-    # Expand view references before processing
-    available_views = _get_available_views()
+    # Lake tables first: a Catalyst view never shadows a real table (L10).
+    sql_upper = sql.upper()
+    has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE ', 'PIVOT '])
+    available_tables: set[str] = set()
+    tables_listed = False
+    if has_table_refs:
+        try:
+            available_tables = _list_lake_tables(catalog)
+            tables_listed = True
+        except Exception as e:
+            logger.warning(f"Error enumerating catalog tables: {e}")
+
+    # Expand only the views this caller may see (owner/group/public, L10)
+    available_views = _caller_views(policy_resolver, available_tables)
     expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
 
     if expanded_sql != sql:
@@ -923,23 +962,10 @@ def _setup_duckdb_with_tables(
             con.execute(f"SET threads={duckdb_config.threads}")
         con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
 
-        # Check if SQL appears to reference any tables
-        sql_upper = sql.upper()
-        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE ', 'PIVOT '])
-
         referenced_tables: set[str] = set(tables_from_views)
-
-        if has_table_refs:
-            try:
-                available_tables: set[str] = set()
-                for namespace in catalog.list_namespaces():
-                    for table_name in catalog.list_tables(namespace):
-                        available_tables.add(f"{namespace}.{table_name}".lower())
-
-                referenced_tables = _extract_table_references(sql, available_tables)
-                logger.debug(f"Found {len(referenced_tables)} table references in SQL")
-            except Exception as e:
-                logger.warning(f"Error enumerating catalog tables: {e}")
+        if tables_listed:
+            referenced_tables = _extract_table_references(sql, available_tables)
+            logger.debug(f"Found {len(referenced_tables)} table references in SQL")
 
         # Load fusion table identifiers for hot tier merging
         fusion_identifiers = _get_fusion_identifiers()

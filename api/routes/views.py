@@ -14,6 +14,7 @@ from api.lake_read_gate import require_lake_read
 from api.middleware.auth import get_current_user
 from api.query_errors import query_http_error
 from config.settings import get_app_db_uri, get_catalog_db_uri
+from core.view_access import ViewNameConflict
 from core.views_repository import ViewsRepository
 from models.auth import CurrentUser
 from models.views import (
@@ -241,6 +242,8 @@ def create_view(
         )
         _invalidate_view_metadata_cache()
         return created
+    except ViewNameConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         # Handle duplicate view name
         if "unique_view_identifier" in str(e).lower() or "duplicate" in str(e).lower():

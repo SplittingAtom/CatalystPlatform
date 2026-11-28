@@ -142,8 +142,9 @@ class TestSchemaInferenceIsPolicyApplied:
         with patch("core.views_repository.infer_view_schema", return_value=[]) as infer, \
              patch("core.data_policies.principal.resolver_for_owner",
                    return_value="owner-resolver") as owner, \
+             patch("core.view_access.ensure_not_lake_table"), \
              pytest.raises(RuntimeError):
-            view = SimpleNamespace(sql="SELECT 1")
+            view = SimpleNamespace(sql="SELECT 1", catalog="c", namespace="n", name="v")
             repo.create_view(view, owner_id)
         owner.assert_called_once_with(owner_id)
         infer.assert_called_once_with("SELECT 1", policy_resolver="owner-resolver")

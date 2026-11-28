@@ -21,6 +21,7 @@ from core.data_policies.enforcement import (
 )
 from core.data_policies.masking import _mask_hash, _mask_partial
 from core.data_policies.models import MaskingDirective, RowFilterDirective
+from core.view_access import ViewRecord  # public by default
 
 TABLE = "c.n.t"
 RAW = pa.table({
@@ -162,7 +163,7 @@ class TestBypassesAreClosed:
         from core.query import query_sql
 
         calls = []
-        with patch("core.query._get_available_views", return_value={"c.n.v": "SELECT * FROM c.n.t"}):
+        with patch("core.query._get_available_views", return_value={"c.n.v": ViewRecord("SELECT * FROM c.n.t")}):
             out = query_sql(lake.catalog, "SELECT * FROM c.n.v ORDER BY id",
                             policy_resolver=_resolver(calls=calls)).to_pydict()
         assert out["id"] == EAST_IDS and out["ssn"] == ["***", "***"]

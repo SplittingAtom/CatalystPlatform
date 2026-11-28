@@ -169,6 +169,10 @@ class ViewsRepository(BaseRepository):
         A missing schema is inferred with Shield applied as the creating user
         (``policy_resolver``, else resolved from ``owner_id``) — H2.
         """
+        from core.view_access import ensure_not_lake_table
+
+        # A view must never shadow a real lake table (L10).
+        ensure_not_lake_table(view.catalog, view.namespace, view.name)
         if schema is None:
             schema = infer_view_schema(
                 view.sql, policy_resolver=_resolver_for(owner_id, policy_resolver),
@@ -713,7 +717,13 @@ class ViewsRepository(BaseRepository):
 
         Returns:
             True if renamed successfully, False if source not found or target exists
+
+        Raises:
+            ViewNameConflict: the target identifier is a lake table (L10).
         """
+        from core.view_access import ensure_not_lake_table
+
+        ensure_not_lake_table(new_catalog, new_namespace, new_name)
         with self._get_cursor() as cursor:
             # Check source exists
             cursor.execute(
