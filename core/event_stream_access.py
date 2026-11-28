@@ -22,7 +22,10 @@ STREAM_READ_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     "events:schema": ("catalog", AccessLevel.READER),
     "events:ingestion": ("ingestion", AccessLevel.READER),
     "events:query": ("query", AccessLevel.READER),
-    "events:auth": ("user_management", AccessLevel.READER),
+    # Identity events carry admin password resets, deactivations and
+    # permission changes with target emails: same tier as listing users
+    # (CAT-213). Webhook owners are re-checked against this at dispatch.
+    "events:auth": ("user_management", AccessLevel.CONTRIBUTOR),
     "events:config": ("configurations", AccessLevel.READER),
     "events:scheduler": ("scheduler", AccessLevel.READER),
     "events:workloads": ("scheduler", AccessLevel.READER),
@@ -65,6 +68,12 @@ STREAM_PUBLISH_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     "agents:messages": ("agents", AccessLevel.CONTRIBUTOR),
     "agents:status": ("agents", AccessLevel.CONTRIBUTOR),
 }
+
+
+# Streams whose webhook subscriptions are re-authorized against the CURRENT
+# owner permissions on every dispatch (subscriptions outlive permission
+# changes; these streams carry data other users must not be able to forward).
+REAUTHORIZE_AT_DISPATCH: frozenset[str] = frozenset({"events:auth"})
 
 
 def filter_accessible_streams(
