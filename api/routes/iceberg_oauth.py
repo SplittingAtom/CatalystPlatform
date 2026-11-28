@@ -76,8 +76,12 @@ def validate_client_credentials(
     return str(user.id)
 
 
-def mint_token(subject: str, secret: str) -> str:
-    """Mint the internal short-lived bearer accepted by verify_iceberg_auth."""
+def mint_token(subject: str, secret: str, key_prefix: Optional[str] = None) -> str:
+    """Mint the internal short-lived bearer accepted by verify_iceberg_auth.
+
+    ``key_prefix`` (the minting service-account key's prefix) is embedded as
+    ``kp`` so the token stops resolving once that key is rotated (L4).
+    """
     now = int(time.time())
     payload = {
         "sub": subject,
@@ -87,6 +91,8 @@ def mint_token(subject: str, secret: str) -> str:
         "exp": now + TOKEN_TTL_SECONDS,
         "token_use": "iceberg_rest",
     }
+    if key_prefix:
+        payload["kp"] = key_prefix
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
@@ -132,7 +138,9 @@ async def issue_oauth_token(request: Request):
             500, "server_error", "Token signing is not configured"
         )
 
-    token = mint_token(subject, secret)
+    from core.api_keys import extract_key_prefix
+
+    token = mint_token(subject, secret, key_prefix=extract_key_prefix(client_secret))
     logger.info(f"OAuth shim issued 1h token for service account {subject}")
     return {
         "access_token": token,

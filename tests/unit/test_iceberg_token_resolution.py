@@ -14,11 +14,12 @@ from core.identity import TokenStatus, TokenValidation
 from models.auth import CurrentUser, PermissionMatrix
 
 ACCOUNT = uuid4()
+KEY_PREFIX = "sk_live_abcd1234"
 
 
 def _identity(sub=None, **claims):
     base = {"sub": str(sub or ACCOUNT), "token_use": "iceberg_rest",
-            "iss": iceberg_oauth.TOKEN_ISSUER, "aud": "authenticated"}
+            "iss": iceberg_oauth.TOKEN_ISSUER, "aud": "authenticated", "kp": KEY_PREFIX}
     base.update(claims)
     return TokenValidation(status=TokenStatus.ACTIVE, subject=base["sub"], claims=base)
 
@@ -50,9 +51,29 @@ def test_token_authorized_as_service_account_and_no_user_synced():
     repo.get_service_account_user.return_value = _sa_user()
     user = _run(_identity(), repo)
     assert user is not None and user.is_service_account and user.id == ACCOUNT
-    repo.get_service_account_user.assert_called_once_with(ACCOUNT)
+    repo.get_service_account_user.assert_called_once_with(ACCOUNT, key_prefix=KEY_PREFIX)
     repo.sync_external_identity.assert_not_called()
     repo.get_user_by_supabase_id.assert_not_called()
+
+
+@pytest.mark.parametrize("kp", [None, "", 123])
+def test_token_without_usable_key_prefix_is_rejected(kp):
+    # L4: tokens must be bound to the key that minted them.
+    repo = MagicMock()
+    identity = _identity()
+    claims = {k: v for k, v in identity.claims.items() if k != "kp"}
+    if kp is not None:
+        claims["kp"] = kp
+    identity = TokenValidation(status=TokenStatus.ACTIVE, subject=identity.subject, claims=claims)
+    assert _run(identity, repo) is None
+    repo.get_service_account_user.assert_not_called()
+
+
+def test_minted_token_embeds_key_prefix():
+    claims = __import__("jwt").decode(
+        iceberg_oauth.mint_token(str(ACCOUNT), "s" * 40, key_prefix=KEY_PREFIX), "s" * 40,
+        algorithms=["HS256"], audience="authenticated")
+    assert claims["kp"] == KEY_PREFIX
 
 
 def test_unknown_or_inactive_account_is_rejected_without_user_row():
@@ -111,6 +132,13 @@ class TestRepositoryLookup:
     def test_active_account_resolves_to_service_account_user(self):
         user = self._repo(self._account()).get_service_account_user(ACCOUNT)
         assert user.is_service_account and user.id == ACCOUNT and user.supabase_id is None
+
+    def test_rotated_key_prefix_no_longer_resolves(self):
+        account = self._account()
+        account.key_prefix = "sk_live_NEWKEY99"
+        repo = self._repo(account)
+        assert repo.get_service_account_user(ACCOUNT, key_prefix="sk_live_abcd1234") is None
+        assert repo.get_service_account_user(ACCOUNT, key_prefix="sk_live_NEWKEY99") is not None
 
     def test_inactive_expired_and_missing_are_none(self):
         assert self._repo(self._account(active=False)).get_service_account_user(ACCOUNT) is None

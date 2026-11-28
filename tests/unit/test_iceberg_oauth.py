@@ -124,7 +124,7 @@ class TestMintedTokenAcceptance:
     def test_minted_token_accepted(self):
         from models.iceberg_rest import ListNamespacesResponse
 
-        token = iceberg_oauth.mint_token("svc-1", SECRET)
+        token = iceberg_oauth.mint_token("svc-1", SECRET, key_prefix="sk_live_abcd1234")
         mock_adapter = MagicMock()
         mock_adapter.list_namespaces.return_value = ListNamespacesResponse(
             namespaces=[["conf", "ns"]]

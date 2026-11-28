@@ -717,6 +717,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
             logger.warning("iceberg_rest token with non-UUID subject rejected")
             return None
 
+        key_prefix = identity.claims.get("kp")
+        if not isinstance(key_prefix, str) or not key_prefix:
+            # Bound to the minting key (L4); unbound tokens cannot be revoked by
+            # key rotation, so they are refused (they live at most 1h).
+            logger.warning("iceberg_rest token without key binding rejected")
+            return None
+
         cache_key = self._auth_cache_key("jwt", token)
         if self._positive_cache_enabled:
             cached = self._resolved_auth_cache.get(cache_key)
@@ -730,7 +737,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         loop = asyncio.get_event_loop()
         try:
             user = await loop.run_in_executor(
-                None, lambda: auth_repo.get_service_account_user(account_id)
+                None, lambda: auth_repo.get_service_account_user(account_id, key_prefix=key_prefix)
             )
         except Exception as e:
             logger.error(f"Error resolving iceberg token service account: {e}")
