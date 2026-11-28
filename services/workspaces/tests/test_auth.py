@@ -74,3 +74,23 @@ async def test_healthz_is_public(app):
     async with await client_for(app) as client:
         resp = await client.get("/healthz")
     assert resp.status_code == 200
+
+
+@pytest.mark.parametrize("empty_aud", ["", [], None])
+def test_present_but_empty_aud_is_rejected(empty_aud):
+    from app.auth import decode_token
+
+    now = int(time.time())
+    token = jwt.encode(
+        {"sub": "u", "aud": empty_aud, "iat": now, "exp": now + 60}, JWT_SECRET, algorithm="HS256"
+    )
+    with pytest.raises(jwt.PyJWTError):
+        decode_token(token, JWT_SECRET)
+
+
+def test_absent_aud_still_accepted():
+    from app.auth import decode_token
+
+    now = int(time.time())
+    token = jwt.encode({"sub": "u", "iat": now, "exp": now + 60}, JWT_SECRET, algorithm="HS256")
+    assert decode_token(token, JWT_SECRET)["sub"] == "u"

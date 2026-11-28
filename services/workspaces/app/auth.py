@@ -45,6 +45,9 @@ def decode_token(token: str, secret: str) -> dict:
         # a present-but-wrong aud is rejected (InvalidAudienceError propagates).
         if getattr(exc, "claim", None) != "aud":
             raise
+        # A present-but-empty aud ("", [], null) is not absent (L1).
+        if "aud" in jwt.decode(token, options={"verify_signature": False}):
+            raise jwt.InvalidAudienceError("Invalid audience") from exc
         return jwt.decode(token, secret, algorithms=["HS256"], options={"verify_aud": False})
 
 

@@ -117,6 +117,12 @@ class TestValidateToken:
         result = provider.validate_token(_token(aud="other"))
         assert result.status is TokenStatus.INVALID and not result.active
 
+    @pytest.mark.parametrize("empty_aud", ["", [], None])
+    def test_present_but_empty_audience_is_rejected(self, provider, empty_aud):
+        # L1: only an ABSENT aud may fall back; "", [] and null are present.
+        result = provider.validate_token(_token(claims={"aud": empty_aud}))
+        assert result.status is TokenStatus.INVALID and not result.active
+
     def test_expired_token_reports_expired(self, provider):
         now = int(time.time())
         result = provider.validate_token(_token(iat=now - 7200, exp=now - 3600))

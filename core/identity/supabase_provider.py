@@ -43,7 +43,7 @@ _UNAVAILABLE_MESSAGE = "identity service unavailable"
 def _decode_gotrue_jwt(token: str, secret: str) -> dict[str, Any]:
     """Verify a GoTrue HS256 JWT. Raises ``PyJWTError`` on any failure.
 
-    GoTrue may omit ``aud``, so a token with NO ``aud`` falls back to signature +
+    GoTrue may omit ``aud``, so a token with NO ``aud`` key falls back to signature +
     expiry verification only. A token whose ``aud`` is present but is not
     "authenticated" is rejected (CAT-202).
     """
@@ -54,6 +54,11 @@ def _decode_gotrue_jwt(token: str, secret: str) -> dict[str, Any]:
     except jwt.MissingRequiredClaimError as exc:
         if getattr(exc, "claim", None) != "aud":
             raise
+        # PyJWT also raises this for a present-but-empty aud ("", [], null):
+        # only a truly ABSENT key may fall back (L1). The second decode still
+        # verifies signature and expiry.
+        if "aud" in jwt.decode(token, options={"verify_signature": False}):
+            raise jwt.InvalidAudienceError("Invalid audience") from exc
         return jwt.decode(
             token, secret, algorithms=_JWT_ALGORITHMS, options={"verify_aud": False}
         )
