@@ -23,6 +23,8 @@ import duckdb
 import pyarrow as pa
 
 from core.data_policies.models import MaskingDirective, RowFilterDirective
+from core.duckdb_sandbox import SandboxedConnection, open_connection
+from core.sql_guard import lock_down
 
 logger = logging.getLogger(__name__)
 
@@ -144,30 +146,51 @@ def apply_policy(
 ) -> ArrowSource:
     """Return ``source`` with ``policy`` applied, computed off the query connection.
 
-    A streamed source stays streamed (a RecordBatchReader comes back).
+    The staging connection has the query sandbox's memory_limit, threads and a
+    private spill directory (core.duckdb_sandbox, M4). A streamed source stays
+    streamed: the returned RecordBatchReader owns the staging connection and
+    closes it when exhausted or abandoned.
     Raises PolicyApplicationError if DuckDB cannot apply the policy.
     """
     if policy.is_empty:
         return source
     sql, params = build_policy_select(source.schema.names, policy)
-    staging = duckdb.connect()
+    staging = open_connection()
     try:
         staging.register("src", source)
-        staging.execute("SET enable_external_access = false")
-        staging.execute("SET lock_configuration = true")
+        lock_down(staging)
         result = staging.execute(sql, params)
         if streaming:
-            return result.to_arrow_reader()
-        return result.fetch_arrow_table()
+            return _closing_reader(result.to_arrow_reader(), staging)
+        table = result.fetch_arrow_table()
     except duckdb.Error as exc:
+        staging.close()
         logger.error("Data policy could not be applied to %s: %s", table_id, exc)
         raise PolicyApplicationError(
             f"A data policy on {table_id} could not be applied "
             f"({_first_line(str(exc))}). Ask an administrator to fix the policy."
         ) from exc
-    finally:
-        if not streaming:
+    except BaseException:
+        staging.close()
+        raise
+    staging.close()
+    return table
+
+
+def _closing_reader(reader: pa.RecordBatchReader, staging: SandboxedConnection) -> pa.RecordBatchReader:
+    """Wrap ``reader`` so ``staging`` is closed once the stream ends.
+
+    Exhaustion or an error closes it in the generator's ``finally``; a reader
+    that is dropped unread is closed by the connection's finalizer.
+    """
+
+    def batches():
+        try:
+            yield from reader
+        finally:
             staging.close()
+
+    return pa.RecordBatchReader.from_batches(reader.schema, batches())
 
 
 def _first_line(message: str) -> str:

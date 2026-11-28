@@ -4,7 +4,12 @@ Every query opens its own in-memory DuckDB database, and DuckDB's
 ``memory_limit`` applies per database. The real ceiling for one api pod is
 therefore::
 
-    uvicorn worker processes × query thread-pool size × DUCKDB_MEMORY_LIMIT
+    uvicorn worker processes × query thread-pool size
+        × DuckDB databases per query × DUCKDB_MEMORY_LIMIT
+
+A query whose table has a Shield policy streams it through a second, equally
+bounded *staging* database (core.data_policies.enforcement, M4), so a query
+can hold two databases at once.
 
 When that exceeds the container memory limit, a few concurrent heavy queries
 OOM the pod instead of spilling or failing cleanly. This module computes the
@@ -33,6 +38,8 @@ _SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]*)\s*$")
 # Headroom kept for the Python process, Arrow buffers and caches.
 DEFAULT_HEADROOM_FRACTION = 0.25
 CGROUP_V2_LIMIT = Path("/sys/fs/cgroup/memory.max")
+# Query database + policy staging database (both use DUCKDB_MEMORY_LIMIT).
+DUCKDB_DATABASES_PER_QUERY = 2
 
 
 def parse_size(value: str) -> Optional[int]:
@@ -60,6 +67,7 @@ class BudgetCheck:
     worker_processes: int
     pool_size: int
     per_query_bytes: int
+    databases_per_query: int
     ceiling_bytes: int
     container_limit_bytes: Optional[int]
     usable_bytes: Optional[int]
@@ -75,9 +83,10 @@ def check_budget(
     memory_limit: str,
     container_limit_bytes: Optional[int],
     headroom_fraction: float = DEFAULT_HEADROOM_FRACTION,
+    databases_per_query: int = 1,
 ) -> Optional[BudgetCheck]:
-    per_query = parse_size(memory_limit)
-    if per_query is None:
+    per_database = parse_size(memory_limit)
+    if per_database is None:
         logger.error("Cannot parse DUCKDB_MEMORY_LIMIT=%r; budget not checked", memory_limit)
         return None
     usable = (
@@ -88,8 +97,9 @@ def check_budget(
     return BudgetCheck(
         worker_processes=worker_processes,
         pool_size=pool_size,
-        per_query_bytes=per_query,
-        ceiling_bytes=worker_processes * pool_size * per_query,
+        per_query_bytes=per_database * databases_per_query,
+        databases_per_query=databases_per_query,
+        ceiling_bytes=worker_processes * pool_size * databases_per_query * per_database,
         container_limit_bytes=container_limit_bytes,
         usable_bytes=usable,
     )
@@ -102,7 +112,10 @@ def log_budget_at_startup() -> Optional[BudgetCheck]:
 
         workers = int(os.getenv("API_WORKER_PROCESSES", "2"))
         pool = int(os.getenv("QUERY_THREAD_POOL_SIZE", "4"))
-        result = check_budget(workers, pool, get_duckdb_config().memory_limit, container_memory_limit())
+        result = check_budget(
+            workers, pool, get_duckdb_config().memory_limit, container_memory_limit(),
+            databases_per_query=DUCKDB_DATABASES_PER_QUERY,
+        )
     except Exception as exc:  # noqa: BLE001 — diagnostics must not stop startup
         logger.warning("DuckDB budget check skipped: %s", exc)
         return None
@@ -111,7 +124,9 @@ def log_budget_at_startup() -> Optional[BudgetCheck]:
     gib = 1024**3
     summary = (
         f"{result.worker_processes} workers x {result.pool_size} queries x "
-        f"{result.per_query_bytes / gib:.2f} GiB = {result.ceiling_bytes / gib:.2f} GiB"
+        f"{result.databases_per_query} databases x "
+        f"{result.per_query_bytes / result.databases_per_query / gib:.2f} GiB = "
+        f"{result.ceiling_bytes / gib:.2f} GiB"
     )
     if result.usable_bytes is None:
         logger.info("DuckDB memory ceiling %s (no container limit detected)", summary)
