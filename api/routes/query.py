@@ -999,28 +999,45 @@ async def execute_query(body: QueryRequest, request: Request):
 
 
 @router.get("/{namespace:path}/{table_name}/count")
-async def get_row_count(namespace: str, table_name: str):
-    """Get row count for a table.
+async def get_row_count(namespace: str, table_name: str, request: Request):
+    """Get row count for a table (CAT-96).
 
     Registered BEFORE the greedy ``/{namespace:path}/{table_name}`` route below:
     ``:path`` would otherwise swallow ``.../count`` (namespace="ns/table",
-    table="count") and 404. The count runs in a thread pool to avoid blocking.
+    table="count") and 404. Namespaces may contain dots (``nyc.taxi``).
+    Shield applies: a denied table is 403 and a row-filtered caller gets the
+    filtered count. The count runs in a thread pool to avoid blocking.
     """
-    catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
-    loop = asyncio.get_event_loop()
+    try:
+        _masking, row_filter_directives = _check_table_policies_with_masking(table_identifier, request)
+    except PermissionError as e:
+        raise query_http_error(e) from e
+    filters = [d.expression for d in row_filter_directives if d.table.lower() == table_identifier.lower()]
+    row_filter = " AND ".join(f"({f})" for f in filters) if filters else None
 
+    loop = asyncio.get_event_loop()
     try:
         count = await loop.run_in_executor(
             _get_executor(),
-            count_rows,
-            catalog,
-            table_identifier
+            functools.partial(count_rows, get_catalog(), table_identifier, row_filter=row_filter),
         )
-        return {"count": count, "table": table_identifier}
     except Exception as e:
-        logger.error(f"Row count failed for {table_identifier}: {e}")
-        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+        raise _table_lookup_error(e, table_identifier) from e
+    return {"count": count, "table": table_identifier}
+
+
+def _table_lookup_error(exc: Exception, table_identifier: str) -> QueryHTTPException:
+    """404 naming only the identifier for a missing table; envelope otherwise."""
+    if _is_table_missing(exc):
+        return QueryHTTPException(404, "CATALOG_ERROR", f"Table not found: {table_identifier}")
+    return query_http_error(exc, f"Table operation on {table_identifier}")
+
+
+def _is_table_missing(exc: Exception) -> bool:
+    from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
+
+    return isinstance(exc, (NoSuchTableError, NoSuchNamespaceError))
 
 
 @router.get("/{namespace:path}/{table_name}")
