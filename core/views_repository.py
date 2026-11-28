@@ -112,6 +112,13 @@ def infer_view_schema(sql: str) -> list[ViewField]:
                 logger.warning(f"Error loading tables for schema inference: {e}")
                 # Continue with DESCRIBE anyway - might fail but let's try
 
+        # CAT-215: binding the caller's SQL must not reach files or the network
+        # (read_csv binds by sampling the file), so sandbox before DESCRIBE.
+        from core.sql_guard import lock_down, require_single_statement
+
+        require_single_statement(sql)
+        lock_down(con)
+
         # Use DESCRIBE to get schema
         describe_sql = f"DESCRIBE ({sql})"
         result = con.execute(describe_sql).fetchall()

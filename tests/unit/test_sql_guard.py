@@ -52,7 +52,9 @@ class TestRequireSingleSelect:
                 assert case.get("why"), f"go override without why: {case}"
 
     def test_parser_crash_fails_closed(self):
-        with patch("core.sql_guard.duckdb.extract_statements", side_effect=RuntimeError("boom")):
+        broken = MagicMock()
+        broken.extract_statements.side_effect = RuntimeError("boom")
+        with patch("core.sql_guard.duckdb.connect", return_value=broken):
             with pytest.raises(ReadOnlyViolation):
                 require_single_select("SELECT 1")
 
@@ -99,11 +101,12 @@ class TestQuerySqlReadOnly:
 
         assert query_sql(empty_catalog, "SELECT 6 * 7 AS x", read_only=True).to_pydict() == {"x": [42]}
 
-    def test_default_path_is_unchanged(self, empty_catalog):
+    def test_default_path_is_sandboxed_too(self, empty_catalog):
+        """CAT-215: the lockdown is no longer opt-in."""
         from core.query import query_sql
 
-        result = query_sql(empty_catalog, f"SELECT count(*) AS n FROM read_text('{__file__}')")
-        assert result.to_pydict() == {"n": [1]}
+        with pytest.raises(duckdb.PermissionException):
+            query_sql(empty_catalog, f"SELECT count(*) AS n FROM read_text('{__file__}')")
 
 
 class TestReadOnlyReviewFixes:

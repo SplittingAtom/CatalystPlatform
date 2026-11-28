@@ -29,6 +29,7 @@ from typing import Any, Optional
 
 from core import event_types
 from core.event_publishers import publish_feature_event
+from core.sql_guard import lock_down
 from core.feature_build_runner import (
     BuildCancelledError,
     BuildTimeoutError,
@@ -294,6 +295,7 @@ def execute_build(
 
         con = _configured_connection()
         register_pinned_tables(con, catalog, pins, selected_columns=selected)
+        lock_down(con)  # CAT-215: spine SQL is caller-written
 
         validation = validate_spine(
             con,
@@ -437,6 +439,7 @@ def preview_dataset(
             con, catalog, pins,
             selected_columns=selected_columns_map(spine, specs, spine_tables),
         )
+        lock_down(con)  # CAT-215: spine SQL is caller-written
         validation = validate_spine(
             con,
             spine_sql=_spine_body(spine),

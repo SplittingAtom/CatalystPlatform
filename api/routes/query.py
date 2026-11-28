@@ -54,18 +54,20 @@ def _is_admin(request: Request) -> bool:
 
 
 def _enforce_ddl_block(sql: str, request: Request) -> None:
-    """Block DDL/DML statements for non-admin users.
+    """Reject anything but one permitted statement (CAT-215).
 
-    Admins may run CREATE/INSERT/etc., but writes execute only in DuckDB's
-    in-memory session and do NOT persist back to Iceberg. Use /ingest/* or
-    /query/ctas for persistent writes.
+    Classifies the parsed statement types (not the first word): exactly one
+    statement; never COPY/ATTACH/SET/LOAD/...; non-admins only SELECT-class
+    statements and EXPLAIN. Admins may run CREATE/INSERT/etc., but writes
+    execute only in DuckDB's in-memory session and do NOT persist back to
+    Iceberg. Use /ingest/* or /query/ctas for persistent writes.
     """
-    first_word = sql.upper().split()[0] if sql.split() else ""
-    if first_word in BLOCKED_SQL_KEYWORDS and not _is_admin(request):
-        raise HTTPException(
-            status_code=400,
-            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
-        )
+    from core.sql_guard import ForbiddenStatement, SqlSyntaxError, enforce_statement_policy
+
+    try:
+        enforce_statement_policy(sql, is_admin=_is_admin(request))
+    except (ForbiddenStatement, SqlSyntaxError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def _require_read_only(sql: str) -> None:
@@ -1293,6 +1295,7 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
     """
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(http_request)
+    _enforce_ddl_block(request.sql.strip(), http_request)
 
     # Check data policies before executing source query.
     try:

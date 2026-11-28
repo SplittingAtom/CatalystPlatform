@@ -758,9 +758,10 @@ def _setup_duckdb_with_tables(
             streaming path is only engaged for queries referencing exactly one
             non-fusion Iceberg table exactly once (single-pass safe); everything
             else falls back to full materialization automatically.
-        read_only: When True, the connection is sandboxed after the tables are
-            registered (core.sql_guard.lock_down): no file or network access,
-            configuration locked (CAT-214).
+        read_only: When True, the SQL must be a single SELECT (CAT-214).
+            Every connection is sandboxed after the tables are registered
+            (core.sql_guard.lock_down): no file or network access,
+            configuration locked (CAT-215).
 
     Returns:
         Tuple of (duckdb_connection, expanded_sql)
@@ -779,12 +780,15 @@ def _setup_duckdb_with_tables(
         logger.debug(f"Expanded SQL:\n{expanded_sql}")
         sql = expanded_sql
 
-    if read_only:
-        # Stored view SQL is spliced in raw, so the expanded text must be
-        # re-checked: it is what DuckDB actually executes.
-        from core.sql_guard import require_single_select
+    # Stored view SQL is spliced in raw, so the expanded text must be
+    # (re-)checked: it is what DuckDB actually executes. Every caller gets
+    # exactly one statement and no COPY/ATTACH/SET/... (CAT-215).
+    from core.sql_guard import require_single_select, require_single_statement
 
+    if read_only:
         require_single_select(sql)
+    else:
+        require_single_statement(sql)
 
     con = duckdb.connect()
 
@@ -988,10 +992,11 @@ def _setup_duckdb_with_tables(
                 logger.error(f"Failed to load table {full_table_name}: {e}")
                 raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
 
-        if read_only:
-            from core.sql_guard import lock_down
+        # CAT-215: every connection that runs caller SQL is sandboxed once the
+        # lake tables are registered — no file/network access, config locked.
+        from core.sql_guard import lock_down
 
-            lock_down(con)
+        lock_down(con)
         return con, sql
     except Exception:
         con.close()
@@ -1074,7 +1079,7 @@ def query_sql(
         except Exception as e:
             import duckdb
 
-            if read_only and isinstance(e, duckdb.PermissionException):
+            if isinstance(e, duckdb.PermissionException):
                 raise  # blocked by the sandbox; a retry would only reload the tables
             logger.warning(
                 f"Streaming query execution failed ({e}); "
