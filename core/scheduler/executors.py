@@ -54,6 +54,14 @@ def validate_source_path(source_path: str) -> str:
     """
     resolved = Path(source_path).resolve()
 
+    # CAT-282: the DuckDB spill root holds other users' policy-filtered
+    # blocks; never ingestible, even when an allowed path contains it.
+    spill_root = Path(
+        os.getenv("DUCKDB_TEMP_DIR") or "/tmp/duckdb"
+    ).resolve()
+    if resolved == spill_root or spill_root in resolved.parents:
+        raise JobExecutionError("Access denied: path is inside the query spill directory")
+
     for allowed_dir in ALLOWED_INGESTION_PATHS:
         allowed_resolved = Path(allowed_dir.strip()).resolve()
         try:

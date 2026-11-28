@@ -88,7 +88,7 @@ Ship first; everything later hangs off the choke point. Covers analysis item **3
 | `INGESTION_MAX_UPLOAD_MB` | `512` | Phase 2.1 *(D5)* |
 | `INGESTION_MAX_REQUEST_MB` | `2048` | Phase 2.1 bulk aggregate *(D5)* |
 | `INGESTION_BATCH_ROWS` | `100_000` | Phase 2.1 |
-| `INGESTION_ALLOWED_PATHS` | `/data,/var/catalyst/data,/tmp` | migrated from `CATALYST_ALLOWED_INGESTION_PATHS` |
+| `INGESTION_ALLOWED_PATHS` | `/data,/var/catalyst/data` | migrated from `CATALYST_ALLOWED_INGESTION_PATHS` |
 | `INGESTION_REJECTS_ENABLED` | `true` | Phase 2.3 |
 | `INGESTION_REJECTS_MAX_ROWS` | `10_000` | Phase 2.3 *(D7)* |
 | `INGESTION_DROPZONE_BUCKET` | `catalyst-landing` | Phase 5 *(D12)* |
