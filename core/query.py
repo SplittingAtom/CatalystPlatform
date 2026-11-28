@@ -891,7 +891,6 @@ def _setup_duckdb_with_tables(
         Tuple of (duckdb_connection, expanded_sql)
         Caller is responsible for closing the connection.
     """
-    import duckdb
     from config.settings import get_duckdb_config
 
     duckdb_config = get_duckdb_config()
@@ -914,14 +913,13 @@ def _setup_duckdb_with_tables(
     else:
         require_single_statement(sql)
 
-    con = duckdb.connect()
+    # memory_limit/threads plus a private spill directory: after lock_down
+    # the connection can read only its own spill files (H1).
+    from core.duckdb_sandbox import open_connection
+
+    con = open_connection(duckdb_config)
 
     try:
-        # Configure DuckDB memory and performance settings
-        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-        if duckdb_config.threads > 0:
-            con.execute(f"SET threads={duckdb_config.threads}")
-        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
 
         # Check if SQL appears to reference any tables
         sql_upper = sql.upper()
