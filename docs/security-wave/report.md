@@ -38,6 +38,7 @@ and canary E2E against live data (canary pods with no Service/ingress).
 ## Evidence
 - Unit: Python 4442, Rust 194, Go shield+mcp ok, UI 178, workspaces 120.
 - Canary E2E (live data, test pods): DuckDB 32/32, CAT-253 enforce 4/4 (DuckDB) + 4/4 (flight), flight limiter/401, CAT-283 masks hold under alias/upper/subquery/comma join/GROUP BY/UNION/concat and no raw-value filter oracle.
+- Flight latency (25 sequential, canary vs live): light query p50 33 vs 32 ms; masked query p50 8 vs 7 ms — no regression from per-query policy views.
 - Pre-existing, unchanged (same on live): flight rejects CTE references (`Tables must be referenced as catalog.namespace.table`); `mask-pii-email` masks a `phone` column that `gate0.demo.customers` lacks, so selecting `phone` 500s.
 
 ## Behaviour changes users will notice
