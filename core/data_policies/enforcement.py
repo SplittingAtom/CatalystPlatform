@@ -23,6 +23,8 @@ import duckdb
 import pyarrow as pa
 
 from core.data_policies.models import MaskingDirective, RowFilterDirective
+from core.duckdb_sandbox import SandboxedConnection, open_connection
+from core.sql_guard import lock_down
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +37,17 @@ _IDENT_RE = re.compile(r'"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*)')
 class PolicyApplicationError(Exception):
     """A Shield policy could not be applied to a table (e.g. it references a
     column the table does not have). Distinct from the caller's own SQL errors.
+
+    The message is fixed text plus the table and policy ids (L2): DuckDB's
+    error is computed over RAW rows and can quote a value the caller's row
+    filter hides, so it is logged server-side only.
     """
 
     error_code = "POLICY_ERROR"
+
+    def __init__(self, message: str, policy_ids: tuple[str, ...] = ()):
+        super().__init__(message)
+        self.policy_ids = policy_ids
 
 
 @dataclass(frozen=True)
@@ -46,6 +56,8 @@ class TablePolicy:
 
     row_filters: tuple[str, ...] = ()
     masks: tuple[MaskingDirective, ...] = ()
+    # Shield policy ids behind the filters/masks, for error reports (L2).
+    policy_ids: tuple[str, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -65,12 +77,17 @@ def policies_from_directives(
     """Group Shield directives into one TablePolicy per (lower-cased) table."""
     filters: dict[str, list[str]] = {}
     masks: dict[str, list[MaskingDirective]] = {}
+    ids: dict[str, set[str]] = {}
     for rf in row_filters:
         filters.setdefault(rf.table.lower(), []).append(rf.expression)
+        ids.setdefault(rf.table.lower(), set()).add(rf.matched_policy)
     for m in masking:
         masks.setdefault(m.table.lower(), []).append(m)
+        ids.setdefault(m.table.lower(), set()).add(m.matched_policy)
     return {
-        table: TablePolicy(tuple(filters.get(table, ())), tuple(masks.get(table, ())))
+        table: TablePolicy(
+            tuple(filters.get(table, ())), tuple(masks.get(table, ())), tuple(sorted(ids[table])),
+        )
         for table in set(filters) | set(masks)
     }
 
@@ -144,34 +161,88 @@ def apply_policy(
 ) -> ArrowSource:
     """Return ``source`` with ``policy`` applied, computed off the query connection.
 
-    A streamed source stays streamed (a RecordBatchReader comes back).
+    The staging connection has the query sandbox's memory_limit, threads and a
+    private spill directory (core.duckdb_sandbox, M4). A streamed source stays
+    streamed: the returned RecordBatchReader owns the staging connection and
+    closes it when exhausted or abandoned.
     Raises PolicyApplicationError if DuckDB cannot apply the policy.
     """
     if policy.is_empty:
         return source
     sql, params = build_policy_select(source.schema.names, policy)
-    staging = duckdb.connect()
+    staging = open_connection()
     try:
         staging.register("src", source)
-        staging.execute("SET enable_external_access = false")
-        staging.execute("SET lock_configuration = true")
+        lock_down(staging)
         result = staging.execute(sql, params)
         if streaming:
-            return result.to_arrow_reader()
-        return result.fetch_arrow_table()
+            return _closing_reader(table_id, policy, result.to_arrow_reader(), staging)
+        table = result.fetch_arrow_table()
     except duckdb.Error as exc:
-        logger.error("Data policy could not be applied to %s: %s", table_id, exc)
-        raise PolicyApplicationError(
-            f"A data policy on {table_id} could not be applied "
-            f"({_first_line(str(exc))}). Ask an administrator to fix the policy."
-        ) from exc
-    finally:
-        if not streaming:
+        staging.close()
+        raise _policy_error(table_id, policy, exc) from exc
+    except BaseException:
+        staging.close()
+        raise
+    staging.close()
+    return table
+
+
+_MISSING_RELATION_MARKERS = ("Table with name", 'Catalog "', "Schema with name")
+
+
+def _reads_other_table(exc: Exception) -> bool:
+    """True when DuckDB failed to resolve a relation other than ``src``."""
+    text = str(exc)
+    return (
+        isinstance(exc, (duckdb.CatalogException, duckdb.BinderException))
+        and "does not exist" in text
+        and any(marker in text for marker in _MISSING_RELATION_MARKERS)
+    )
+
+
+def _policy_error(table_id: str, policy: TablePolicy, exc: Exception) -> PolicyApplicationError:
+    """Log DuckDB's detail server-side; return the fixed client-facing error.
+
+    A row filter that reads another table (``x IN (SELECT .. FROM c.n.other)``)
+    cannot resolve on the staging connection, which holds only the filtered
+    table. That fails closed (L7a) with its own message, so administrators
+    know to rewrite the policy rather than look for a typo.
+    """
+    ids = ", ".join(policy.policy_ids) or "unknown"
+    logger.error("Data policy %s could not be applied to %s: %s", ids, table_id, exc)
+    if _reads_other_table(exc):
+        message = (
+            f"A row filter on {table_id} (policy {ids}) reads another table; row filters "
+            "that read other tables are not supported. Ask an administrator to rewrite the policy."
+        )
+    else:
+        message = (
+            f"A data policy on {table_id} (policy {ids}) could not be applied. "
+            "Ask an administrator to fix the policy."
+        )
+    return PolicyApplicationError(message, policy.policy_ids)
+
+
+def _closing_reader(
+    table_id: str, policy: TablePolicy, reader: pa.RecordBatchReader, staging: SandboxedConnection,
+) -> pa.RecordBatchReader:
+    """Wrap ``reader`` so ``staging`` is closed once the stream ends.
+
+    Exhaustion or an error closes it in the generator's ``finally``; a reader
+    that is dropped unread is closed by the connection's finalizer. Errors
+    raised while streaming are redacted like eager ones (L2).
+    """
+
+    def batches():
+        try:
+            yield from reader
+        except Exception as exc:  # DuckDB errors surface as OSError via the Arrow stream
+            raise _policy_error(table_id, policy, exc) from exc
+        finally:
             staging.close()
 
-
-def _first_line(message: str) -> str:
-    return message.strip().splitlines()[0] if message.strip() else "unknown error"
+    return pa.RecordBatchReader.from_batches(reader.schema, batches())
 
 
 def policy_for(policies: Optional[Mapping[str, TablePolicy]], table_id: str) -> TablePolicy:

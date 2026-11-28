@@ -283,6 +283,13 @@ class TestCheckTableAccess:
         with pytest.raises(PermissionError, match="c.n.t2"):
             client.check_table_access("u-1", [], False, ["c.n.t1", "c.n.t2"])
 
+    def test_table_missing_from_answer_is_denied(self, client, mock_http):
+        data = {"results": [{"table": "c.n.t1", "allowed": True}], "masking": []}
+        mock_http.post.return_value = _mock_response(data)
+
+        with pytest.raises(PermissionError, match="c.n.t2"):
+            client.check_table_access("u-1", [], False, ["c.n.t1", "c.n.t2"])
+
 
 # ===========================================================================
 # evaluate_with_masking

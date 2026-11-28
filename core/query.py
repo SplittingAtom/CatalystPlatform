@@ -891,7 +891,6 @@ def _setup_duckdb_with_tables(
         Tuple of (duckdb_connection, expanded_sql)
         Caller is responsible for closing the connection.
     """
-    import duckdb
     from config.settings import get_duckdb_config
 
     duckdb_config = get_duckdb_config()
@@ -907,21 +906,26 @@ def _setup_duckdb_with_tables(
     # Stored view SQL is spliced in raw, so the expanded text must be
     # (re-)checked: it is what DuckDB actually executes. Every caller gets
     # exactly one statement and no COPY/ATTACH/SET/... (CAT-215).
-    from core.sql_guard import require_single_select, require_single_statement
+    from core.sql_guard import (
+        require_no_settings_introspection,
+        require_single_select,
+        require_single_statement,
+    )
 
     if read_only:
         require_single_select(sql)
     else:
         require_single_statement(sql)
+    # No reading the spill path / allowed_directories / limits (L6).
+    require_no_settings_introspection(sql)
 
-    con = duckdb.connect()
+    # memory_limit/threads plus a private spill directory: after lock_down
+    # the connection can read only its own spill files (H1).
+    from core.duckdb_sandbox import open_connection
+
+    con = open_connection(duckdb_config)
 
     try:
-        # Configure DuckDB memory and performance settings
-        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-        if duckdb_config.threads > 0:
-            con.execute(f"SET threads={duckdb_config.threads}")
-        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
 
         # Check if SQL appears to reference any tables
         sql_upper = sql.upper()

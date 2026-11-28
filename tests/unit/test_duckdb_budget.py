@@ -53,3 +53,26 @@ def test_container_memory_limit_reads_cgroup(tmp_path):
     f.write_text("max\n")
     assert container_memory_limit(f) is None
     assert container_memory_limit(tmp_path / "missing") is None
+
+
+def test_policy_staging_database_counts_toward_the_ceiling():
+    # M4: a streamed policy-bound query holds the query database and the
+    # policy staging database (same memory_limit) at the same time.
+    result = check_budget(2, 4, "1GB", 6 * GIB, databases_per_query=2)
+    assert result.ceiling_bytes == 2 * 4 * 2 * 1000**3
+    assert result.databases_per_query == 2
+
+
+def test_startup_check_counts_the_staging_database(monkeypatch):
+    from core import duckdb_budget
+
+    monkeypatch.setenv("API_WORKER_PROCESSES", "1")
+    monkeypatch.setenv("QUERY_THREAD_POOL_SIZE", "1")
+    monkeypatch.setattr(duckdb_budget, "container_memory_limit", lambda: None)
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    with patch("config.settings.get_duckdb_config", return_value=SimpleNamespace(memory_limit="1GB")):
+        result = duckdb_budget.log_budget_at_startup()
+    assert result.ceiling_bytes == duckdb_budget.DUCKDB_DATABASES_PER_QUERY * 1000**3
+    assert duckdb_budget.DUCKDB_DATABASES_PER_QUERY == 2

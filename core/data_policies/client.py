@@ -122,15 +122,12 @@ class ShieldClient:
         """
         results = self.evaluate(user_id, user_groups, is_super_admin, table_identifiers)
 
-        denied = [r for r in results if not r.allowed]
-        if denied:
-            denied_tables = ", ".join(r.table for r in denied)
-            reasons = "; ".join(
-                r.denial_reason or f"Access denied to {r.table}" for r in denied
-            )
-            raise PermissionError(
-                f"Access denied to table(s): {denied_tables}. {reasons}"
-            )
+        from core.data_policies.access import access_denial
+
+        # Fail closed: a table Shield did not explicitly allow is denied (L7b).
+        denial = access_denial(table_identifiers, results)
+        if denial:
+            raise PermissionError(denial)
 
     def evaluate_with_masking(
         self,
