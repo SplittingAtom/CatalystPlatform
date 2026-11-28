@@ -3,8 +3,11 @@
 # The api forwards /query/* here when the duckdb_query_workers_enabled flag is on
 # (DUCKDB_QUERY_URL on the api); flag off = in-process again, no deploy needed.
 #
-# Sizing: 1 uvicorn worker x QUERY_THREAD_POOL_SIZE 2 x DUCKDB_MEMORY_LIMIT 1GB
-# = 2 GB DuckDB ceiling + 768 MiB Iceberg read cache (CAT-270, files <= 64 MiB)
+# Sizing: 1 uvicorn worker x QUERY_THREAD_POOL_SIZE 2 x 2 databases (query +
+# Shield policy staging, CAT-278) x DUCKDB_MEMORY_LIMIT 768MB = ~3.1 GB DuckDB
+# ceiling (<= 75% of 4Gi) + 768 MiB Iceberg read cache (CAT-270, files <= 64 MiB).
+# Large scans auto-route to DataFusion (CAT-261), so the lower per-database
+# limit only affects mid-size DuckDB queries (they spill).
 # in a 4Gi pod (startup logs the DuckDB check). Env mirrors the
 # api (generated from the live deployment 2026-11-27) minus compute-only vars.
 # Auth: the worker runs the same AuthMiddleware and re-validates the caller's
@@ -255,7 +258,7 @@ spec:
         - name: QUERY_THREAD_POOL_SIZE
           value: '2'
         - name: DUCKDB_MEMORY_LIMIT
-          value: 1GB
+          value: 768MB
         - name: DUCKDB_THREADS
           value: '2'
         - name: ICEBERG_READ_CACHE_MB
