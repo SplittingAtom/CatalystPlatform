@@ -583,6 +583,7 @@ def create_job(
     _: None = Depends(require_scheduler_enabled),
 ):
     """Create a new scheduled job."""
+    reject_internal_job_type(job.job_type)
     repo = get_repository()
 
     valid, error = repo.validate_cron(job.cron_expression)
@@ -635,6 +636,23 @@ def require_python_script_admin(
         raise HTTPException(
             status_code=403,
             detail="Python script jobs can only be managed by a super admin.",
+        )
+
+
+# Created only by platform code through SchedulerRepository.create_job
+# (Feature Store builds: api.routes.feature_datasets._queue_scheduler_job).
+_INTERNAL_JOB_TYPES = frozenset({JobType.FEATURE_DATASET_BUILD})
+
+
+def reject_internal_job_type(job_type: JobType) -> None:
+    """L5: internal job types are never created or reconfigured through the
+    public routes (a crafted feature_dataset_build job could rebuild someone
+    else's dataset and overwrite its output)."""
+    if job_type in _INTERNAL_JOB_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{job_type.value} jobs are managed by the platform and cannot be "
+            "created or changed here.",
         )
 
 
@@ -692,6 +710,7 @@ def update_job(
         existing = repo.get_job(job_id)
         if not existing:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        reject_internal_job_type(existing.job_type)
         _require_config_owner(existing, user)
         require_python_script_admin(existing.job_type, existing.config, user)
         require_python_script_admin(existing.job_type, update.config, user)
