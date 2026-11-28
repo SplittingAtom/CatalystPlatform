@@ -230,3 +230,12 @@ async def test_client_surfaces_rate_limited_detail_and_code():
     with pytest.raises(DataFusionError) as exc:
         await client.query("SELECT 1", {})
     assert (exc.value.status, exc.value.detail, exc.value.retry_after) == (429, "Query rate limit exceeded.", "7")
+
+
+@pytest.mark.anyio
+async def test_client_surfaces_policy_error_code():
+    client = _flight(lambda req: httpx.Response(
+        400, json={"detail": "Hash masking is disabled", "error_code": "POLICY_ERROR"}))
+    with pytest.raises(DataFusionError) as exc:
+        await client.query("SELECT 1", {})
+    assert exc.value.error_code == "POLICY_ERROR"

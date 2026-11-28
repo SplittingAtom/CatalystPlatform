@@ -17,6 +17,7 @@ import os
 from typing import Any
 
 from core.data_policies.models import MaskingDirective
+from core.masking_salt_check import DefaultSaltRefused, resolve_hash_salt
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,11 @@ def apply_masking(
 
         try:
             result[col_name] = _apply_function(values, directive.function, directive.config)
+        except DefaultSaltRefused as e:
+            # L9: fail closed with an admin-facing message rather than a silent redact.
+            from core.data_policies.enforcement import PolicyApplicationError
+
+            raise PolicyApplicationError(str(e)) from e
         except Exception as e:
             logger.error(
                 "Masking function '%s' failed for column '%s': %s — falling back to redact",
@@ -106,11 +112,7 @@ def _mask_hash(values: list, config: dict[str, Any]) -> list:
     3. "catalyst-default-salt" (fallback)
     """
     length = max(1, min(int(config.get("hash_length", 16)), 64))
-    salt = str(
-        config.get("hash_salt")
-        or os.environ.get("MASKING_HASH_SALT")
-        or "catalyst-default-salt"
-    )
+    salt = resolve_hash_salt(config)  # raises DefaultSaltRefused (L9)
     result = []
     for v in values:
         if v is None:

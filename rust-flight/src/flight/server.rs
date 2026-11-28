@@ -377,6 +377,9 @@ impl FlightService for FlightServiceImpl {
                     Status::internal(format!("Query execution failed: {}", e))
                 })?;
 
+            // Fail closed rather than hash with the public default salt (L9).
+            crate::policy::masking::check_hash_salt(&masking_directives)
+                .map_err(|m| Status::failed_precondition(m.to_string()))?;
             // Apply column masking to result batches.
             let batches = crate::policy::masking::apply_masking_to_batches(
                 batches, &masking_directives,

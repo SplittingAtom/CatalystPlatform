@@ -29,7 +29,11 @@ from typing import Any, Optional
 
 from core import event_types
 from core.event_publishers import publish_feature_event
-from core.sql_guard import lock_down, require_single_statement
+from core.sql_guard import (
+    lock_down,
+    require_no_settings_introspection,
+    require_single_statement,
+)
 from core.feature_build_runner import (
     BuildCancelledError,
     BuildTimeoutError,
@@ -185,6 +189,7 @@ def _policy_bound_connection(
     """
     if spine.get("type") == "sql":
         require_single_statement(spine["sql"])
+        require_no_settings_introspection(spine["sql"])
     policies = (
         policy_resolver(frozenset(t.lower() for t in pins))
         if policy_resolver is not None and pins else {}

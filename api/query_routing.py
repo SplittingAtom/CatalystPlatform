@@ -162,11 +162,15 @@ def may_fall_back(decision: RouteDecision, status: int, thresholds: Thresholds) 
 
 
 class DataFusionError(Exception):
-    def __init__(self, status: int, detail: str, retry_after: Optional[str] = None):
+    def __init__(
+        self, status: int, detail: str, retry_after: Optional[str] = None,
+        error_code: Optional[str] = None,
+    ):
         super().__init__(detail)
         self.status = status
         self.detail = detail
         self.retry_after = retry_after
+        self.error_code = error_code
 
 
 _FORWARD_HEADERS = ("authorization", "x-api-key")
@@ -231,12 +235,17 @@ class DataFusionClient:
         except httpx.HTTPError as exc:
             raise DataFusionError(503, f"DataFusion engine unreachable: {exc.__class__.__name__}") from exc
         if response.status_code != 200:
+            error_code = None
             try:
                 error_body = response.json()
                 detail = error_body.get("detail") or error_body.get("error") or response.text
-            except ValueError:
+                error_code = error_body.get("error_code")
+            except (ValueError, AttributeError):
                 detail = response.text
-            raise DataFusionError(response.status_code, str(detail)[:500], response.headers.get("retry-after"))
+            raise DataFusionError(
+                response.status_code, str(detail)[:500], response.headers.get("retry-after"),
+                error_code=error_code if isinstance(error_code, str) else None,
+            )
         payload = response.json()
         return {
             "schema": payload.get("schema", []),

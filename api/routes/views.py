@@ -14,6 +14,7 @@ from api.lake_read_gate import require_lake_read
 from api.middleware.auth import get_current_user
 from api.query_errors import query_http_error
 from config.settings import get_app_db_uri, get_catalog_db_uri
+from core.sql_guard import ForbiddenStatement
 from core.view_access import ViewNameConflict
 from core.views_repository import ViewsRepository
 from models.auth import CurrentUser
@@ -244,6 +245,8 @@ def create_view(
         return created
     except ViewNameConflict as e:
         raise HTTPException(status_code=409, detail=str(e))
+    except ForbiddenStatement as e:
+        raise query_http_error(e, "view create") from e
     except Exception as e:
         # Handle duplicate view name
         if "unique_view_identifier" in str(e).lower() or "duplicate" in str(e).lower():
@@ -296,9 +299,12 @@ def update_view(
                 detail="At least one group_id required when visibility is 'group'",
             )
 
-    view = repo.update_view(
-        view_id, update, get_view_user_id(user), policy_resolver=resolver_for_user(user),
-    )
+    try:
+        view = repo.update_view(
+            view_id, update, get_view_user_id(user), policy_resolver=resolver_for_user(user),
+        )
+    except ForbiddenStatement as e:
+        raise query_http_error(e, "view update") from e
     if not view:
         raise HTTPException(
             status_code=404,

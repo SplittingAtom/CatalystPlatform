@@ -60,6 +60,10 @@ REACTOR_PORT = int(os.getenv("REACTOR_PORT", "9100"))
 MAX_CONCURRENT_JOBS = int(os.getenv("MAX_CONCURRENT_JOBS", "4"))
 MAX_MEMORY_MB = int(os.getenv("MAX_MEMORY_MB", "8192"))
 HEARTBEAT_INTERVAL = 30  # seconds
+# Platform credential (super-admin API key) used to register; the per-reactor
+# token returned by registration authenticates heartbeats and callbacks.
+CATALYST_API_KEY = os.getenv("CATALYST_API_KEY", "")
+REACTOR_TOKEN_HEADER = "X-Reactor-Token"
 
 
 # ============================================================================
@@ -118,7 +122,10 @@ class ReactorState:
 
     async def startup(self):
         """Initialize on startup."""
-        self.http_client = httpx.AsyncClient(timeout=300.0)
+        self.http_client = httpx.AsyncClient(
+            timeout=300.0,
+            headers={"X-API-Key": CATALYST_API_KEY} if CATALYST_API_KEY else {},
+        )
         await self.register()
         self._heartbeat_task = asyncio.create_task(self.heartbeat_loop())
 
@@ -150,6 +157,7 @@ class ReactorState:
                     },
                     "version": "1.0.0",
                 },
+                headers=self.reactor_headers(),
             )
             response.raise_for_status()
             data = response.json()
@@ -158,10 +166,18 @@ class ReactorState:
         except Exception as e:
             logger.error(f"Failed to register with Catalyst API: {e}")
 
+    def reactor_headers(self, token: Optional[str] = None) -> dict[str, str]:
+        """Reactor-token header for registration, heartbeat and callbacks."""
+        value = token or self.api_token
+        return {REACTOR_TOKEN_HEADER: value} if value else {}
+
     async def deregister(self):
         """Deregister from Catalyst API."""
         try:
-            await self.http_client.delete(f"{CATALYST_API_URL}/reactors/{REACTOR_ID}")
+            await self.http_client.delete(
+                f"{CATALYST_API_URL}/reactors/{REACTOR_ID}",
+                headers=self.reactor_headers(),
+            )
             logger.info(f"Deregistered reactor {REACTOR_ID}")
         except Exception as e:
             logger.warning(f"Failed to deregister: {e}")
@@ -185,6 +201,7 @@ class ReactorState:
                 "jobs_completed": self.jobs_completed,
                 "jobs_failed": self.jobs_failed,
             },
+            headers=self.reactor_headers(),
         )
         logger.debug(f"Heartbeat sent: jobs={self.current_jobs}")
 
@@ -577,6 +594,7 @@ async def report_progress(
                 "rows_processed": rows_processed,
                 "current_operation": current_operation,
             },
+            headers=state.reactor_headers(workload.api_token),
         )
     except Exception as e:
         logger.warning(f"Failed to report progress: {e}")
@@ -606,6 +624,7 @@ async def report_completion(
                 "result": result,
                 "error": error,
             },
+            headers=state.reactor_headers(workload.api_token),
         )
     except Exception as e:
         logger.error(f"Failed to report completion: {e}")

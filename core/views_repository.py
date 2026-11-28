@@ -51,7 +51,9 @@ def infer_view_schema(sql: str, *, policy_resolver: Any) -> list[ViewField]:
     Returns an empty schema when inference fails; the view can still be saved.
     """
     from core.query import _setup_duckdb_with_tables
+    from core.sql_guard import reject_pivot_without_in
 
+    reject_pivot_without_in(sql)  # raises ForbiddenStatement (L8)
     con = None
     try:
         con, expanded_sql = _setup_duckdb_with_tables(
@@ -551,17 +553,17 @@ class ViewsRepository(BaseRepository):
             elif filters.scope == "public":
                 conditions.append("v.visibility = 'public'")
             else:
-                # "all" - show views user can access
-                # Note: For group visibility, we show views that have groups configured.
-                # Full group membership verification requires the App DB (user_groups table).
-                # Currently simplified to show all group-shared views.
+                # "all" - views the user may access: own, public, and group
+                # views shared with one of the user's real groups (L8).
                 conditions.append("""
                     (v.owner_id = %s OR v.visibility = 'public' OR
                      (v.visibility = 'group' AND EXISTS (
                          SELECT 1 FROM view_group_access vga
-                         WHERE vga.view_id = v.id
+                         WHERE vga.view_id = v.id AND vga.group_id::text = ANY(%s)
                      )))
                 """)
+                params.append(str(user_id))
+                params.append(sorted(self._viewer_for(user_id, "group").group_ids))
                 params.append(str(user_id))
 
             # Catalog/namespace filters
@@ -1037,38 +1039,38 @@ class ViewsRepository(BaseRepository):
         user_id: UUID,
         view_row: dict,
     ) -> bool:
-        """Check if user can view a view.
+        """Check if user can view a view (owner, public, or a shared group).
 
-        Note: Group membership checks are simplified since user_groups
-        is in Supabase App DB. For 'group' visibility, we check if ANY
-        groups have access. Full membership verification should be done
-        at the API layer if needed.
+        Group visibility needs real membership: the user's groups come from
+        the App DB (core.data_policies.principal), the view's groups from
+        view_group_access, and core.view_access.can_view decides. Any lookup
+        failure denies.
         """
-        # Owner can always view
-        if str(view_row["owner_id"]) == str(user_id):
-            return True
+        from core.view_access import ViewRecord, can_view
 
         visibility = view_row["visibility"]
-
-        if visibility == "public":
-            return True
-        elif visibility == "group":
-            # Check if view has any group access configured
-            # Note: We can't verify user's group membership here since
-            # user_groups table is in Supabase. Return True if groups
-            # are configured - caller should verify membership if strict
-            # access control is needed.
+        group_ids: frozenset[str] = frozenset()
+        if visibility == "group" and str(view_row["owner_id"]) != str(user_id):
             cursor.execute(
-                """
-                SELECT 1 FROM view_group_access vga
-                WHERE vga.view_id = %s
-                LIMIT 1
-                """,
+                "SELECT group_id FROM view_group_access WHERE view_id = %s",
                 (str(view_row["id"]),),
             )
-            return cursor.fetchone() is not None
-        else:
-            return False
+            group_ids = frozenset(str(r["group_id"]) for r in cursor.fetchall())
+        record = ViewRecord("", str(view_row["owner_id"]), visibility, group_ids)
+        return can_view(self._viewer_for(user_id, visibility), record)
+
+    @staticmethod
+    def _viewer_for(user_id: UUID, visibility: str) -> Any:
+        """The viewer (id + real group ids); group ids are only loaded when needed."""
+        from core.data_policies.principal import Viewer, _load_user
+
+        if visibility != "group":
+            return Viewer(str(user_id))
+        try:
+            return Viewer.of(_load_user(str(user_id)))
+        except Exception as exc:  # noqa: BLE001 - membership unknown -> no group access
+            logger.error("Could not load groups for user %s: %s", user_id, exc)
+            return Viewer(str(user_id))
 
     def _get_user_name(
         self,

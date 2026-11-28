@@ -112,6 +112,16 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _hash_salt(config: dict[str, Any]) -> str:
+    """The hash-mask salt; refuses (POLICY_ERROR) when only the default exists (L9)."""
+    from core.masking_salt_check import DefaultSaltRefused, resolve_hash_salt
+
+    try:
+        return resolve_hash_salt(config)
+    except DefaultSaltRefused as exc:
+        raise PolicyApplicationError(str(exc)) from exc
+
+
 def _mask_sql(column: str, directive: MaskingDirective, params: list[Any]) -> str:
     """SQL expression mirroring core.data_policies.masking for one column."""
     col = _quote(column)
@@ -122,7 +132,7 @@ def _mask_sql(column: str, directive: MaskingDirective, params: list[Any]) -> st
         return f"CASE WHEN FALSE THEN {col} END"
     if function == "hash":
         length = max(1, min(int(config.get("hash_length", 16)), 64))
-        params.append(str(config.get("hash_salt") or os.environ.get("MASKING_HASH_SALT") or _DEFAULT_SALT))
+        params.append(_hash_salt(config))
         return f"CASE WHEN {col} IS NULL THEN NULL ELSE substr(sha256(? || {text}), 1, {length}) END"
     if function == "partial":
         show_last = max(0, min(int(config.get("show_last", 4)), 100))
@@ -201,7 +211,27 @@ def _reads_other_table(exc: Exception) -> bool:
     )
 
 
-def _policy_error(table_id: str, policy: TablePolicy, exc: Exception) -> PolicyApplicationError:
+_OOM_MARKERS = ("Out of Memory Error",)
+_INTERRUPT_MARKERS = ("INTERRUPT Error", "Interrupted!")
+
+
+def _resource_error(table_id: str, exc: Exception) -> Optional[Exception]:
+    """A resource failure (memory limit, interrupt/timeout) is not a broken
+    policy: re-raise it as the matching DuckDB error so the query layer maps
+    it to RESOURCE_LIMIT / TIMEOUT and applies its normal retry rule (L3).
+    Streamed errors arrive as OSError, so the text is checked too."""
+    text = str(exc)
+    if isinstance(exc, duckdb.OutOfMemoryException) or any(m in text for m in _OOM_MARKERS):
+        return duckdb.OutOfMemoryException(
+            f"Out of Memory Error: applying the data policy on {table_id} exceeded the "
+            "memory limit. Narrow the query or use engine=\"datafusion\"."
+        )
+    if isinstance(exc, duckdb.InterruptException) or any(m in text for m in _INTERRUPT_MARKERS):
+        return duckdb.InterruptException("INTERRUPT Error: the query was interrupted")
+    return None
+
+
+def _policy_error(table_id: str, policy: TablePolicy, exc: Exception) -> Exception:
     """Log DuckDB's detail server-side; return the fixed client-facing error.
 
     A row filter that reads another table (``x IN (SELECT .. FROM c.n.other)``)
@@ -210,6 +240,10 @@ def _policy_error(table_id: str, policy: TablePolicy, exc: Exception) -> PolicyA
     know to rewrite the policy rather than look for a typo.
     """
     ids = ", ".join(policy.policy_ids) or "unknown"
+    resource = _resource_error(table_id, exc)
+    if resource is not None:
+        logger.warning("Staging data policy %s on %s hit a resource limit: %s", ids, table_id, exc)
+        return resource
     logger.error("Data policy %s could not be applied to %s: %s", ids, table_id, exc)
     if _reads_other_table(exc):
         message = (

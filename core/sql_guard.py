@@ -143,7 +143,12 @@ def require_single_select(sql: str) -> None:
 # reading them. These functions/catalog views reveal the spill path,
 # allowed_directories, memory limits, extension paths or secrets.
 # ``query()`` runs SQL from a string, which the AST check cannot see into.
-_DENIED_FUNCTIONS = frozenset({"current_setting", "query", "which_secret"})
+# query_table() reads a relation named by a string; the json_*_sql family runs
+# SQL held in a string. Both defeat a name-based AST check.
+_DENIED_FUNCTIONS = frozenset({
+    "current_setting", "query", "which_secret", "query_table",
+    "json_execute_serialized_sql", "json_deserialize_sql", "json_serialize_sql",
+})
 _DENIED_RELATIONS = frozenset({"pg_settings"})
 _DENIED_PREFIXES = ("duckdb_", "pragma_")
 # Schema/catalog introspection callers legitimately use; it shows only what
@@ -162,24 +167,59 @@ def _denied_name(name: str, denied: frozenset[str]) -> bool:
     return name in denied or name.startswith(_DENIED_PREFIXES)
 
 
-def _ast_names(node: Any, functions: set[str], relations: set[str]) -> None:
-    """Collect called function names and unqualified relation names."""
+def _ast_names(
+    node: Any,
+    functions: set[str],
+    relations: set[str],
+    ctes: frozenset[str] = frozenset(),
+) -> None:
+    """Collect called function names and unqualified relation names.
+
+    A relation that is a CTE visible at that point is not a catalog object.
+    A CTE is visible in the query body and in later CTEs, never in its own
+    definition, so ``WITH duckdb_x AS (SELECT * FROM duckdb_x)`` still reads
+    the real ``duckdb_x``.
+    """
     if isinstance(node, dict):
+        cte_map = node.get("cte_map")
+        if isinstance(cte_map, dict) and isinstance(cte_map.get("map"), list):
+            visible = ctes
+            for entry in cte_map["map"]:
+                _ast_names(entry.get("value"), functions, relations, visible)
+                visible = visible | {str(entry.get("key", "")).lower()}
+            ctes = visible
+            node = {k: v for k, v in node.items() if k != "cte_map"}
         if isinstance(node.get("function_name"), str):
             functions.add(node["function_name"])
         if node.get("type") == "BASE_TABLE" and node.get("catalog_name", "") in ("", "system", "temp"):
-            relations.add(str(node.get("table_name", "")))
+            name = str(node.get("table_name", ""))
+            plain = not node.get("catalog_name") and not node.get("schema_name")
+            if not (plain and name.lower() in ctes):
+                relations.add(name)
         for value in node.values():
-            _ast_names(value, functions, relations)
+            _ast_names(value, functions, relations, ctes)
     elif isinstance(node, list):
         for value in node:
-            _ast_names(value, functions, relations)
+            _ast_names(value, functions, relations, ctes)
+
+
+# Lexer fallback keywords. A name is a relation only where one is expected:
+# after these, or after a comma inside a FROM list.
+_RELATION_KEYWORDS = frozenset({
+    "from", "join", "pivot", "unpivot", "describe", "summarize", "table",
+})
+_CLAUSE_KEYWORDS = frozenset({
+    "select", "where", "group", "order", "having", "limit", "offset", "union",
+    "intersect", "except", "qualify", "window", "on", "using", "returning", "values",
+})
 
 
 def _token_names(con: duckdb.DuckDBPyConnection, sql: str) -> tuple[set[str], set[str]]:
     """Lexer fallback for statements json_serialize_sql cannot serialize
-    (EXPLAIN, top-level PIVOT, DDL): an identifier followed by ``(`` is a
-    call; any identifier may be a relation."""
+    (EXPLAIN, top-level PIVOT, DDL). An identifier followed by ``(`` is a
+    call; an identifier is a relation only in relation position (after
+    FROM/JOIN/PIVOT/..., or after a comma in a FROM list), so columns and
+    aliases named like catalog objects are not refused (L4)."""
     tokens = duckdb.tokenize(sql)
     texts = [
         sql[pos:(tokens[i + 1][0] if i + 1 < len(tokens) else len(sql))].strip()
@@ -188,13 +228,39 @@ def _token_names(con: duckdb.DuckDBPyConnection, sql: str) -> tuple[set[str], se
     word_kinds = (duckdb.token_type.identifier, duckdb.token_type.keyword)
     functions: set[str] = set()
     relations: set[str] = set()
-    for i, (_pos, kind) in enumerate(tokens):
+    expect_relation = False
+    in_from = False
+    i = 0
+    while i < len(tokens):
+        kind, text = tokens[i][1], texts[i]
         if kind not in word_kinds:
+            if text == "," and in_from:
+                expect_relation = True
+            elif text != "(":
+                expect_relation = False
+            i += 1
             continue
-        word = texts[i].strip('"')
-        relations.add(word)
-        if i + 1 < len(texts) and texts[i + 1].startswith("("):
+        # a dotted chain (catalog.schema.name) is one name; its last part counts
+        j = i
+        while (j + 2 < len(tokens) and texts[j + 1] == "."
+               and tokens[j + 2][1] in word_kinds):
+            j += 2
+        word = texts[j].strip('"')
+        lowered = texts[i].lower()
+        if j + 1 < len(texts) and texts[j + 1].startswith("("):
             functions.add(word)
+        elif expect_relation:
+            relations.add(word)
+        if j == i and kind == duckdb.token_type.keyword:
+            if lowered in _RELATION_KEYWORDS:
+                in_from = in_from or lowered == "from"
+                expect_relation = True
+                i += 1
+                continue
+            if lowered in _CLAUSE_KEYWORDS:
+                in_from = False
+        expect_relation = False
+        i = j + 1
     return functions, relations
 
 
@@ -227,3 +293,20 @@ def require_no_settings_introspection(sql: str) -> None:
     for name in sorted(relations):
         if _denied_name(name, _DENIED_RELATIONS):
             raise ForbiddenStatement(f"{name.lower()} is not available in lake queries")
+
+
+def reject_pivot_without_in(sql: str) -> None:
+    """Raise ForbiddenStatement for PIVOT without an explicit ``IN`` list.
+
+    DuckDB resolves the column set of such a PIVOT from the DATA (it emits a
+    generated helper statement that builds an ENUM of the pivoted values).
+    Saved in a view, the inferred schema would store those raw values as
+    column names, visible to everyone who can see the view (L8). Generated
+    statements carry no source text (see ``_user_statements``).
+    """
+    statements = parse_statements(sql)
+    if any(s.type == ST.CREATE and not s.query for s in statements):
+        raise ForbiddenStatement(
+            "PIVOT in a view needs an explicit IN list (PIVOT ... ON col IN ('a', 'b') ...); "
+            "otherwise its columns are taken from the data"
+        )

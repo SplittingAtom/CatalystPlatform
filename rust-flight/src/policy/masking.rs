@@ -200,6 +200,48 @@ pub fn default_salt_in_use() -> bool {
     is_default_salt(std::env::var("MASKING_HASH_SALT").ok().as_deref())
 }
 
+/// Development-only opt-in to hash masks under the public default salt.
+pub const ALLOW_DEFAULT_SALT_ENV: &str = "MASKING_ALLOW_DEFAULT_SALT";
+
+/// Admin-facing refusal text (mirrors core/masking_salt_check.py).
+pub const DEFAULT_SALT_REFUSAL: &str = "Hash masking is disabled: MASKING_HASH_SALT is unset or the public default, \
+so masked values could be recovered offline. Ask an administrator to set Secret catalyst-masking-salt.";
+
+/// Fail closed (L9): refuse a result whose masking includes a hash mask that
+/// would use the public default salt (no per-policy salt, env salt unset or
+/// default) unless the operator opted in. Pure so it is testable without
+/// touching the process environment.
+pub fn check_hash_salt_with(
+    directives: &[MaskingDirective],
+    env_salt: Option<&str>,
+    allow_default: bool,
+) -> Result<(), &'static str> {
+    if allow_default || !is_default_salt(env_salt) {
+        return Ok(());
+    }
+    let uses_default = directives.iter().any(|d| {
+        d.function == "hash"
+            && d.config
+                .get("hash_salt")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .map_or(true, |s| s.is_empty() || s == DEFAULT_SALT)
+    });
+    if uses_default {
+        Err(DEFAULT_SALT_REFUSAL)
+    } else {
+        Ok(())
+    }
+}
+
+/// [`check_hash_salt_with`] against the process environment.
+pub fn check_hash_salt(directives: &[MaskingDirective]) -> Result<(), &'static str> {
+    let allow = std::env::var(ALLOW_DEFAULT_SALT_ENV)
+        .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    check_hash_salt_with(directives, std::env::var("MASKING_HASH_SALT").ok().as_deref(), allow)
+}
+
 pub fn render_default_salt_metric(in_use: bool) -> String {
     format!(
         "# HELP catalyst_masking_default_salt_in_use 1 when hash masks use the public default salt.\n\
@@ -439,6 +481,40 @@ mod tests {
         assert!(is_default_salt(Some("  ")));
         assert!(is_default_salt(Some(DEFAULT_SALT)));
         assert!(!is_default_salt(Some("a-real-secret-salt")));
+    }
+
+    fn hash_directive(config: &[(&str, &str)]) -> MaskingDirective {
+        let mut d = directive("c.n.t", "email", "hash");
+        for (k, v) in config {
+            d.config.insert((*k).to_string(), serde_json::Value::String((*v).to_string()));
+        }
+        d
+    }
+
+    #[test]
+    fn hash_with_default_salt_is_refused() {
+        let ds = [hash_directive(&[])];
+        assert_eq!(check_hash_salt_with(&ds, None, false), Err(DEFAULT_SALT_REFUSAL));
+        assert_eq!(check_hash_salt_with(&ds, Some(""), false), Err(DEFAULT_SALT_REFUSAL));
+        assert_eq!(check_hash_salt_with(&ds, Some(DEFAULT_SALT), false), Err(DEFAULT_SALT_REFUSAL));
+        let explicit_default = [hash_directive(&[("hash_salt", DEFAULT_SALT)])];
+        assert!(check_hash_salt_with(&explicit_default, None, false).is_err());
+    }
+
+    #[test]
+    fn hash_with_real_salt_or_opt_in_is_allowed() {
+        let ds = [hash_directive(&[])];
+        assert!(check_hash_salt_with(&ds, Some("a-real-secret-salt"), false).is_ok());
+        assert!(check_hash_salt_with(&ds, None, true).is_ok());
+        let per_policy = [hash_directive(&[("hash_salt", "per-policy")])];
+        assert!(check_hash_salt_with(&per_policy, None, false).is_ok());
+    }
+
+    #[test]
+    fn non_hash_masks_never_need_a_salt() {
+        let ds = [directive("c.n.t", "email", "redact"), directive("c.n.t", "x", "partial")];
+        assert!(check_hash_salt_with(&ds, None, false).is_ok());
+        assert!(check_hash_salt_with(&[], None, false).is_ok());
     }
 
     #[test]
