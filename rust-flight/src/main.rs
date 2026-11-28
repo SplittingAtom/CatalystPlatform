@@ -106,9 +106,13 @@ async fn main() -> Result<()> {
     }
     // CAT-256: per-principal query rate limit (same defaults as /query/sql).
     let limiter = Arc::new(query_limits::QueryRateLimiter::from_env());
-    // CAT-253: lake-read permission gate (allow-all until wave 2 plugs one in).
-    let lake_gate = lake_gate::default_gate();
-    tokio::spawn(metrics::serve(gate.clone(), limiter.clone()));
+    // CAT-253: lake-read permission gate (FLIGHT_LAKE_READ_GBAC=off|audit|enforce).
+    let lake_gate: Arc<dyn lake_gate::LakeReadGate> = {
+        let g = lake_gate::PermissionLakeGate::from_env()?;
+        info!("Lake-read GBAC mode: {:?}", g.mode());
+        Arc::new(g)
+    };
+    tokio::spawn(metrics::serve(gate.clone(), limiter.clone(), lake_gate.clone()));
 
     // Create the Flight (gRPC) server with shared resources
     let flight_server = FlightServer::with_shared(

@@ -101,6 +101,22 @@ pub struct Principal {
     pub group_names: Vec<String>,
     /// `jwt`, `service_key` or `personal_key`
     pub token_type: String,
+    /// Effective access level per module (`reader`, `contributor`, `admin`);
+    /// a module the principal has no access to is absent. Super admins may
+    /// have an empty map: check `is_super_admin` first.
+    pub permissions: HashMap<String, String>,
+}
+
+impl Principal {
+    /// Whether the principal may read lake data: super admin, or `query`
+    /// module access of reader or above (CAT-253).
+    pub fn can_read_lake(&self) -> bool {
+        self.is_super_admin
+            || matches!(
+                self.permissions.get("query").map(String::as_str),
+                Some("reader" | "contributor" | "admin")
+            )
+    }
 }
 
 /// Why introspection could not produce an answer (always fail-closed).
@@ -140,6 +156,8 @@ struct IntrospectionResponse {
     #[serde(default)]
     token_type: Option<String>,
     #[serde(default)]
+    permissions: HashMap<String, String>,
+    #[serde(default)]
     exp: Option<i64>,
 }
 
@@ -161,6 +179,7 @@ impl IntrospectionResponse {
             group_ids: self.groups.iter().map(|g| g.id.clone()).collect(),
             group_names: self.groups.into_iter().map(|g| g.name).collect(),
             token_type: self.token_type.ok_or(IntrospectionError::Malformed)?,
+            permissions: self.permissions,
         };
         Ok(Some((principal, self.exp)))
     }
@@ -503,6 +522,8 @@ mod tests {
         assert_eq!((jwt.sub.as_str(), jwt.token_type.as_str()), ("user-1", "jwt"));
         assert_eq!(jwt.group_ids, vec!["g1"]);
         assert_eq!(jwt.group_names, vec!["analysts"]);
+        assert_eq!(jwt.permissions.get("query").map(String::as_str), Some("reader"));
+        assert!(jwt.can_read_lake());
         let sk = c.introspect(&Credential::ApiKey(SK.into()), None).await.unwrap().unwrap();
         assert_eq!((sk.sub.as_str(), sk.principal_type.as_str()), ("svc-1", "service_account"));
         let pk = c.introspect(&Credential::ApiKey(PK.into()), None).await.unwrap().unwrap();
@@ -549,7 +570,7 @@ mod tests {
         let cache = IntrospectionCache::new(Duration::from_secs(60), 10);
         let p = Principal {
             sub: "u".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         };
         let now = Instant::now();
         cache.insert([1; 32], p.clone(), Some(unix_now() + 5), now).await;
@@ -565,7 +586,7 @@ mod tests {
         let cache = IntrospectionCache::new(Duration::from_secs(30), 2);
         let p = Principal {
             sub: "u".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         };
         let now = Instant::now();
         for i in 0..5u8 {

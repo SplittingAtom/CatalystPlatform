@@ -41,10 +41,43 @@ pub struct Claims {
     pub user_metadata: Option<serde_json::Value>,
 }
 
+/// Verify an HS256 JWT (signature + expiry) and apply the audience rule:
+/// an `aud` that is present must equal `expected_aud` (string, or one entry of
+/// an array); a token with no `aud` is accepted. An empty `expected_aud`
+/// disables the rule. Shared by every JWT decode in this crate (CAT-202).
+pub fn decode_checked<T: serde::de::DeserializeOwned>(
+    token: &str,
+    key: &DecodingKey,
+    expected_aud: &str,
+) -> std::result::Result<T, jsonwebtoken::errors::Error> {
+    use jsonwebtoken::errors::ErrorKind;
+
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_aud = false;
+    validation.validate_exp = true;
+    let claims = decode::<serde_json::Value>(token, key, &validation)?.claims;
+
+    if !expected_aud.is_empty() {
+        let ok = match claims.get("aud") {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::String(a)) => a == expected_aud,
+            Some(serde_json::Value::Array(items)) => {
+                items.iter().any(|i| i.as_str() == Some(expected_aud))
+            }
+            Some(_) => false,
+        };
+        if !ok {
+            return Err(ErrorKind::InvalidAudience.into());
+        }
+    }
+    serde_json::from_value(claims).map_err(|e| ErrorKind::Json(std::sync::Arc::new(e)).into())
+}
+
 /// JWT validator for Flight server authentication.
 pub struct JwtValidator {
     decoding_key: DecodingKey,
-    validation: Validation,
+    /// Expected audience; empty disables the audience rule.
+    audience: String,
 }
 
 impl JwtValidator {
@@ -60,59 +93,23 @@ impl JwtValidator {
 
         let decoding_key = DecodingKey::from_secret(secret.as_bytes());
 
-        // Configure validation
-        let mut validation = Validation::new(Algorithm::HS256);
-
-        // GoTrue may not always include the audience claim
-        // Match Python behavior: try with audience first, then without
-        if !audience.is_empty() {
-            validation.set_audience(&[audience]);
-        } else {
-            validation.validate_aud = false;
-        }
-
-        // Require expiration claim
-        validation.validate_exp = true;
-
         Ok(Self {
             decoding_key,
-            validation,
+            audience: audience.to_string(),
         })
     }
 
     /// Validate a JWT token.
     ///
-    /// Returns the decoded claims if valid.
+    /// Returns the decoded claims if valid. A token whose `aud` is present
+    /// must match the expected audience; only a token with NO `aud` is
+    /// accepted on signature and expiry alone (CAT-202).
     pub fn validate(&self, token: &str) -> Result<Claims> {
         debug!("Validating JWT token");
-
-        // First try with audience validation
-        match decode::<Claims>(token, &self.decoding_key, &self.validation) {
-            Ok(token_data) => {
-                debug!("Token validated successfully for user: {}", token_data.claims.sub);
-                return Ok(token_data.claims);
-            }
-            Err(e) => {
-                // If audience validation failed, try without it
-                // This matches the Python API behavior for GoTrue tokens
-                if e.to_string().contains("InvalidAudience") || e.to_string().contains("MissingClaim") {
-                    debug!("Retrying validation without audience check");
-                    let mut relaxed_validation = self.validation.clone();
-                    relaxed_validation.validate_aud = false;
-
-                    match decode::<Claims>(token, &self.decoding_key, &relaxed_validation) {
-                        Ok(token_data) => {
-                            debug!("Token validated (without aud) for user: {}", token_data.claims.sub);
-                            return Ok(token_data.claims);
-                        }
-                        Err(e) => {
-                            return Err(anyhow::anyhow!("Token validation failed: {}", e));
-                        }
-                    }
-                }
-                return Err(anyhow::anyhow!("Token validation failed: {}", e));
-            }
-        }
+        let claims: Claims = decode_checked(token, &self.decoding_key, &self.audience)
+            .map_err(|e| anyhow::anyhow!("Token validation failed: {}", e))?;
+        debug!("Token validated successfully for user: {}", claims.sub);
+        Ok(claims)
     }
 
     /// Extract user ID from a validated token.
@@ -170,6 +167,38 @@ mod tests {
         let claims = validator.validate(&token).unwrap();
         assert_eq!(claims.sub, "test-user-id");
         assert_eq!(claims.email, Some("test@example.com".to_string()));
+    }
+
+    fn token_with_aud(secret: &str, aud: Option<serde_json::Value>) -> String {
+        let now = Utc::now().timestamp();
+        let mut claims = serde_json::json!({"sub": "u", "exp": now + 3600, "iat": now});
+        if let Some(a) = aud {
+            claims["aud"] = a;
+        }
+        encode(&Header::default(), &claims, &EncodingKey::from_secret(secret.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn aud_present_but_wrong_is_rejected_absent_is_accepted() {
+        let secret = "super-secret-jwt-key-for-testing-purposes";
+        let v = JwtValidator::new(secret, "authenticated").unwrap();
+        assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!("other")))).is_err());
+        assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!(["x", "y"])))).is_err());
+        assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!("authenticated")))).is_ok());
+        assert!(v.validate(&token_with_aud(secret, None)).is_ok());
+    }
+
+    #[test]
+    fn decode_checked_applies_the_same_rule_to_any_claims_type() {
+        #[derive(serde::Deserialize)]
+        struct C { sub: String }
+        let secret = "super-secret-jwt-key-for-testing-purposes";
+        let key = DecodingKey::from_secret(secret.as_bytes());
+        let bad = token_with_aud(secret, Some(serde_json::json!("other")));
+        assert!(decode_checked::<C>(&bad, &key, "authenticated").is_err());
+        let ok = token_with_aud(secret, Some(serde_json::json!(["authenticated"])));
+        assert_eq!(decode_checked::<C>(&ok, &key, "authenticated").unwrap().sub, "u");
+        assert!(decode_checked::<C>(&token_with_aud(secret, None), &key, "authenticated").is_ok());
     }
 
     #[test]

@@ -115,7 +115,7 @@ mod tests {
     fn user() -> Principal {
         Principal {
             sub: "u-1".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         }
     }
 
@@ -147,6 +147,33 @@ mod tests {
         // The gate saw the caller and each table.
         let calls = gate.calls.lock().unwrap();
         assert!(calls.iter().all(|(who, _)| who.as_deref() == Some("u-1")));
+    }
+
+    #[tokio::test]
+    async fn permission_gate_empties_listing_for_callers_without_query_access() {
+        use crate::lake_gate::{GbacMode, PermissionLakeGate};
+        let ex = executor();
+        let ids = || ["c.n.a", "c.n.b"].map(String::from).to_vec();
+        let enforce = PermissionLakeGate::new(GbacMode::Enforce);
+
+        // No query access (e.g. a service key without the module): nothing listed.
+        let none = user();
+        assert!(filter_visible(&ex, &enforce, Some(&none), None, ids()).await.unwrap().is_empty());
+        let err = ensure_visible(&ex, &enforce, Some(&none), None, &["c.n.a".into()]).await.unwrap_err();
+        assert_eq!(err.code(), tonic::Code::NotFound);
+
+        // Reader sees everything; so does a super admin with no module grants.
+        let mut reader = user();
+        reader.permissions.insert("query".into(), "reader".into());
+        assert_eq!(filter_visible(&ex, &enforce, Some(&reader), None, ids()).await.unwrap().len(), 2);
+        let mut admin = user();
+        admin.is_super_admin = true;
+        assert_eq!(filter_visible(&ex, &enforce, Some(&admin), None, ids()).await.unwrap().len(), 2);
+
+        // Audit mode lists everything for the denied caller (and counts).
+        let audit = PermissionLakeGate::new(GbacMode::Audit);
+        assert_eq!(filter_visible(&ex, &audit, Some(&none), None, ids()).await.unwrap().len(), 2);
+        assert!(audit.would_deny_total() >= 1);
     }
 
     #[test]

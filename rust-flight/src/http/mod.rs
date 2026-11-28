@@ -1128,7 +1128,7 @@ mod rate_limit_http_tests {
     fn principal(sub: &str) -> Principal {
         Principal {
             sub: sub.into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         }
     }
 

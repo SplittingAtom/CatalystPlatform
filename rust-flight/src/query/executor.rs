@@ -971,13 +971,10 @@ impl QueryExecutor {
             return (None, vec![], false);
         };
 
-        // Decode JWT to extract user claims (sub, role)
-        use jsonwebtoken::{decode, DecodingKey, Validation, Algorithm};
-
-        let mut validation = Validation::new(Algorithm::HS256);
-        validation.set_audience(&[&config.auth.jwt_audience]);
-        // Be lenient - allow missing audience
-        validation.validate_aud = false;
+        // `aud`, when present, must match; a token without `aud` is accepted
+        // on signature + expiry alone (CAT-202).
+        use crate::flight::auth::decode_checked;
+        use jsonwebtoken::DecodingKey;
 
         // Only `sub` is read. `user_metadata` is user-editable in GoTrue, so
         // super-admin is never taken from the token (CAT-205); it comes only
@@ -987,11 +984,15 @@ impl QueryExecutor {
             sub: Option<String>,
         }
 
-        match decode::<Claims>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation) {
+        match decode_checked::<Claims>(
+            token,
+            &DecodingKey::from_secret(secret.as_bytes()),
+            &config.auth.jwt_audience,
+        ) {
             Ok(data) => {
                 // Groups and super-admin are resolved separately via
                 // GroupResolver (calls the Python API).
-                (data.claims.sub, vec![], false)
+                (data.sub, vec![], false)
             }
             Err(e) => {
                 warn!("Failed to decode JWT for policy check: {}", e);
@@ -1211,7 +1212,7 @@ mod tests {
             is_super_admin: false,
             group_ids: vec!["g1".into()],
             group_names: vec!["analysts".into()],
-            token_type: "service_key".into(),
+            token_type: "service_key".into(), permissions: Default::default(),
         };
         let ctx = ShieldUserContext::from_principal(&p);
         assert_eq!(ctx.user_id, "catalyst-user-id");
@@ -1286,7 +1287,7 @@ mod tests {
     fn user(sub: &str) -> Principal {
         Principal {
             sub: sub.into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         }
     }
 
@@ -1329,7 +1330,7 @@ mod tests {
         let ex = shield_executor(None);
         let p = Principal {
             sub: "u-1".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         };
         let err = ex
             .execute_sql_as("SELECT * FROM cat.ns.t", None, Some(&p))
@@ -1356,6 +1357,26 @@ mod tests {
         assert_eq!(uid.as_deref(), Some("u-1"));
         assert!(groups.is_empty());
         assert!(!is_super_admin, "user_metadata must never grant super-admin");
+    }
+
+    #[test]
+    fn jwt_with_wrong_aud_yields_no_identity_but_absent_aud_is_accepted() {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+        let secret = "super-secret-jwt-key-for-testing-purposes";
+        let mut config = crate::config::Config::default();
+        config.auth.jwt_secret = Some(secret.into());
+        let mk = |aud: Option<&str>| {
+            let mut claims = serde_json::json!({"sub": "u-1", "exp": chrono::Utc::now().timestamp() + 3600});
+            if let Some(a) = aud {
+                claims["aud"] = serde_json::json!(a);
+            }
+            encode(&Header::default(), &claims, &EncodingKey::from_secret(secret.as_bytes())).unwrap()
+        };
+        let aud = config.auth.jwt_audience.clone();
+        let uid = |t: &str| super::QueryExecutor::extract_user_context(Some(t), &config).0;
+        assert_eq!(uid(&mk(Some("someone-else"))), None);
+        assert_eq!(uid(&mk(Some(&aud))).as_deref(), Some("u-1"));
+        assert_eq!(uid(&mk(None)).as_deref(), Some("u-1"));
     }
 
     #[test]
