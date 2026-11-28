@@ -291,3 +291,21 @@ async fn unrestricted_tables_are_registered_as_is() {
     let values = all_text(&ctx, &format!("SELECT email FROM {T_NAME} ORDER BY id")).await;
     assert_eq!(values[0], "alice@x.com");
 }
+
+#[test]
+fn metadata_schema_matches_the_policy_view_schema() {
+    let fields = vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("email", DataType::Utf8, false),
+        Field::new("salary", DataType::Int64, false),
+        Field::new("region", DataType::Utf8, false),
+    ];
+    let mut other_table = mask("region", "redact");
+    other_table.table = O.to_string();
+    let masks = [mask("EMAIL", "hash"), mask("salary", "nullify"), other_table];
+    let out = masked_fields(T, &fields, &masks);
+    assert_eq!(out[0], fields[0]);
+    assert_eq!(out[1], Field::new("email", DataType::Utf8, true));
+    assert_eq!(out[2], Field::new("salary", DataType::Int64, true));
+    assert_eq!(out[3], fields[3]);
+}

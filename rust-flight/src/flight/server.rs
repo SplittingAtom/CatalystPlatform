@@ -540,6 +540,19 @@ impl FlightService for FlightServiceImpl {
             })
             .collect();
 
+        // Masked columns are typed as the policy view returns them (CAT-283).
+        let masks = self
+            .query_executor
+            .read()
+            .await
+            .shield_masks(token.as_deref(), principal.as_ref(), &table_id)
+            .await
+            .map_err(|e| match e.downcast_ref::<crate::query::policy_view::PolicyError>() {
+                Some(p) => Status::failed_precondition(p.0.clone()),
+                None => visibility::policy_status(&e),
+            })?;
+        let arrow_fields =
+            crate::query::policy_view::masked_fields(&table_id, &arrow_fields, &masks);
         let arrow_schema = arrow_schema::Schema::new(arrow_fields);
 
         // Encode schema as IPC bytes

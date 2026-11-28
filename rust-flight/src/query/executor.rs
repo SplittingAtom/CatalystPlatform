@@ -483,6 +483,19 @@ impl QueryExecutor {
         Ok((masks, row_filters))
     }
 
+    /// Shield masks on `table_id` for this caller, so metadata calls (Flight
+    /// get_schema) report the same column types a query returns (CAT-283).
+    pub async fn shield_masks(
+        &self,
+        token: Option<&str>,
+        principal: Option<&Principal>,
+        table_id: &str,
+    ) -> Result<Vec<MaskingDirective>> {
+        let refs = [table_id.to_string()];
+        let (masks, _) = self.evaluate_policies(&refs, token, principal).await?;
+        Ok(masks)
+    }
+
     /// The count(*) fast-path answer, if this query qualifies and metadata has it.
     async fn metadata_count(
         &self,

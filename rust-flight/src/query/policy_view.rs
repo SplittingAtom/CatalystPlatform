@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field};
 use datafusion::catalog::TableProvider;
 use datafusion::catalog::view::ViewTable;
 use datafusion::common::tree_node::TreeNode;
@@ -81,6 +81,25 @@ pub fn register_policy_table(
     ctx.register_table(session_name, provider)
         .with_context(|| format!("Failed to register table {table_id}"))?;
     Ok(())
+}
+
+/// `fields` as the policy view for `table_id` exposes them, for metadata
+/// calls (Flight get_schema): masked columns become nullable Utf8, except
+/// nullify which keeps its type (nullable).
+pub fn masked_fields(table_id: &str, fields: &[Field], masks: &[MaskingDirective]) -> Vec<Field> {
+    fields
+        .iter()
+        .map(|f| {
+            let mask = masks.iter().find(|d| {
+                d.table.eq_ignore_ascii_case(table_id) && d.column.eq_ignore_ascii_case(f.name())
+            });
+            match mask {
+                None => f.clone(),
+                Some(d) if d.function == "nullify" => f.clone().with_nullable(true),
+                Some(_) => Field::new(f.name(), DataType::Utf8, true),
+            }
+        })
+        .collect()
 }
 
 /// `SELECT <masked projection> FROM raw WHERE <row filters>` as a view.

@@ -174,3 +174,12 @@ async fn shared_context_keeps_the_raw_provider_and_no_policy_view() {
     let shared = ex.ctx.table_provider("gate0_demo_customers").await.unwrap();
     assert!(shared.as_any().downcast_ref::<RefreshingTable>().is_some());
 }
+
+#[tokio::test]
+async fn shield_masks_reports_the_callers_masks_for_metadata_calls() {
+    let ex = executor(Some("exec-test-salt")).await;
+    let masks = ex.shield_masks(None, Some(&user()), TABLE).await.unwrap();
+    assert_eq!(masks.len(), 1);
+    assert_eq!(masks[0].column, "email");
+    assert!(ex.shield_masks(None, None, TABLE).await.is_err(), "no identity fails closed");
+}
