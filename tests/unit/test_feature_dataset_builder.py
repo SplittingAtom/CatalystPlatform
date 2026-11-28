@@ -417,3 +417,15 @@ class TestHelpers:
         specs = [ViewJoinSpec("a", "c.n.t1", ["k"], "ts", ["x"], None)]
         spine = {"type": "table", "identifier": "c.n.t1", "timestamp_column": "ts"}
         assert selected_columns_map(spine, specs) == {}
+
+
+def test_spine_sql_cannot_read_connection_settings():
+    """Wave-2 L1: the spine SQL runs through the settings-introspection guard."""
+    import pytest
+
+    from core.feature_dataset_builder import _policy_bound_connection
+    from core.sql_guard import ForbiddenStatement
+
+    spine = {"type": "sql", "sql": "SELECT current_setting('temp_directory') AS d"}
+    with pytest.raises(ForbiddenStatement):
+        _policy_bound_connection(None, spine, {}, {}, None)
