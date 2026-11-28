@@ -24,7 +24,7 @@ from core.event_publishers import publish_scheduler_event
 from core.scheduler.broker import get_broker
 from core.scheduler.executors import execute_job_by_type
 from core.scheduler_repository import SchedulerRepository
-from models.scheduler import ExecutionMode, ExecutionStatus, TriggerType
+from models.scheduler import ExecutionMode, ExecutionStatus, JobType, TriggerType
 
 logger = logging.getLogger(__name__)
 
@@ -264,9 +264,51 @@ def _execute_locally_inner(job, execution, repo) -> dict:
             pass
 
 
+def _reactor_mode_refusal(job) -> Optional[str]:
+    """Why ``job`` may not be dispatched to a reactor, or None (CAT-281).
+
+    Reactor mode skips the local executors, so their guards are re-applied
+    here: python scripts need a super-admin owner (CAT-279), and while data
+    policies are on, jobs that read lake tables are refused because the
+    owner's masks and row filters cannot be handed to a remote reactor.
+    """
+    from core.data_policies.principal import _policies_enabled
+    from core.scheduler.executors import _owner_is_super_admin
+
+    config = job.config or {}
+    language = str(config.get("language", "sql")).strip().lower()
+    is_script = job.job_type == JobType.SCRIPT
+
+    if is_script and language == "python":
+        if job.owner_id is None or not _owner_is_super_admin(job.owner_id):
+            return "Python script jobs can only be run when owned by a super admin"
+
+    reads_lake = job.job_type == JobType.QUERY or (is_script and language != "python")
+    if reads_lake and _policies_enabled():
+        return (
+            "Query and SQL script jobs cannot run in reactor mode while data "
+            "policies are enabled; switch the job to local execution"
+        )
+    return None
+
+
 def _execute_on_reactor(job, execution, repo, callback_base_url: str) -> dict:
     """Dispatch a job to a remote reactor for execution."""
     from core.scheduler.reactor_integration import dispatch_job_to_reactor
+
+    refusal = _reactor_mode_refusal(job)
+    if refusal:
+        logger.warning(f"Job {job.name} refused in reactor mode: {refusal}")
+        repo.complete_execution(
+            execution.id, ExecutionStatus.FAILED, error_message=refusal
+        )
+        return {
+            "success": False,
+            "job_id": str(job.id),
+            "execution_id": str(execution.id),
+            "mode": "reactor",
+            "error": refusal,
+        }
 
     logger.info(f"Dispatching job {job.name} to reactor")
 
