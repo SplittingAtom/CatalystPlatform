@@ -73,8 +73,9 @@ def test_query_sql_refuses_current_setting():
 
 def test_query_sql_refuses_introspection_spliced_in_by_a_view():
     from core.query import query_sql
+    from core.view_access import ViewRecord
 
-    views = {"c.n.v": "SELECT value FROM duckdb_settings()"}
+    views = {"c.n.v": ViewRecord("SELECT value FROM duckdb_settings()")}
     with patch("core.query._get_available_views", return_value=views), \
          patch("core.query._get_fusion_identifiers", return_value={}):
         with pytest.raises(ForbiddenStatement):

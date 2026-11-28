@@ -590,6 +590,7 @@ def create_job(
         raise HTTPException(status_code=400, detail=f"Invalid cron expression: {error}")
 
     require_explicit_write_mode(job.job_type, job.config)
+    require_python_script_admin(job.job_type, job.config, user)
 
     # spec §3.2 (D9): plaintext connector tokens never persist
     from core.ingestion_secrets import encrypt_config_tokens
@@ -615,6 +616,25 @@ def get_job(
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
 
     return job
+
+
+def _is_python_script(job_type: JobType, config: Optional[dict]) -> bool:
+    language = str((config or {}).get("language", "sql")).strip().lower()
+    return job_type == JobType.SCRIPT and language == "python"
+
+
+def require_python_script_admin(
+    job_type: JobType, config: Optional[dict], user: CurrentUser
+) -> None:
+    """CAT-279: Python script jobs run arbitrary code with the worker's (or,
+    for synchronous triggers, the api's) environment and secrets, so only a
+    super admin may create, change or trigger one. Auth being disabled is no
+    exemption."""
+    if _is_python_script(job_type, config) and not getattr(user, "is_super_admin", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Python script jobs can only be managed by a super admin.",
+        )
 
 
 def _require_config_owner(job: Job, user: CurrentUser) -> None:
@@ -653,6 +673,8 @@ def update_job(
         if not existing:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
         _require_config_owner(existing, user)
+        require_python_script_admin(existing.job_type, existing.config, user)
+        require_python_script_admin(existing.job_type, update.config, user)
         require_explicit_write_mode(existing.job_type, update.config)
 
         from core.ingestion_secrets import encrypt_config_tokens
@@ -751,6 +773,7 @@ def trigger_job(
     job = repo.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    require_python_script_admin(job.job_type, job.config, user)
 
     # Pass None for triggered_by when auth is disabled
     triggered_by = user.id if is_auth_enabled() else None

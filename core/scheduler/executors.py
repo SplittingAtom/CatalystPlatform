@@ -488,6 +488,22 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     return JobExecutionResult(success=True, output=output)
 
 
+def _owner_is_super_admin(owner_id: Any) -> bool:
+    """True only when the job owner currently is an active super admin.
+
+    Any lookup failure refuses (fail closed)."""
+    from core.data_policies import principal
+
+    try:
+        owner = principal._load_user(str(owner_id))
+    except Exception as exc:  # noqa: BLE001 - fail closed, logged
+        logger.error("Owner lookup failed for python script job owner %s: %s", owner_id, exc)
+        return False
+    if owner is None or getattr(owner, "is_active", True) is False:
+        return False
+    return bool(getattr(owner, "is_super_admin", False))
+
+
 def execute_script_job(job: Job) -> JobExecutionResult:
     """Execute a script job (SQL or Python).
 
@@ -500,8 +516,9 @@ def execute_script_job(job: Job) -> JobExecutionResult:
         JobExecutionResult with execution output
 
     Note:
-        Python scripts are executed in a sandboxed environment with limited
-        access to system resources.
+        Python scripts are NOT sandboxed (exec with full builtins): they run
+        with the worker's environment, so only super-admin-owned jobs run
+        (CAT-279).
     """
     config = job.config
     language = config.get("language", "sql")
@@ -515,6 +532,11 @@ def execute_script_job(job: Job) -> JobExecutionResult:
     if language == "sql":
         return _execute_sql_script(code, config, owner_id=job.owner_id)
     elif language == "python":
+        # CAT-279: arbitrary code on the worker -> super-admin owners only.
+        if job.owner_id is None or not _owner_is_super_admin(job.owner_id):
+            raise JobExecutionError(
+                "Python script jobs can only be run when owned by a super admin"
+            )
         return _execute_python_script(code, config)
     else:
         raise JobExecutionError(f"Unsupported script language: {language}")

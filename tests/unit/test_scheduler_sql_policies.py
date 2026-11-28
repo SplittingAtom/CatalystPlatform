@@ -72,6 +72,7 @@ class TestOnlyOwnerEditsConfig:
         repo.get_job.return_value = SimpleNamespace(
             job_type=__import__("models.scheduler", fromlist=["JobType"]).JobType.QUERY,
             owner_id=existing_owner,
+            config={"sql": "SELECT 1"},
         )
         update = SimpleNamespace(cron_expression=None, config=config)
         with patch.object(routes, "get_repository", return_value=repo), \
