@@ -39,6 +39,13 @@ from core.query import (
     query_table,
     sanitize_for_json,
 )
+from api.query_errors import (
+    QueryHTTPException,
+    ResultTooLarge,
+    code_for_status,
+    query_http_error,
+    sanitize,
+)
 from models import PartitionField, PartitionTransform
 
 logger = logging.getLogger(__name__)
@@ -67,7 +74,7 @@ def _enforce_ddl_block(sql: str, request: Request) -> None:
     try:
         enforce_statement_policy(sql, is_admin=_is_admin(request))
     except (ForbiddenStatement, SqlSyntaxError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise query_http_error(exc, "statement check") from exc
 
 
 def _require_read_only(sql: str) -> None:
@@ -77,7 +84,7 @@ def _require_read_only(sql: str) -> None:
     try:
         require_single_select(sql)
     except ReadOnlyViolation as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise query_http_error(exc, "read-only check") from exc
 
 
 def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -> None:
@@ -134,9 +141,9 @@ def _check_query_rate_limit(request: Request) -> None:
     limiter = _get_query_rate_registry().limiter_for(user_id)
     allowed, retry_after = limiter.is_allowed(key)
     if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="Query rate limit exceeded. Please wait before submitting more queries.",
+        raise QueryHTTPException(
+            429, "RATE_LIMITED",
+            "Query rate limit exceeded. Please wait before submitting more queries.",
             headers={"Retry-After": str(retry_after or 60)},
         )
 
@@ -301,9 +308,9 @@ def _on_shield_failure(exc: Exception) -> tuple[list, list]:
         "returning unmasked/unfiltered data): %s",
         exc,
     )
-    raise HTTPException(
-        status_code=503,
-        detail="Data policy engine unavailable — query blocked to prevent "
+    raise QueryHTTPException(
+        503, "POLICY_ERROR",
+        "Data policy engine unavailable — query blocked to prevent "
         "returning unmasked or unfiltered data. Retry shortly.",
     )
 
@@ -508,7 +515,7 @@ def _execute_sql_sync(
                 f"Query returned {result.num_rows} rows, exceeding limit of {max_rows}"
             )
             QUERY_EXECUTION_TOTAL.labels(status="error").inc()
-            raise ValueError(
+            raise ResultTooLarge(
                 f"Query returned {result.num_rows:,} rows, exceeding the maximum "
                 f"of {max_rows:,}. Add a LIMIT clause or narrow your query."
             )
@@ -607,10 +614,40 @@ async def _execute_on_datafusion(body, request: Request, decision: RouteDecision
         _audit_query(request, "sql_error", body.sql, engine="datafusion", error=f"http_{e.status}")
         record_route("datafusion", "error")
         headers = {"Retry-After": e.retry_after} if e.retry_after else None
-        raise HTTPException(status_code=e.status if e.status >= 400 else 502, detail=e.detail, headers=headers)
+        status = e.status if e.status >= 400 else 502
+        code = getattr(e, "error_code", None) or code_for_status(status)
+        raise QueryHTTPException(status, code, sanitize(str(e.detail)), headers=headers)
     _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0), engine="datafusion")
     record_route("datafusion", decision.reason)
     return {**result, "engine": "datafusion", "routed_reason": decision.reason}
+
+
+def _validate_sql_input(raw_sql: str) -> str:
+    """Return the stripped SQL; 400 for empty or oversized input."""
+    sql = raw_sql.strip()
+    if not sql:
+        raise QueryHTTPException(400, "SYNTAX_ERROR", "SQL query cannot be empty")
+    if len(raw_sql) > MAX_QUERY_LENGTH:
+        raise QueryHTTPException(
+            400, "RESOURCE_LIMIT", f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
+        )
+    return sql
+
+
+def _publish_query_event(event_type: str, sql: str, request: Request, **fields) -> None:
+    """Best-effort Event Hub publish; never fails the query."""
+    try:
+        from core.event_publishers import publish_query_event
+
+        user = getattr(getattr(request, "state", None), "user", None)
+        publish_query_event(
+            event_type, sql,
+            user_id=str(getattr(user, "id", "system")),
+            user_email=getattr(user, "email", "system"),
+            **fields,
+        )
+    except Exception as e:
+        logger.warning("Failed to publish query event: %s", e)
 
 
 @router.post("/sql")
@@ -623,16 +660,7 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(request)
 
-    sql = body.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(body.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
-
+    sql = _validate_sql_input(body.sql)
     _enforce_ddl_block(sql, request)
     if body.read_only:
         _require_read_only(body.sql)
@@ -662,56 +690,22 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             body.read_only,
             _policy_resolver(request),
         )
-        _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0), engine="duckdb")
-        result["engine"] = "duckdb"
-        result["routed_reason"] = decision.reason
-        record_route("duckdb", decision.reason)
-
-        # Publish query event
-        try:
-            from core.event_publishers import publish_query_event
-            user = getattr(getattr(request, "state", None), "user", None)
-            publish_query_event(
-                event_types.QUERY_EXECUTED, body.sql,
-                user_id=str(getattr(user, "id", "system")),
-                user_email=getattr(user, "email", "system"),
-                duration_ms=result.get("execution_time_ms"),
-                row_count=result.get("row_count"),
-            )
-        except Exception as e:
-            logger.warning("Failed to publish query event: %s", e)
-
-        return result
-    except PermissionError as e:
-        _audit_query(request, "sql_error", body.sql, error="policy_denied")
-        raise HTTPException(status_code=403, detail=str(e))
-    except HTTPException:
-        raise
-    except ValueError as e:
-        _audit_query(request, "sql_error", body.sql, error="result_too_large")
-        raise HTTPException(status_code=400, detail=str(e))
-    except RuntimeError as e:
-        logger.error(f"Table loading error: {e}")
-        _audit_query(request, "sql_error", body.sql, error="server_error")
-        raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
     except Exception as e:
-        logger.error(f"Query error: {e}")
-        _audit_query(request, "sql_error", body.sql, error="query_error")
+        error = query_http_error(e, "SQL query")
+        _audit_query(request, "sql_error", body.sql, error=error.error_code)
+        _publish_query_event(event_types.QUERY_FAILED, body.sql, request, error=error.detail[:500])
+        raise error from e
 
-        # Publish query failure event
-        try:
-            from core.event_publishers import publish_query_event
-            user = getattr(getattr(request, "state", None), "user", None)
-            publish_query_event(
-                event_types.QUERY_FAILED, body.sql,
-                user_id=str(getattr(user, "id", "system")),
-                user_email=getattr(user, "email", "system"),
-                error=str(e)[:500],
-            )
-        except Exception as exc:
-            logger.warning("Failed to publish query failure event: %s", exc)
-
-        raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
+    _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0), engine="duckdb")
+    result["engine"] = "duckdb"
+    result["routed_reason"] = decision.reason
+    record_route("duckdb", decision.reason)
+    _publish_query_event(
+        event_types.QUERY_EXECUTED, body.sql, request,
+        duration_ms=result.get("execution_time_ms"),
+        row_count=result.get("row_count"),
+    )
+    return result
 
 
 def _execute_paginated_sql_sync(
@@ -791,15 +785,7 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(request)
 
-    sql = body.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(body.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
+    sql = _validate_sql_input(body.sql)
 
     _enforce_ddl_block(sql, request)
 
@@ -823,20 +809,12 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
                 _policy_resolver(request),
             ),
         )
-        _audit_query(request, "sql_paginated_complete", body.sql, row_count=result.get("row_count", 0))
-        return result
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-    except RuntimeError as e:
-        logger.error(f"Paginated query failed (table loading): {e}")
-        _audit_query(request, "sql_paginated_error", body.sql, error="server_error")
-        raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
-    except HTTPException:
-        raise
     except Exception as e:
-        logger.error(f"Paginated query error: {e}")
-        _audit_query(request, "sql_paginated_error", body.sql, error="query_error")
-        raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
+        error = query_http_error(e, "Paginated query")
+        _audit_query(request, "sql_paginated_error", body.sql, error=error.error_code)
+        raise error from e
+    _audit_query(request, "sql_paginated_complete", body.sql, row_count=result.get("row_count", 0))
+    return result
 
 
 @router.post("/sql/column-stats")
@@ -850,18 +828,10 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
-    sql = request.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(request.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
+    sql = _validate_sql_input(request.sql)
 
     if not request.column.strip():
-        raise HTTPException(status_code=400, detail="Column name cannot be empty")
+        raise QueryHTTPException(400, "BINDER_ERROR", "Column name cannot be empty")
 
     # CAT-84: the most expensive query endpoint (re-runs the base query per stat)
     # shares the per-user query rate limit with /query/sql.
@@ -873,16 +843,16 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
     try:
         masking_directives, _row_filters = _check_data_policies_with_masking(request.sql, http_request)
     except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        raise query_http_error(e) from e
 
     # If the requested column is masked, deny stats (they would leak data).
     if masking_directives:
         col_lower = request.column.strip().lower()
         for d in masking_directives:
             if d.column.lower() == col_lower:
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"Column '{request.column}' is masked by data policy. Statistics are not available for masked columns.",
+                raise QueryHTTPException(
+                    403, "POLICY_DENIED",
+                    f"Column '{request.column}' is masked by data policy. Statistics are not available for masked columns.",
                 )
 
     catalog = get_catalog()
@@ -900,16 +870,8 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
             ),
         )
         return result
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-    except HTTPException:
-        raise
-    except RuntimeError as e:
-        logger.error(f"Column stats failed (table loading): {e}")
-        raise HTTPException(status_code=500, detail="Column statistics computation failed due to a server error")
     except Exception as e:
-        logger.error(f"Column stats error: {e}")
-        raise HTTPException(status_code=400, detail="Column statistics computation failed. Check SQL syntax and column name.")
+        raise query_http_error(e, "Column stats") from e
 
 
 def _execute_explain_sync(
@@ -965,15 +927,7 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
     """
     _check_query_rate_limit(http_request)
 
-    sql = request.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(request.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
+    sql = _validate_sql_input(request.sql)
 
     _enforce_ddl_block(sql, http_request)
 
@@ -992,16 +946,8 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
             )
         )
         return result
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-    except HTTPException:
-        raise
-    except RuntimeError as e:
-        logger.error(f"Explain failed (table loading): {e}")
-        raise HTTPException(status_code=500, detail="Query plan generation failed due to a server error")
     except Exception as e:
-        logger.error(f"Explain error: {e}")
-        raise HTTPException(status_code=400, detail="Query plan generation failed. Check SQL syntax and table references.")
+        raise query_http_error(e, "Explain") from e
 
 
 @router.post("")

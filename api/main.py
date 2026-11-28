@@ -145,6 +145,11 @@ app.add_middleware(
 # Add timeout middleware (prevents slow requests from blocking workers indefinitely)
 app.add_middleware(TimeoutMiddleware)
 
+# Query error envelope {"detail", "error_code"} (CAT-94).
+from api.query_errors import QueryHTTPException, query_exception_handler  # noqa: E402
+
+app.add_exception_handler(QueryHTTPException, query_exception_handler)
+
 # Add authentication middleware
 app.add_middleware(AuthMiddleware)
 
