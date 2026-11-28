@@ -40,7 +40,11 @@ def forgejo_username_for(email: str) -> str:
 def decode_token(token: str, secret: str) -> dict:
     try:
         return jwt.decode(token, secret, algorithms=["HS256"], audience="authenticated")
-    except (jwt.InvalidAudienceError, jwt.MissingRequiredClaimError):
+    except jwt.MissingRequiredClaimError as exc:
+        # Only a token with NO aud falls back to signature + expiry (CAT-202);
+        # a present-but-wrong aud is rejected (InvalidAudienceError propagates).
+        if getattr(exc, "claim", None) != "aud":
+            raise
         return jwt.decode(token, secret, algorithms=["HS256"], options={"verify_aud": False})
 
 

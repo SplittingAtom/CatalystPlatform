@@ -36,6 +36,25 @@ async def test_expired_token_is_rejected(app):
     assert resp.status_code == 401
 
 
+def _token(**claims):
+    base = {"sub": "user-1", "email": "a@b.c", "exp": int(time.time()) + 600}
+    return jwt.encode({**base, **claims}, JWT_SECRET, algorithm="HS256")
+
+
+async def test_token_with_wrong_audience_is_rejected(app):
+    async with await client_for(app) as client:
+        resp = await client.get(
+            "/workspaces", headers={"Authorization": f"Bearer {_token(aud='someone-else')}"}
+        )
+    assert resp.status_code == 401
+
+
+async def test_token_without_audience_is_still_accepted(app, fake_forgejo):
+    async with await client_for(app) as client:
+        resp = await client.get("/workspaces", headers={"Authorization": f"Bearer {_token()}"})
+    assert resp.status_code == 200
+
+
 async def test_valid_token_passes_and_sudo_is_derived(app, auth_headers, fake_forgejo):
     async with await client_for(app) as client:
         resp = await client.get("/workspaces", headers=auth_headers)
