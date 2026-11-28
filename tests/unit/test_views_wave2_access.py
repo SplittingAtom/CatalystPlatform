@@ -66,3 +66,32 @@ def test_pivot_without_in_list_refused(sql):
 ])
 def test_pivot_with_explicit_in_list_allowed(sql):
     reject_pivot_without_in(sql)
+
+
+@pytest.mark.parametrize("scope", ["all", "my", "starred", "public"])
+def test_list_views_placeholders_match_params(scope):
+    """REVIEW-wave3 R1: every list_views query passes exactly one param per %s."""
+    from contextlib import contextmanager
+
+    from models.views import ViewListFilters
+
+    executed = []
+    cur = MagicMock()
+    cur.execute.side_effect = lambda sql, params=None: executed.append((sql, list(params or [])))
+    cur.fetchone.return_value = {"count": 0, "total": 0}
+    cur.fetchall.return_value = []
+    repo = _repo()
+
+    @contextmanager
+    def fake_cursor():
+        yield cur
+
+    repo._get_cursor = fake_cursor
+    with patch.object(ViewsRepository, "_viewer_for", return_value=SimpleNamespace(group_ids=frozenset({G1}))):
+        try:
+            repo.list_views(ViewListFilters(scope=scope), OWNER)
+        except (KeyError, TypeError, IndexError, AttributeError):
+            pass  # result mapping on the fake rows is not under test
+    assert executed, "list_views ran no query"
+    for sql, params in executed:
+        assert sql.count("%s") == len(params), (scope, sql.count("%s"), len(params))

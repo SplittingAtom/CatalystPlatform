@@ -564,7 +564,6 @@ class ViewsRepository(BaseRepository):
                 """)
                 params.append(str(user_id))
                 params.append(sorted(self._viewer_for(user_id, "group").group_ids))
-                params.append(str(user_id))
 
             # Catalog/namespace filters
             if filters.catalog:
