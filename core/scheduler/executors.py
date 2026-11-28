@@ -244,6 +244,7 @@ def execute_query_job(job: Job) -> JobExecutionResult:
 
     Lake tables are read with the Shield policies of the job OWNER (the
     job row's owner_id, resolved now — M5): denials, row filters, masks.
+    The owner must also pass the CAT-253 lake-read rule at run time (M1).
     """
     from core.catalog import Catalog
     from core.data_policies import principal
@@ -260,7 +261,8 @@ def execute_query_job(job: Job) -> JobExecutionResult:
 
     catalog = Catalog()
     result_table = query_sql(
-        catalog, sql, policy_resolver=principal.resolver_for_owner(job.owner_id),
+        catalog, sql,
+        policy_resolver=principal.resolver_for_owner(job.owner_id, lake_gate=True),
     )
     row_count = result_table.num_rows
 
@@ -499,8 +501,8 @@ def _owner_is_super_admin(owner_id: Any) -> bool:
     except Exception as exc:  # noqa: BLE001 - fail closed, logged
         logger.error("Owner lookup failed for python script job owner %s: %s", owner_id, exc)
         return False
-    if owner is None or getattr(owner, "is_active", True) is False:
-        return False
+    if not principal.owner_is_active(owner) or getattr(owner, "is_service_account", False):
+        return False  # service accounts are never super admins
     return bool(getattr(owner, "is_super_admin", False))
 
 
@@ -627,7 +629,7 @@ def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
         repo=repository,
         timeout_seconds=job.config.get("build_timeout_seconds"),
         regenerate=bool(job.config.get("regenerate")),
-        policy_resolver=principal.resolver_for_owner(job.owner_id),
+        policy_resolver=principal.resolver_for_owner(job.owner_id, lake_gate=True),
     )
     return JobExecutionResult(
         success=bool(summary.get("success")),
@@ -1238,7 +1240,7 @@ def _execute_sql_script(
     from core.query import query_sql
 
     catalog = Catalog()
-    resolver = principal.resolver_for_owner(owner_id)
+    resolver = principal.resolver_for_owner(owner_id, lake_gate=True)
 
     # Execute each statement
     statements = [s.strip() for s in code.split(";") if s.strip()]

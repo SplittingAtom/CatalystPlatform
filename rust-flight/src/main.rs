@@ -117,6 +117,11 @@ async fn main() -> Result<()> {
     let lake_gate: Arc<dyn lake_gate::LakeReadGate> = {
         let g = lake_gate::PermissionLakeGate::from_env()?;
         info!("Lake-read GBAC mode: {:?}", g.mode());
+        if let Some(conflict) =
+            lake_gate::startup_conflict(g.mode(), authenticator.as_ref().map(|a| a.mode()))
+        {
+            tracing::error!("{conflict}");
+        }
         Arc::new(g)
     };
     tokio::spawn(metrics::serve(gate.clone(), limiter.clone(), lake_gate.clone()));

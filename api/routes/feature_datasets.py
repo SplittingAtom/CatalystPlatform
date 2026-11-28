@@ -22,12 +22,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from api.lake_read_gate import require_lake_read
 from api.middleware.permissions import require_access
 from api.routes.features import (
     _check_table_read_access,
@@ -194,7 +196,9 @@ def _run_inline(
             repo=get_repository(),
             timeout_seconds=timeout_seconds,
             regenerate=regenerate,
-            policy_resolver=resolver_for_owner(owner_id if is_auth_enabled() else None),
+            policy_resolver=resolver_for_owner(
+                owner_id if is_auth_enabled() else None, lake_gate=True,
+            ),
         )
     except Exception:
         logger.exception("Inline dataset build %s crashed", dataset_id)
@@ -233,6 +237,7 @@ def preview(
 
     Runs with the caller's Shield denials, row filters and masks (H3).
     """
+    require_lake_read(request)
     from api.query_errors import query_http_error
     from core.data_policies.principal import resolver_for_user
 
@@ -266,7 +271,9 @@ def create_training_dataset(
     user: CurrentUser = Depends(require_access("features", AccessLevel.CONTRIBUTOR)),
 ) -> TrainingDataset:
     """Record the dataset and dispatch its build (async — poll GET for
-    status)."""
+    status). The creator (= build owner) must pass the lake-read gate now;
+    the build re-checks the owner at run time."""
+    require_lake_read(request)
     repo = get_repository()
     catalog = get_catalog()
     _prepare_definition(body, request)
@@ -355,10 +362,12 @@ def get_training_dataset(
 @router.post("/{dataset_id}/regenerate", response_model=TrainingDataset, status_code=202)
 def regenerate_training_dataset(
     dataset_id: UUID,
+    request: Request,
     user: CurrentUser = Depends(require_access("features", AccessLevel.CONTRIBUTOR)),
 ) -> TrainingDataset:
     """Re-run the stored SQL against the stored pins — byte-identical output
     (CAT-139). Refused honestly when pins have expired (CAT-141)."""
+    require_lake_read(request)
     repo = get_repository()
     row = repo.get_dataset(str(dataset_id))
     if row is None:
@@ -418,6 +427,17 @@ def cancel_training_dataset(
     return _row_to_dataset(row)
 
 
+_OUTPUT_IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
+
+
+def _output_identifier(output: dict[str, Any]) -> str:
+    """The stored output table as a validated catalog.namespace.table."""
+    identifier = f"{output.get('namespace')}.{output.get('table')}"
+    if not _OUTPUT_IDENTIFIER_RE.match(identifier):
+        raise HTTPException(status_code=409, detail="dataset output table identifier is invalid")
+    return identifier
+
+
 @router.get("/{dataset_id}/download")
 def download_training_dataset(
     dataset_id: UUID,
@@ -427,7 +447,15 @@ def download_training_dataset(
     user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
 ) -> dict[str, Any]:
     """Convenience read of the landed Iceberg output table (D5 — never a
-    separate build artifact)."""
+    separate build artifact).
+
+    Access (M2): any features reader who passes the lake-read gate and Shield
+    on the OUTPUT table — the same rule as reading that table with
+    /query/sql, which they could do anyway, so an owner-only restriction
+    would add no protection. Rows come back through query_sql as the caller:
+    Shield deny, masks and row filters on the output table apply.
+    """
+    require_lake_read(request)
     repo = get_repository()
     row = repo.get_dataset(str(dataset_id))
     if row is None:
@@ -436,21 +464,18 @@ def download_training_dataset(
         raise HTTPException(
             status_code=409, detail=f"dataset is {row['status']} — no output to read"
         )
-    output = row["output"]
-    identifier = f"{output['namespace']}.{output['table']}"
-    _check_table_read_access(identifier, request)
+    identifier = _output_identifier(row["output"])
 
+    from api.query_errors import query_http_error
+    from core.data_policies.principal import resolver_for_user
     from core.feature_dataset_builder import _sanitized_columns
-    from core.query import query_table
+    from core.query import query_sql
 
+    sql = f"SELECT * FROM {identifier} LIMIT {int(limit)} OFFSET {int(offset)}"
     try:
-        arrow_result = query_table(
-            get_catalog(), identifier, limit=limit + offset
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"failed to read output table: {e}")
-    if offset:
-        arrow_result = arrow_result.slice(offset)
+        arrow_result = query_sql(get_catalog(), sql, policy_resolver=resolver_for_user(user))
+    except Exception as e:  # deny -> 403, policy/Shield faults fail closed
+        raise query_http_error(e, "training-dataset download") from e
     return {
         "schema": [{"name": f.name, "type": str(f.type)} for f in arrow_result.schema],
         "data": _sanitized_columns(arrow_result),

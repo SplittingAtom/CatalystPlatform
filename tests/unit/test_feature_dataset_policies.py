@@ -115,7 +115,10 @@ class TestPinnedRegistration:
 # ------------------------------------------------- routes and executor ----
 
 def _user():
-    return SimpleNamespace(id=uuid4(), email="u@x", groups=[], is_super_admin=False)
+    from models.auth import AccessLevel, PermissionMatrix
+
+    return SimpleNamespace(id=uuid4(), email="u@x", groups=[], is_super_admin=False,
+                           effective_permissions=PermissionMatrix({"query": AccessLevel.READER}))
 
 
 class TestOwnerPropagation:
@@ -148,7 +151,7 @@ class TestOwnerPropagation:
              patch("core.feature_dataset_builder.execute_build",
                    return_value={"success": True}) as build:
             executors.execute_feature_dataset_build_job(job)
-        owner.assert_called_once_with(owner_id)  # the job row, never config
+        owner.assert_called_once_with(owner_id, lake_gate=True)  # the job row, never config
         assert build.call_args.kwargs["policy_resolver"] == "owner-resolver"
 
     def test_regenerate_keeps_the_original_owner(self):

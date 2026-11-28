@@ -9,6 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 import api.lake_read_gate as gate
+import core.lake_read_gate as core_gate
 import api.routes.query as query_routes
 from api.query_errors import QueryHTTPException, query_exception_handler
 from models.auth import AccessLevel, CurrentUser, PermissionMatrix
@@ -37,8 +38,8 @@ def _request(user):
 @pytest.fixture
 def flag(monkeypatch):
     state = {"on": False, "denied": 0}
-    monkeypatch.setattr(gate, "_flag", SimpleNamespace(enabled=lambda: state["on"]))
-    monkeypatch.setattr(gate, "_record_would_deny", lambda engine: state.__setitem__("denied", state["denied"] + 1))
+    monkeypatch.setattr(core_gate, "gate_mode", lambda: "enforce" if state["on"] else "audit")
+    monkeypatch.setattr(core_gate, "_record_would_deny", lambda engine: state.__setitem__("denied", state["denied"] + 1))
     return state
 
 
@@ -69,7 +70,7 @@ def test_on_denies_with_policy_denied(flag, user):
 
 def test_flag_key_is_the_documented_one():
     assert gate.FLAG_KEY == "query_engine_gbac_enforced"
-    assert gate._flag._key == "query_engine_gbac_enforced"
+    assert core_gate._flag._key == "query_engine_gbac_enforced"
 
 
 def _client(user, monkeypatch):

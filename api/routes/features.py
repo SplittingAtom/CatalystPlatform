@@ -416,7 +416,14 @@ def entity_context(
     user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
 ) -> dict[str, Any]:
     """Latest in-TTL feature values for one entity key tuple (user story 5,
-    MCP ``get_entity_features``). Body: {"keys": {"customer_id": 123}}."""
+    MCP ``get_entity_features``). Body: {"keys": {"customer_id": 123}}.
+
+    Values are read with the caller's Shield deny/masks/row filters (M2)."""
+    from api.lake_read_gate import require_lake_read
+    from api.query_errors import query_http_error
+    from core.data_policies.principal import resolver_for_user
+
+    require_lake_read(request)
     from core.feature_context import EntityContextError, get_entity_context
 
     keys = body.get("keys")
@@ -428,9 +435,13 @@ def entity_context(
             f"{view['table_namespace']}.{view['table_name']}", request
         )
     try:
-        return get_entity_context(get_catalog(), repo, name, keys)
+        return get_entity_context(
+            get_catalog(), repo, name, keys, policy_resolver=resolver_for_user(user),
+        )
     except EntityContextError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # deny -> 403, Shield down -> 503 (fail closed)
+        raise query_http_error(e, "entity context") from e
 
 
 @router.post("/views", response_model=FeatureViewMutationResponse, status_code=201)

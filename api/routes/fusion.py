@@ -9,7 +9,7 @@ from typing import Optional
 from uuid import UUID
 
 import pyarrow as pa
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from api.middleware.auth import get_current_user
@@ -421,6 +421,7 @@ def get_hot_data(
     catalog: str,
     namespace: str,
     table: str,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_fusion_enabled),
 ):
@@ -429,11 +430,18 @@ def get_hot_data(
     Used by external consumers (e.g. Rust Flight server) to read hot tier
     data for a fusion table without needing direct DuckDB file access.
 
+    Security: the caller must pass the CAT-253 lake-read gate, and the
+    caller's Shield policies (deny / masks / row filters) are applied to the
+    hot rows exactly as the query engine applies them at registration.
+
     Returns:
         200 with application/vnd.apache.arrow.stream body + X-Arrow-Row-Count header
         204 if hot tier is empty
         404 if not a fusion table
     """
+    from api.lake_read_gate import require_lake_read
+
+    require_lake_read(request)
     repo = get_repository()
     fusion_table = repo.get_by_identifier(catalog, namespace, table)
     if not fusion_table:
@@ -447,6 +455,8 @@ def get_hot_data(
         arrow_table = hot_tier.read_all_as_arrow()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to read hot tier: {e}")
+
+    arrow_table = _apply_caller_policies(f"{catalog}.{namespace}.{table}", arrow_table, user)
 
     if arrow_table.num_rows == 0:
         return Response(status_code=204)
@@ -467,6 +477,17 @@ def get_hot_data(
 # ============================================================================
 # Helpers
 # ============================================================================
+
+
+def _apply_caller_policies(table_id: str, arrow_table: pa.Table, user: CurrentUser) -> pa.Table:
+    """The caller's Shield deny/masks/row filters on hot-tier rows (fail closed)."""
+    from api.query_errors import query_http_error
+    from core.data_policies import principal
+
+    try:
+        return principal.apply_caller_policy(table_id, arrow_table, principal.resolver_for_user(user))
+    except Exception as e:  # deny -> 403, Shield down -> 503, broken policy -> 400
+        raise query_http_error(e, "fusion hot-data") from e
 
 
 def _extract_schema_fields(iceberg_table) -> list[dict]:

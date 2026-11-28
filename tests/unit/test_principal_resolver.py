@@ -96,3 +96,28 @@ class TestResolverForOwner:
     def test_no_owner_without_policies_is_allowed(self):
         with patch("config.settings.is_feature_enabled", return_value=False):
             assert resolver_for_owner(None)(TABLES) == {}
+
+
+class TestAccessDenialSemantics:
+    """L2: a table missing from Shield's answer is denied (access_denial)."""
+
+    def _client(self, results):
+        client = MagicMock()
+        client.evaluate_with_masking.return_value = (results, [], [])
+        return client
+
+    def test_missing_table_is_denied(self, policies_on):
+        client = self._client([SimpleNamespace(table="c.n.t", allowed=True, denial_reason=None)])
+        with patch("core.data_policies.client.get_shield_client", return_value=client), \
+             pytest.raises(PermissionError, match="c.n.other"):
+            resolver_for_user(_user())(frozenset({"c.n.t", "c.n.other"}))
+
+    def test_empty_answer_is_denied(self, policies_on):
+        with patch("core.data_policies.client.get_shield_client", return_value=self._client([])), \
+             pytest.raises(PermissionError):
+            resolver_for_user(_user())(TABLES)
+
+    def test_case_insensitive_match_is_allowed(self, policies_on):
+        client = self._client([SimpleNamespace(table="C.N.T", allowed=True, denial_reason=None)])
+        with patch("core.data_policies.client.get_shield_client", return_value=client):
+            assert resolver_for_user(_user())(TABLES) == {}

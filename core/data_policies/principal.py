@@ -23,6 +23,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 
+from core.data_policies.access import access_denial
 from core.data_policies.enforcement import PolicyResolver, TablePolicy, policies_from_directives
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,8 @@ def _policies_enabled() -> bool:
 def evaluate_user_policies(user: Any, tables: list[str]) -> tuple[list, list]:
     """Evaluate Shield for ``user`` on ``tables``: (masking, row filters).
 
-    Raises PermissionError when any table is denied. Shield transport errors
+    Raises PermissionError when any table is denied or missing from Shield's
+    answer (``access_denial``). Shield transport errors
     propagate unchanged (callers decide fail-open/closed).
     """
     from core.data_policies.client import get_shield_client
@@ -92,11 +94,11 @@ def evaluate_user_policies(user: Any, tables: list[str]) -> tuple[list, list]:
         user_email=getattr(user, "email", "") or "",
         user_group_names=[g.name for g in groups if hasattr(g, "name")],
     )
-    denied = [r for r in results if not r.allowed]
-    if denied:
-        names = ", ".join(r.table for r in denied)
-        reasons = "; ".join(r.denial_reason or f"Access denied to {r.table}" for r in denied)
-        raise PermissionError(f"Access denied to table(s): {names}. {reasons}")
+    # L2/L7b: a table Shield did not explicitly allow (including one missing
+    # from its answer) is denied.
+    denial = access_denial(list(tables), results)
+    if denial:
+        raise PermissionError(denial)
     return masking, row_filters
 
 
@@ -131,29 +133,63 @@ def resolver_for_user(user: Any) -> BoundResolver:
 
 
 def _load_user(user_id: str) -> Any:
+    """Load a principal by id: a platform user, else a service account (M6).
+
+    Service accounts come back as the CurrentUser shape their API keys
+    resolve to (never super admin); unknown, inactive or expired accounts
+    give None.
+    """
     from uuid import UUID
 
     from config.settings import get_app_db_uri
     from core.auth_repository import AuthRepository
 
-    return AuthRepository(get_app_db_uri()).get_user(UUID(str(user_id)))
+    repo = AuthRepository(get_app_db_uri())
+    principal_id = UUID(str(user_id))
+    user = repo.get_user(principal_id)
+    if user is not None:
+        return user
+    return repo.get_service_account_user(principal_id)
+
+
+def owner_is_active(owner: Any) -> bool:
+    """Platform users carry ``is_active``; a loaded service account is active
+    by construction (the loader drops inactive/expired accounts)."""
+    if owner is None:
+        return False
+    active = getattr(owner, "is_active", None)
+    if active is None:
+        return bool(getattr(owner, "is_service_account", False))
+    return bool(active)
+
+
+OWNER_LAKE_READ_DENIED = (
+    "Query access required: the owner of this job lacks reader access to the "
+    "query module, so it cannot read lake tables."
+)
 
 
 def resolver_for_owner(
     owner_id: Optional[Any], *, load_user: Callable[[str], Any] = _load_user,
+    lake_gate: bool = False,
 ) -> BoundResolver:
-    """Resolver that evaluates Shield as the user ``owner_id``, loaded at run time.
+    """Resolver that evaluates Shield as the owner ``owner_id`` (a user or a
+    service account), loaded at run time.
 
     The owner's *current* groups/admin flag apply. No owner, an unknown owner
     or an inactive owner fails closed (PermissionError) whenever data policies
     are enabled.
+
+    ``lake_gate`` (owner-run jobs, M1): the first lake read also applies the
+    CAT-253 lake-read rule to the owner in the current gate mode
+    (core.lake_read_gate); an enforced denial raises PermissionError.
     """
     cache: dict[str, Any] = {}
 
     def owner() -> Any:
         if "user" not in cache:
             user = load_user(str(owner_id)) if owner_id is not None else None
-            if user is None or not getattr(user, "is_active", False):
+            if not owner_is_active(user):
                 raise PermissionError(
                     NO_OWNER_MESSAGE if owner_id is None
                     else f"Owner {owner_id} is unknown or inactive; access denied."
@@ -161,13 +197,50 @@ def resolver_for_owner(
             cache["user"] = user
         return cache["user"]
 
+    def check_gate() -> None:
+        if "gate" not in cache:
+            if not _owner_passes_lake_gate(owner):
+                raise PermissionError(OWNER_LAKE_READ_DENIED)
+            cache["gate"] = True
+
     def resolve(tables: frozenset[str]) -> dict[str, TablePolicy]:
-        if not tables or not _policies_enabled():
+        if not tables:
+            return {}
+        if lake_gate:
+            check_gate()
+        if not _policies_enabled():
             return {}
         return _resolve_for(owner(), tables)
 
     viewer = Viewer(str(owner_id)) if owner_id is not None else None
     return _OwnerResolver(resolve, viewer, owner)
+
+
+def _owner_passes_lake_gate(owner: Callable[[], Any]) -> bool:
+    """Lake-read rule for a job owner; the owner is loaded only when the gate
+    is not off. An unknown/inactive owner is "no principal"."""
+    from core import lake_read_gate
+
+    if lake_read_gate.gate_mode() == "off":
+        return True
+    try:
+        principal = owner()
+    except PermissionError:
+        principal = None
+    return lake_read_gate.lake_read_allowed(principal, context="job owner")
+
+
+def apply_caller_policy(table_id: str, source: Any, resolver: PolicyResolver) -> Any:
+    """Apply ``resolver``'s Shield policy for one table to in-hand Arrow data.
+
+    For reads that do not go through the query engine (fusion hot tier,
+    entity context): deny raises PermissionError, masks and row filters are
+    applied by the registration-time machinery (``apply_policy``).
+    """
+    from core.data_policies.enforcement import apply_policy, policy_for
+
+    policies = resolver(frozenset({table_id.lower()}))
+    return apply_policy(table_id, source, policy_for(policies, table_id))
 
 
 class _OwnerResolver(BoundResolver):

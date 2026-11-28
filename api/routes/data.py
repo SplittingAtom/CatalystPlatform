@@ -15,6 +15,7 @@ from core.query import get_column_statistics, sanitize_for_json
 # masking / row-filter / access-deny semantics stay identical across paths.
 # Imported into this module's namespace so tests can patch it here.
 from api.routes.query import _check_table_policies_with_masking
+from api.lake_read_gate import require_lake_read
 
 router = APIRouter(prefix="/data", tags=["Data Exploration"])
 
@@ -187,6 +188,8 @@ def explore_data_get(
 
     Time travel: Use snapshot_id OR as_of (not both) to query historical data.
     """
+    # CAT-253: lake data needs query access (schema-only metadata does not).
+    require_lake_read(request)
     if snapshot_id and as_of:
         raise HTTPException(
             status_code=400,
@@ -375,6 +378,8 @@ def explore_data_post(
     - snapshot_id: Query at a specific snapshot ID
     - as_of: Query as of an ISO timestamp (e.g., "2024-01-15T12:00:00Z")
     """
+    # CAT-253: lake data needs query access (schema-only metadata does not).
+    require_lake_read(http_request)
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
@@ -521,7 +526,11 @@ def explore_data_post(
 def get_data_schema(
     request: Request, catalog_name: str, namespace_name: str, table_name: str
 ):
-    """Get the schema for a table."""
+    """Get the schema for a table.
+
+    Schema-only metadata: catalog-gated like /tables, not lake-read gated
+    (CAT-253) — no data values are returned.
+    """
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
@@ -568,6 +577,8 @@ def get_data_stats(
     columns: Optional[str] = Query(None, description="Comma-separated column names (default: all)"),
 ):
     """Get basic statistics for table columns."""
+    # Min/max/distinct counts are derived from the data: lake-read gated.
+    require_lake_read(request)
     catalog = get_catalog()
     namespace = f"{catalog_name}.{namespace_name}"
     table_identifier = f"{namespace}.{table_name}"
