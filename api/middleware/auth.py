@@ -26,6 +26,11 @@ from models.auth import AccessLevel, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
 
+# Mirrors api.routes.iceberg_oauth (kept literal here to avoid importing a
+# router module into the middleware; a test pins them equal).
+ICEBERG_TOKEN_USE = "iceberg_rest"
+ICEBERG_TOKEN_ISSUER = "catalyst-iceberg-oauth"
+
 # Deprecated compatibility alias (CAT-196). This module talks to the identity
 # provider only through core.identity. The old name is kept, bound to the
 # provider-neutral factory, because existing tests and the services/models test
@@ -695,6 +700,45 @@ class AuthMiddleware(BaseHTTPMiddleware):
             self._resolved_auth_cache.set(cache_key, user)
         return user
 
+    async def _resolve_iceberg_token(
+        self, identity: TokenValidation, token: str
+    ) -> Optional[CurrentUser]:
+        """Resolve an Iceberg OAuth shim token to its service account (CAT-254).
+
+        Only tokens from our own minter (issuer + token_use) qualify; anything
+        else claiming token_use=iceberg_rest is rejected, not treated as a user.
+        """
+        if identity.claims.get("iss") != ICEBERG_TOKEN_ISSUER:
+            logger.warning("iceberg_rest token with unexpected issuer rejected")
+            return None
+        try:
+            account_id = UUID(identity.subject or "")
+        except ValueError:
+            logger.warning("iceberg_rest token with non-UUID subject rejected")
+            return None
+
+        cache_key = self._auth_cache_key("jwt", token)
+        if self._positive_cache_enabled:
+            cached = self._resolved_auth_cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+        auth_repo = self._get_auth_repository()
+        if not auth_repo:
+            logger.warning("Auth repository not available for iceberg token validation")
+            return None
+        loop = asyncio.get_event_loop()
+        try:
+            user = await loop.run_in_executor(
+                None, lambda: auth_repo.get_service_account_user(account_id)
+            )
+        except Exception as e:
+            logger.error(f"Error resolving iceberg token service account: {e}")
+            return None
+        if user is not None and self._positive_cache_enabled:
+            self._resolved_auth_cache.set(cache_key, user)
+        return user
+
     async def _validate_jwt(self, token: str, request: Request) -> Optional[CurrentUser]:
         """Validate JWT token and return user context (non-blocking).
 
@@ -710,6 +754,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
         identity = await loop.run_in_executor(None, lambda: _verify_identity_token(token))
         if not identity.active:
             return None
+
+        # Tokens minted by the Iceberg OAuth shim carry a service account id as
+        # `sub`, not an identity-provider user id (CAT-254): resolve to the
+        # account and never sync a users row.
+        if identity.claims.get("token_use") == ICEBERG_TOKEN_USE:
+            return await self._resolve_iceberg_token(identity, token)
 
         # The token's signature/expiry is now verified. Serve the resolved user
         # from cache (positive results only) to skip the per-request user-resolution

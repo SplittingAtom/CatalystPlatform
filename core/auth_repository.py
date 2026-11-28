@@ -1413,7 +1413,25 @@ class AuthRepository(BaseRepository):
         # Update last used
         self.update_service_account_last_used(account.id)
 
-        # Build effective permissions from role + direct permissions
+        return self._service_account_to_current_user(account)
+
+    def get_service_account_user(self, account_id: UUID) -> Optional[CurrentUser]:
+        """Resolve an active, unexpired service account to its user context by id.
+
+        Used for tokens minted for a service account (Iceberg OAuth shim,
+        CAT-254), where possession of the key was already proven at mint time.
+        Never creates anything; unknown/inactive/expired accounts give None.
+        """
+        account = self.get_service_account(account_id)
+        if not account or not account.is_active:
+            return None
+        if account.expires_at and account.expires_at < datetime.utcnow():
+            return None
+        self.update_service_account_last_used(account.id)
+        return self._service_account_to_current_user(account)
+
+    def _service_account_to_current_user(self, account: ServiceAccount) -> CurrentUser:
+        """Build the CurrentUser for a service account (role + direct permissions)."""
         role_permissions: list[Permission] = []
         if account.role_id:
             role = self.get_role(account.role_id)
