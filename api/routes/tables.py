@@ -5,15 +5,19 @@ a thread pool to prevent blocking the async event loop.
 """
 
 import asyncio
+import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Path
 from pydantic import BaseModel, Field
+from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
 
 from core.catalog import Catalog
 from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Quality, Table
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tables", tags=["Tables"])
 
@@ -492,8 +496,11 @@ def create_table(request: CreateTableRequest):
 
 @router.get("/{namespace:path}/{table_name}/schema")
 async def get_table_schema(namespace: str, table_name: str):
-    """Get table schema.
+    """Get the table's current columns (CAT-98).
 
+    ``schema`` carries name/type/nullable/field_id per column; ``columns`` is
+    the same list reduced to name + type. Names are the stored ones, i.e.
+    after ingestion renames (``2B`` -> ``c_2_b``) — use them in SQL.
     Runs in thread pool to avoid blocking.
     """
     catalog = get_catalog()
@@ -506,9 +513,13 @@ async def get_table_schema(namespace: str, table_name: str):
             catalog.get_table_schema,
             table_identifier
         )
-        return {"schema": schema, "table": table_identifier}
-    except Exception as e:
+    except (NoSuchTableError, NoSuchNamespaceError):
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+    except Exception as e:
+        logger.error("Schema lookup failed for %s: %r", table_identifier, e)
+        raise HTTPException(status_code=500, detail=f"Could not load the schema of {table_identifier}")
+    columns = [{"name": field["name"], "type": field["type"]} for field in schema]
+    return {"schema": schema, "columns": columns, "table": table_identifier}
 
 
 @router.get("/{namespace:path}/{table_name}/metadata")

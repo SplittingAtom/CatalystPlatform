@@ -19,7 +19,7 @@ def _request(super_admin=False):
 def route(monkeypatch):
     calls = []
 
-    def fake_execute(catalog, sql, read_only=False):
+    def fake_execute(catalog, sql, read_only=False, policy_resolver=None):
         calls.append((sql, read_only))
         return {"schema": [], "data": {}, "row_count": 0, "execution_time_ms": 1.0}
 
@@ -57,16 +57,11 @@ async def test_read_only_rejects_non_select_for_everyone(route, sql, super_admin
 
 
 @pytest.mark.anyio
-async def test_row_filtered_sql_is_revalidated(route, monkeypatch):
-    monkeypatch.setattr(query_routes, "_check_data_policies_with_masking",
-                        lambda sql, request: ([], ["filter"]))
-    with patch("core.data_policies.row_filter.apply_row_filters",
-               return_value="SELECT 1; SELECT 2"):
-        with pytest.raises(HTTPException) as exc:
-            await query_routes.execute_sql_query(
-                SQLQueryRequest(sql="SELECT 1", read_only=True), _request())
-    assert exc.value.status_code == 400
-    assert route == []
+async def test_sql_is_never_rewritten_for_row_filters(route):
+    """CAT-216: policies apply at table registration; the SQL runs as sent."""
+    await query_routes.execute_sql_query(
+        SQLQueryRequest(sql="SELECT * FROM c.n.t", read_only=True), _request())
+    assert route == [("SELECT * FROM c.n.t", True)]
 
 
 @pytest.mark.anyio

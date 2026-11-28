@@ -132,7 +132,7 @@ def _request():
 def handler_env(monkeypatch):
     calls = {"duckdb": 0, "policies": 0}
 
-    def fake_duckdb(catalog, sql, read_only=False):
+    def fake_duckdb(catalog, sql, read_only=False, policy_resolver=None):
         calls["duckdb"] += 1
         return {"schema": [{"name": "x", "type": "int"}], "data": {"x": [1]}, "row_count": 1, "execution_time_ms": 1.0}
 

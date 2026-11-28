@@ -5,6 +5,7 @@ preserving column types for consumption by Pandas, Polars, DuckDB, R Arrow, etc.
 """
 
 import asyncio
+import functools
 import io
 import logging
 import re
@@ -79,20 +80,9 @@ async def export_arrow(
     # contain only lowercase letters, digits, underscores, and dots)
     sql = f"SELECT * FROM {identifier} LIMIT {limit}"
 
-    # Check data policies
-    masking_directives = []
-    row_filter_directives = []
-    try:
-        from api.routes.query import _check_data_policies_with_masking
-        masking_directives, row_filter_directives = _check_data_policies_with_masking(sql, request)
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-
-    # Apply row filters pre-query
-    effective_sql = sql
-    if row_filter_directives:
-        from core.data_policies.row_filter import apply_row_filters
-        effective_sql = apply_row_filters(sql, row_filter_directives)
+    # CAT-216: Shield access, row filters and masks are enforced by core.query
+    # at table registration (policy resolver) — never by rewriting the SQL.
+    from api.routes.query import _policy_resolver
 
     # Audit log
     from api.routes.query import _audit_query
@@ -107,24 +97,13 @@ async def export_arrow(
         start_time = time.perf_counter()
         result_table: pa.Table = await loop.run_in_executor(
             _get_executor(),
-            query_sql,
-            catalog,
-            effective_sql,
+            functools.partial(query_sql, catalog, sql, policy_resolver=_policy_resolver(request)),
         )
         execution_time_ms = (time.perf_counter() - start_time) * 1000
         logger.info(
             f"Arrow export query completed: {result_table.num_rows} rows "
             f"in {execution_time_ms:.1f}ms for {identifier}"
         )
-
-        # Apply column masking post-query
-        if masking_directives:
-            from core.data_policies.masking import apply_masking
-
-            result_columns = [f.name for f in result_table.schema]
-            data_dict = result_table.to_pydict()
-            masked_data = apply_masking(data_dict, masking_directives, result_columns)
-            result_table = pa.table(masked_data, schema=result_table.schema)
 
         # Serialize to Arrow IPC
         buf = io.BytesIO()
@@ -154,6 +133,8 @@ async def export_arrow(
 
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+    except HTTPException:
+        raise
     except ValueError as e:
         _audit_query(request, "arrow_export_error", sql, identifier=identifier, error="bad_query")
         raise HTTPException(status_code=400, detail=str(e))

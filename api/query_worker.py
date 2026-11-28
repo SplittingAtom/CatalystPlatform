@@ -51,6 +51,11 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(PrometheusMiddleware)
 app.add_middleware(TimeoutMiddleware)
+
+# Query error envelope {"detail", "error_code"} (CAT-94).
+from api.query_errors import QueryHTTPException, query_exception_handler  # noqa: E402
+
+app.add_exception_handler(QueryHTTPException, query_exception_handler)
 app.add_middleware(AuthMiddleware)
 
 # CAT-271: Traefik routes browser /query/* straight here, so CORS must match the
