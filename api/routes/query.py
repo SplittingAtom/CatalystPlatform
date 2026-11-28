@@ -139,6 +139,12 @@ def _check_query_rate_limit(request: Request) -> None:
         )
 
 
+def _principal_id(request: Request) -> Optional[str]:
+    user = getattr(getattr(request, "state", None), "user", None)
+    uid = getattr(user, "id", None)
+    return str(uid) if uid else None
+
+
 def _get_max_result_rows() -> int:
     """Get the configured maximum result rows from DuckDB config."""
     from config.settings import get_duckdb_config
@@ -572,7 +578,7 @@ async def _execute_on_datafusion(body, request: Request, decision: RouteDecision
         _datafusion = DataFusionClient()
     _audit_query(request, "sql", body.sql, engine="datafusion", routed_reason=decision.reason)
     try:
-        result = await _datafusion.query(body.sql, dict(request.headers), max_rows=_get_max_result_rows())
+        result = await _datafusion.query(body.sql, dict(request.headers), max_rows=_get_max_result_rows(), principal_id=_principal_id(request))
     except DataFusionError as e:
         if may_fall_back(decision, e.status, Thresholds.from_env()):
             logger.warning("DataFusion failed (%s) for an auto-routed query; falling back to DuckDB", e.status)

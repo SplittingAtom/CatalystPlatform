@@ -182,3 +182,47 @@ async def test_auto_fallback_to_duckdb_for_moderate_tables(handler_env, monkeypa
     out = await query_routes.execute_sql_query(
         query_routes.SQLQueryRequest(sql="SELECT * FROM a.b.c", engine="auto"), _request())
     assert out["engine"] == "duckdb" and out["routed_reason"] == "auto:fallback" and handler_env["duckdb"] == 1
+
+
+# ---- CAT-256 admission header ----------------------------------------------
+
+def test_admission_header_is_hmac_over_principal_and_timestamp():
+    import hashlib, hmac
+    from api.query_routing import admission_header_value
+
+    value = admission_header_value("u-1", "s3cret", now=1_000_000)
+    expected = hmac.new(b"s3cret", b"u-1.1000000", hashlib.sha256).hexdigest()
+    assert value == f"1000000.{expected}"
+    assert admission_header_value("u-1", None) is None
+    assert admission_header_value("u-1", "") is None
+    assert admission_header_value(None, "s3cret") is None
+
+
+@pytest.mark.anyio
+async def test_client_sends_admission_header_only_with_secret_and_principal(monkeypatch):
+    seen = []
+
+    def handler(req):
+        seen.append(dict(req.headers))
+        return httpx.Response(200, json={"schema": [], "data": {}, "row_count": 0})
+
+    monkeypatch.delenv("QUERY_ADMISSION_SECRET", raising=False)
+    await _flight(handler).query("SELECT 1", {}, principal_id="u-1")
+    assert "x-catalyst-query-admitted" not in seen[-1]
+
+    monkeypatch.setenv("QUERY_ADMISSION_SECRET", "s3cret")
+    await _flight(handler).query("SELECT 1", {}, principal_id="u-1")
+    ts, mac = seen[-1]["x-catalyst-query-admitted"].split(".")
+    assert ts.isdigit() and len(mac) == 64
+    await _flight(handler).query("SELECT 1", {})
+    assert "x-catalyst-query-admitted" not in seen[-1]
+
+
+@pytest.mark.anyio
+async def test_client_surfaces_rate_limited_detail_and_code():
+    client = _flight(lambda req: httpx.Response(
+        429, json={"detail": "Query rate limit exceeded.", "error_code": "RATE_LIMITED"},
+        headers={"Retry-After": "7"}))
+    with pytest.raises(DataFusionError) as exc:
+        await client.query("SELECT 1", {})
+    assert (exc.value.status, exc.value.detail, exc.value.retry_after) == (429, "Query rate limit exceeded.", "7")

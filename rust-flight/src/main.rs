@@ -34,6 +34,7 @@ mod groups;
 mod http;
 mod policy;
 mod query;
+mod query_limits;
 mod storage;
 
 use catalog::RestCatalogClient;
@@ -102,7 +103,9 @@ async fn main() -> Result<()> {
             c.max_concurrent, c.queue_max, c.queue_timeout, c.query_timeout
         );
     }
-    tokio::spawn(metrics::serve(gate.clone()));
+    // CAT-256: per-principal query rate limit (same defaults as /query/sql).
+    let limiter = Arc::new(query_limits::QueryRateLimiter::from_env());
+    tokio::spawn(metrics::serve(gate.clone(), limiter.clone()));
 
     // Create the Flight (gRPC) server with shared resources
     let flight_server = FlightServer::with_shared(
@@ -110,6 +113,7 @@ async fn main() -> Result<()> {
         catalog_client,
         query_executor.clone(),
         gate.clone(),
+        limiter.clone(),
         authenticator.clone(),
     );
     let flight_addr = config.flight_addr();
@@ -119,6 +123,7 @@ async fn main() -> Result<()> {
         query_executor,
         authenticator,
         gate,
+        limiter,
     );
     let http_addr = config.http_addr();
 

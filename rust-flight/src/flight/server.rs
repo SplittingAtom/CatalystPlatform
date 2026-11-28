@@ -27,6 +27,7 @@ use crate::flight::authenticator::{
 };
 use crate::flight::introspection::{client_ip, Credential};
 use crate::query::executor::QueryExecutor;
+use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
 /// Arrow Flight server for the Catalyst AI Datalake.
 pub struct FlightServer {
@@ -34,6 +35,7 @@ pub struct FlightServer {
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
     gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
     authenticator: Option<Arc<Authenticator>>,
 }
 
@@ -60,6 +62,7 @@ impl FlightServer {
             catalog_client,
             query_executor,
             gate: Arc::new(QueryGate::new(GateConfig::from_env())),
+            limiter: Arc::new(QueryRateLimiter::from_env()),
             authenticator,
         })
     }
@@ -70,6 +73,7 @@ impl FlightServer {
         catalog_client: Arc<RestCatalogClient>,
         query_executor: Arc<RwLock<QueryExecutor>>,
         gate: Arc<QueryGate>,
+        limiter: Arc<QueryRateLimiter>,
         authenticator: Option<Arc<Authenticator>>,
     ) -> Self {
         Self {
@@ -77,6 +81,7 @@ impl FlightServer {
             catalog_client,
             query_executor,
             gate,
+            limiter,
             authenticator,
         }
     }
@@ -96,6 +101,7 @@ impl FlightServer {
             catalog_client: self.catalog_client,
             query_executor: self.query_executor,
             gate: self.gate,
+            limiter: self.limiter,
             authenticator: self.authenticator,
             config: self.config,
         };
@@ -121,11 +127,24 @@ fn gate_status(e: GateError) -> Status {
     }
 }
 
+/// gRPC status for a rate-limited query (RESOURCE_EXHAUSTED + retry-after).
+fn rate_limited_status(e: crate::query_limits::RateLimited) -> Status {
+    let mut status = Status::resource_exhausted(format!(
+        "{} [RATE_LIMITED] retry in {}s",
+        RATE_LIMITED_DETAIL, e.retry_after_secs
+    ));
+    if let Ok(v) = e.retry_after_secs.to_string().parse() {
+        status.metadata_mut().insert("retry-after", v);
+    }
+    status
+}
+
 /// Flight service implementation.
 struct FlightServiceImpl {
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
     gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
     authenticator: Option<Arc<Authenticator>>,
     config: Config,
 }
@@ -149,6 +168,20 @@ impl FlightServiceImpl {
         // is untrusted: attribute rate limits to the real transport peer.
         let ip = client_ip(None, request.remote_addr().map(|a| a.ip()));
         authenticator.authenticate(credential, ip).await.map_err(auth_status)
+    }
+
+    /// Per-principal query rate limit (CAT-256). Skipped when there is no
+    /// introspected principal (auth disabled / deprecated local_jwt mode).
+    fn enforce_rate_limit<T>(
+        &self,
+        request: &Request<T>,
+        principal: Option<&crate::flight::introspection::Principal>,
+    ) -> Result<(), Status> {
+        let Some(principal) = principal else {
+            return Ok(());
+        };
+        let admitted = request.metadata().get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
+        self.limiter.check(&principal.sub, admitted).map_err(rate_limited_status)
     }
 
     /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.
@@ -283,8 +316,8 @@ impl FlightService for FlightServiceImpl {
     ) -> Result<Response<Self::DoGetStream>, Status> {
         let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
-        let ticket = request.into_inner();
-        let sql = Self::parse_sql_ticket(&ticket)?;
+        let sql = Self::parse_sql_ticket(request.get_ref())?;
+        self.enforce_rate_limit(&request, principal.as_ref())?;
 
         info!("Executing query: {}", sql);
 
@@ -602,5 +635,19 @@ fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataTy
             }
         }
         _ => arrow_schema::DataType::Utf8,
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::rate_limited_status;
+    use crate::query_limits::RateLimited;
+
+    #[test]
+    fn rate_limit_maps_to_resource_exhausted_with_retry_after() {
+        let status = rate_limited_status(RateLimited { retry_after_secs: 42 });
+        assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+        assert!(status.message().contains("RATE_LIMITED"));
+        assert_eq!(status.metadata().get("retry-after").unwrap(), "42");
     }
 }

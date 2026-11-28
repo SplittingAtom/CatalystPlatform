@@ -25,6 +25,9 @@ use crate::flight::authenticator::{
 use crate::flight::introspection::{client_ip, Credential};
 use crate::admission::{GateError, QueryGate};
 use crate::query::executor::QueryExecutor;
+use crate::query_limits::{
+    QueryRateLimiter, RateLimited, ADMISSION_HEADER, RATE_LIMITED_CODE, RATE_LIMITED_DETAIL,
+};
 
 /// Request body for SQL query execution.
 #[derive(Debug, Deserialize)]
@@ -84,8 +87,61 @@ pub struct QueryResult {
 
 /// Error response.
 #[derive(Debug, Serialize)]
-struct ErrorResponse {
+pub struct ErrorResponse {
     error: String,
+}
+
+/// Handler error: a plain status + body, or a rate-limit refusal that also
+/// carries `Retry-After`. `?` converts from the plain tuple form.
+#[derive(Debug)]
+pub enum HttpError {
+    Plain(StatusCode, Json<ErrorResponse>),
+    RateLimited(RateLimited),
+}
+
+impl From<(StatusCode, Json<ErrorResponse>)> for HttpError {
+    fn from((status, body): (StatusCode, Json<ErrorResponse>)) -> Self {
+        Self::Plain(status, body)
+    }
+}
+
+impl axum::response::IntoResponse for HttpError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Plain(status, body) => (status, body).into_response(),
+            Self::RateLimited(limited) => {
+                // `error` keeps older readers (the API's DataFusionClient) working;
+                // `detail` + `error_code` follow the query error envelope.
+                let body = serde_json::json!({
+                    "detail": RATE_LIMITED_DETAIL,
+                    "error": RATE_LIMITED_DETAIL,
+                    "error_code": RATE_LIMITED_CODE,
+                });
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, limited.retry_after_secs.to_string())],
+                    Json(body),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+/// Count this query against the caller's rate limit (CAT-256). Skipped when
+/// there is no introspected principal (auth disabled / deprecated local_jwt).
+fn enforce_rate_limit(
+    limiter: &QueryRateLimiter,
+    headers: &HeaderMap,
+    principal: Option<&crate::flight::introspection::Principal>,
+) -> Result<(), HttpError> {
+    let Some(principal) = principal else {
+        return Ok(());
+    };
+    let admitted = headers.get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
+    limiter
+        .check(&principal.sub, admitted)
+        .map_err(HttpError::RateLimited)
 }
 
 /// Shared application state.
@@ -95,6 +151,8 @@ pub struct AppState {
     authenticator: Option<Arc<Authenticator>>,
     /// CAT-259: per-pod admission control + query deadline.
     gate: Arc<QueryGate>,
+    /// CAT-256: per-principal query rate limit.
+    limiter: Arc<QueryRateLimiter>,
 }
 
 /// Create the HTTP router for query execution.
@@ -102,11 +160,13 @@ pub fn create_router(
     executor: Arc<RwLock<QueryExecutor>>,
     authenticator: Option<Arc<Authenticator>>,
     gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
 ) -> Router {
     let state = AppState {
         executor,
         authenticator,
         gate,
+        limiter,
     };
 
     // Configure CORS with explicit allowed origins
@@ -630,22 +690,23 @@ async fn execute_sql(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<SqlRequest>,
-) -> Result<Json<QueryResult>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<QueryResult>, HttpError> {
     // Validate authentication
     let AuthOutcome { token, principal } = authenticate(&headers, &state.authenticator).await?;
 
     let sql = request.sql.trim();
     if sql.is_empty() {
-        return Err((
+        return Err(HttpError::from((
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse {
                 error: "Empty SQL query".to_string(),
             }),
-        ));
+        )));
     }
 
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
+    enforce_rate_limit(&state.limiter, &headers, principal.as_ref())?;
 
     info!("HTTP query: {}", sql);
     let start = std::time::Instant::now();
@@ -749,22 +810,23 @@ async fn explain_sql(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<ExplainRequest>,
-) -> Result<Json<ExplainResult>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<ExplainResult>, HttpError> {
     // Validate authentication
     let AuthOutcome { token, principal } = authenticate(&headers, &state.authenticator).await?;
 
     let sql = request.sql.trim();
     if sql.is_empty() {
-        return Err((
+        return Err(HttpError::from((
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse {
                 error: "Empty SQL query".to_string(),
             }),
-        ));
+        )));
     }
 
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
+    enforce_rate_limit(&state.limiter, &headers, principal.as_ref())?;
 
     // Build EXPLAIN query
     let explain_prefix = if request.analyze {
@@ -1021,5 +1083,80 @@ mod gate_http_tests {
         assert_eq!(busy.headers().get(RETRY_AFTER).unwrap(), "1");
         let ok = add_retry_after((StatusCode::OK, "ok").into_response()).await;
         assert!(ok.headers().get(RETRY_AFTER).is_none());
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_http_tests {
+    use super::{enforce_rate_limit, HttpError};
+    use crate::flight::introspection::Principal;
+    use crate::query_limits::{
+        sign_admission, Limits, QueryRateLimiter, RateConfig, ADMISSION_HEADER,
+    };
+    use axum::http::{header::RETRY_AFTER, HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use std::collections::HashMap;
+
+    fn principal(sub: &str) -> Principal {
+        Principal {
+            sub: sub.into(), principal_type: "user".into(), email: String::new(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+        }
+    }
+
+    fn limiter(secret: Option<&str>) -> QueryRateLimiter {
+        QueryRateLimiter::new(
+            RateConfig { default: Limits { per_minute: 1, per_hour: 10 }, overrides: HashMap::new() },
+            secret.map(String::from),
+        )
+    }
+
+    #[tokio::test]
+    async fn second_query_is_429_with_retry_after_and_envelope() {
+        let l = limiter(None);
+        let p = principal("u-1");
+        let h = HeaderMap::new();
+        assert!(enforce_rate_limit(&l, &h, Some(&p)).is_ok());
+        let err = enforce_rate_limit(&l, &h, Some(&p)).unwrap_err();
+        assert!(matches!(err, HttpError::RateLimited(_)));
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry: u64 = resp.headers().get(RETRY_AFTER).unwrap().to_str().unwrap().parse().unwrap();
+        assert!((1..=61).contains(&retry));
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "RATE_LIMITED");
+        assert!(json["detail"].as_str().unwrap().contains("rate limit"));
+    }
+
+    #[test]
+    fn no_principal_is_not_limited() {
+        let l = limiter(None);
+        for _ in 0..5 {
+            assert!(enforce_rate_limit(&l, &HeaderMap::new(), None).is_ok());
+        }
+    }
+
+    #[test]
+    fn admission_header_bypasses_only_with_secret_and_matching_principal() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let token = sign_admission(b"s3cret", "u-1", now);
+        let mut h = HeaderMap::new();
+        h.insert(ADMISSION_HEADER, HeaderValue::from_str(&token).unwrap());
+        let p = principal("u-1");
+
+        let with_secret = limiter(Some("s3cret"));
+        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).is_ok());
+        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).is_err());
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&p)).is_ok());
+        // A token minted for another principal does not help.
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).is_ok()); // own first slot
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).is_err());
+
+        // Without a configured secret the header is ignored.
+        let no_secret = limiter(None);
+        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).is_ok());
+        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).is_err());
     }
 }

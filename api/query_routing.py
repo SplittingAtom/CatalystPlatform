@@ -17,6 +17,8 @@ masking) — never a platform identity, and nothing is applied twice.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
 import time
@@ -169,6 +171,25 @@ class DataFusionError(Exception):
 
 _FORWARD_HEADERS = ("authorization", "x-api-key")
 
+# CAT-256: proof to rust-flight that the API already rate-limited this query.
+ADMISSION_HEADER = "X-Catalyst-Query-Admitted"
+ADMISSION_SECRET_ENV = "QUERY_ADMISSION_SECRET"
+
+
+def admission_header_value(
+    principal_id: Optional[str], secret: Optional[str], now: Optional[float] = None
+) -> Optional[str]:
+    """``<unix_ts>.<hex hmac-sha256(secret, principal_id + "." + unix_ts)>``.
+
+    ``None`` when there is no secret or no principal, in which case rust-flight
+    applies its own per-principal limit.
+    """
+    if not secret or not principal_id:
+        return None
+    ts = int(time.time() if now is None else now)
+    mac = hmac.new(secret.encode(), f"{principal_id}.{ts}".encode(), hashlib.sha256).hexdigest()
+    return f"{ts}.{mac}"
+
 
 class DataFusionClient:
     """Calls rust-flight's HTTP /query with the caller's credential."""
@@ -190,8 +211,17 @@ class DataFusionClient:
             )
         return self._client
 
-    async def query(self, sql: str, headers: dict[str, str], max_rows: Optional[int] = None) -> dict[str, Any]:
+    async def query(
+        self,
+        sql: str,
+        headers: dict[str, str],
+        max_rows: Optional[int] = None,
+        principal_id: Optional[str] = None,
+    ) -> dict[str, Any]:
         forward = {k: v for k, v in headers.items() if k.lower() in _FORWARD_HEADERS}
+        admitted = admission_header_value(principal_id, os.getenv(ADMISSION_SECRET_ENV))
+        if admitted:
+            forward[ADMISSION_HEADER] = admitted
         body: dict[str, Any] = {"sql": sql}
         if max_rows:
             body["max_rows"] = max_rows
@@ -202,7 +232,8 @@ class DataFusionClient:
             raise DataFusionError(503, f"DataFusion engine unreachable: {exc.__class__.__name__}") from exc
         if response.status_code != 200:
             try:
-                detail = response.json().get("error") or response.text
+                error_body = response.json()
+                detail = error_body.get("detail") or error_body.get("error") or response.text
             except ValueError:
                 detail = response.text
             raise DataFusionError(response.status_code, str(detail)[:500], response.headers.get("retry-after"))
