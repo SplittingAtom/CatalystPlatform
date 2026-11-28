@@ -368,22 +368,12 @@ impl FlightService for FlightServiceImpl {
             let executor_guard = executor.read().await;
 
             // Execute the query (pass token for catalog API authentication)
-            let (batches, masking_directives) = gate
+            // Shield masks and row filters are part of the plan (CAT-283).
+            let batches = gate
                 .with_deadline(executor_guard.execute_sql_as(&sql, token.as_deref(), principal.as_ref()))
                 .await
                 .map_err(gate_status)?
-                .map_err(|e| {
-                    error!("Query execution failed: {}", e);
-                    Status::internal(format!("Query execution failed: {}", e))
-                })?;
-
-            // Fail closed rather than hash with the public default salt (L9).
-            crate::policy::masking::check_hash_salt(&masking_directives)
-                .map_err(|m| Status::failed_precondition(m.to_string()))?;
-            // Apply column masking to result batches.
-            let batches = crate::policy::masking::apply_masking_to_batches(
-                batches, &masking_directives,
-            );
+                .map_err(query_status)?;
 
             // Encode schema + dictionaries + batches to wire FlightData.
             // (arrow-flight 54+ removed flight_data_from_arrow_batch; the
@@ -580,6 +570,16 @@ impl FlightService for FlightServiceImpl {
 
 /// Convert an Iceberg type (from JSON metadata) to an Arrow DataType.
 /// Map an authentication failure to a gRPC status with a generic message.
+/// gRPC status for a failed query: a data policy that cannot be applied
+/// (e.g. hash mask under the default salt, L9) is FAILED_PRECONDITION.
+fn query_status(e: anyhow::Error) -> Status {
+    if let Some(p) = e.downcast_ref::<crate::query::policy_view::PolicyError>() {
+        return Status::failed_precondition(p.0.clone());
+    }
+    error!("Query execution failed: {}", e);
+    Status::internal(format!("Query execution failed: {}", e))
+}
+
 fn auth_status(failure: AuthFailure) -> Status {
     match failure {
         AuthFailure::Unavailable => Status::unavailable(failure.message()),

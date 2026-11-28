@@ -25,6 +25,7 @@ use crate::flight::authenticator::{
 use crate::flight::introspection::{Credential, EDGE_HEADER};
 use crate::admission::{GateError, QueryGate};
 use crate::query::executor::QueryExecutor;
+use crate::query::policy_view::PolicyError;
 use crate::lake_gate::LakeReadGate;
 use crate::query_limits::{
     QueryRateLimiter, RateLimited, ADMISSION_HEADER, RATE_LIMITED_CODE, RATE_LIMITED_DETAIL,
@@ -756,17 +757,13 @@ async fn execute_sql(
         .gate
         .run(async {
             let executor = state.executor.read().await;
-            let (raw_batches, masking_directives) = executor
+            // Shield masks and row filters are applied inside the plan
+            // (CAT-283); the batches need no column-name post-processing.
+            let batches = executor
                 .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap.saturating_add(1)))
                 .await
-                .map_err(query_error_response)?;
-            // Fail closed rather than hash with the public default salt (L9).
-            crate::policy::masking::check_hash_salt(&masking_directives)
-                .map_err(|m| HttpError::PolicyError(m.to_string()))?;
-            // Apply column masking to result batches.
-            let masked =
-                crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives);
-            Ok::<_, HttpError>(truncate_batches(masked, row_cap))
+                .map_err(executor_error)?;
+            Ok::<_, HttpError>(truncate_batches(batches, row_cap))
         })
         .await
         .map_err(|e| gate_error_response(e, sql))??;
@@ -814,6 +811,15 @@ async fn execute_sql(
         execution_time_ms,
         truncated,
     }))
+}
+
+/// Map an executor error: a data policy that cannot be applied is 400
+/// POLICY_ERROR (fail closed); everything else via [`query_error_response`].
+fn executor_error(e: anyhow::Error) -> HttpError {
+    match e.downcast_ref::<PolicyError>() {
+        Some(p) => HttpError::PolicyError(p.0.clone()),
+        None => query_error_response(e).into(),
+    }
 }
 
 /// Map an executor error to an HTTP response: read-only refusals are the
@@ -881,24 +887,28 @@ async fn explain_sql(
     info!("HTTP explain: {}", explain_sql);
     let start = std::time::Instant::now();
 
-    // Execute the EXPLAIN query (masking not applicable to EXPLAIN output).
+    // Execute the EXPLAIN query. The plan is built over the same policy views
+    // as the query itself, so EXPLAIN ANALYZE output is masked/filtered too.
     // EXPLAIN ANALYZE runs the query, so it goes through the gate too (CAT-259).
     let batches = state.gate.run(async {
         let executor = state.executor.read().await;
-        let (batches, _masking_directives) = executor
+        let batches = executor
             .execute_sql_as(&explain_sql, token.as_deref(), principal.as_ref())
             .await
             .map_err(|e| {
+                if let Some(p) = e.downcast_ref::<PolicyError>() {
+                    return HttpError::PolicyError(p.0.clone());
+                }
                 let error_str = e.to_string();
                 error!("Explain execution failed: {}", error_str);
-                (
+                HttpError::from((
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(ErrorResponse {
                         error: sanitize_error(&error_str),
                     }),
-                )
+                ))
             })?;
-        Ok::<_, (StatusCode, Json<ErrorResponse>)>(batches)
+        Ok::<_, HttpError>(batches)
     })
     .await
     .map_err(|e| gate_error_response(e, &explain_sql))??;
