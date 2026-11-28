@@ -906,12 +906,18 @@ def _setup_duckdb_with_tables(
     # Stored view SQL is spliced in raw, so the expanded text must be
     # (re-)checked: it is what DuckDB actually executes. Every caller gets
     # exactly one statement and no COPY/ATTACH/SET/... (CAT-215).
-    from core.sql_guard import require_single_select, require_single_statement
+    from core.sql_guard import (
+        require_no_settings_introspection,
+        require_single_select,
+        require_single_statement,
+    )
 
     if read_only:
         require_single_select(sql)
     else:
         require_single_statement(sql)
+    # No reading the spill path / allowed_directories / limits (L6).
+    require_no_settings_introspection(sql)
 
     # memory_limit/threads plus a private spill directory: after lock_down
     # the connection can read only its own spill files (H1).

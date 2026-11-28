@@ -136,3 +136,94 @@ def require_single_select(sql: str) -> None:
         raise ReadOnlyViolation(
             f"Only SELECT queries are allowed (got {statement_type.name})"
         )
+
+
+# ------------------------------------------------- settings introspection --
+# L6: lock_configuration stops a query from changing settings, not from
+# reading them. These functions/catalog views reveal the spill path,
+# allowed_directories, memory limits, extension paths or secrets.
+# ``query()`` runs SQL from a string, which the AST check cannot see into.
+_DENIED_FUNCTIONS = frozenset({"current_setting", "query", "which_secret"})
+_DENIED_RELATIONS = frozenset({"pg_settings"})
+_DENIED_PREFIXES = ("duckdb_", "pragma_")
+# Schema/catalog introspection callers legitimately use; it shows only what
+# the connection holds (policy-applied relations behind lake-table views).
+_ALLOWED_INTROSPECTION = frozenset({
+    "duckdb_tables", "duckdb_columns", "duckdb_views", "duckdb_schemas",
+    "duckdb_types", "duckdb_functions", "duckdb_keywords", "duckdb_constraints",
+    "duckdb_indexes", "duckdb_sequences", "duckdb_dependencies", "pragma_table_info",
+})
+
+
+def _denied_name(name: str, denied: frozenset[str]) -> bool:
+    name = name.lower()
+    if name in _ALLOWED_INTROSPECTION:
+        return False
+    return name in denied or name.startswith(_DENIED_PREFIXES)
+
+
+def _ast_names(node: Any, functions: set[str], relations: set[str]) -> None:
+    """Collect called function names and unqualified relation names."""
+    if isinstance(node, dict):
+        if isinstance(node.get("function_name"), str):
+            functions.add(node["function_name"])
+        if node.get("type") == "BASE_TABLE" and node.get("catalog_name", "") in ("", "system", "temp"):
+            relations.add(str(node.get("table_name", "")))
+        for value in node.values():
+            _ast_names(value, functions, relations)
+    elif isinstance(node, list):
+        for value in node:
+            _ast_names(value, functions, relations)
+
+
+def _token_names(con: duckdb.DuckDBPyConnection, sql: str) -> tuple[set[str], set[str]]:
+    """Lexer fallback for statements json_serialize_sql cannot serialize
+    (EXPLAIN, top-level PIVOT, DDL): an identifier followed by ``(`` is a
+    call; any identifier may be a relation."""
+    tokens = duckdb.tokenize(sql)
+    texts = [
+        sql[pos:(tokens[i + 1][0] if i + 1 < len(tokens) else len(sql))].strip()
+        for i, (pos, _kind) in enumerate(tokens)
+    ]
+    word_kinds = (duckdb.token_type.identifier, duckdb.token_type.keyword)
+    functions: set[str] = set()
+    relations: set[str] = set()
+    for i, (_pos, kind) in enumerate(tokens):
+        if kind not in word_kinds:
+            continue
+        word = texts[i].strip('"')
+        relations.add(word)
+        if i + 1 < len(texts) and texts[i + 1].startswith("("):
+            functions.add(word)
+    return functions, relations
+
+
+def _referenced_names(sql: str) -> tuple[set[str], set[str]]:
+    import json
+
+    con = duckdb.connect()
+    try:
+        lock_down(con)
+        tree = json.loads(con.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+        if tree.get("error"):
+            return _token_names(con, sql)
+        functions: set[str] = set()
+        relations: set[str] = set()
+        _ast_names(tree.get("statements", []), functions, relations)
+        return functions, relations
+    finally:
+        con.close()
+
+
+def require_no_settings_introspection(sql: str) -> None:
+    """Raise ForbiddenStatement if ``sql`` reads DuckDB settings (L6)."""
+    try:
+        functions, relations = _referenced_names(sql)
+    except Exception as exc:  # unparseable input fails closed
+        raise ForbiddenStatement("SQL could not be classified") from exc
+    for name in sorted(functions):
+        if _denied_name(name, _DENIED_FUNCTIONS):
+            raise ForbiddenStatement(f"Function {name.lower()}() is not available in lake queries")
+    for name in sorted(relations):
+        if _denied_name(name, _DENIED_RELATIONS):
+            raise ForbiddenStatement(f"{name.lower()} is not available in lake queries")
