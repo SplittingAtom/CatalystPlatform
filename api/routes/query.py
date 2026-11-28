@@ -51,6 +51,8 @@ from models import PartitionField, PartitionTransform
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("catalyst.audit.query")
 
+from api.lake_read_gate import require_lake_read  # noqa: E402  (CAT-253)
+
 router = APIRouter(prefix="/query", tags=["Query"])
 
 
@@ -663,6 +665,7 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    require_lake_read(request)  # CAT-253
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(request)
 
@@ -788,6 +791,7 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    require_lake_read(request)  # CAT-253
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(request)
 
@@ -834,6 +838,7 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    require_lake_read(http_request)  # CAT-253
     sql = _validate_sql_input(request.sql)
 
     if not request.column.strip():
@@ -931,6 +936,7 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    require_lake_read(http_request)  # CAT-253
     _check_query_rate_limit(http_request)
 
     sql = _validate_sql_input(request.sql)
@@ -962,6 +968,7 @@ async def execute_query(body: QueryRequest, request: Request):
 
     The query runs in a thread pool to avoid blocking other requests.
     """
+    require_lake_read(request)  # CAT-253
     # Check data policies for the target table.
     masking_directives = []
     row_filter_directives = []
@@ -1014,6 +1021,7 @@ async def get_row_count(namespace: str, table_name: str, request: Request):
     Shield applies: a denied table is 403 and a row-filtered caller gets the
     filtered count. The count runs in a thread pool to avoid blocking.
     """
+    require_lake_read(request)  # CAT-253
     table_identifier = f"{namespace}.{table_name}"
     try:
         _masking, row_filter_directives = _check_table_policies_with_masking(table_identifier, request)
@@ -1058,6 +1066,7 @@ async def query_table_get(
 
     The query runs in a thread pool to avoid blocking other requests.
     """
+    require_lake_read(request)  # CAT-253
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
     loop = asyncio.get_event_loop()
@@ -1274,6 +1283,7 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
     }
     ```
     """
+    require_lake_read(http_request)  # CAT-253
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(http_request)
     _enforce_ddl_block(request.sql.strip(), http_request)
