@@ -10,7 +10,7 @@
 //! credential's own `exp`. Inactive results and errors are never cached.
 //! Revocation latency is therefore the TTL. Every failure is fail-closed.
 //!
-//! The end client's IP is forwarded as `X-Forwarded-For` so the endpoint's
+//! The resolved end client's IP is forwarded as `X-Forwarded-For` (with the edge secret) so the endpoint's
 //! per-IP rate limit applies per client, not to this server's pod IP (which
 //! would let one heavy client spend every Flight user's budget).
 
@@ -246,13 +246,34 @@ impl IntrospectionCache {
     }
 }
 
-/// The end client's IP from an `X-Forwarded-For` value (first entry) or the
-/// transport peer. Only well-formed IP addresses are returned, so nothing a
-/// client sends is forwarded verbatim.
-pub fn client_ip(forwarded_for: Option<&str>, peer: Option<IpAddr>) -> Option<IpAddr> {
+/// Header Traefik overwrites with the shared edge secret on public routes.
+pub const EDGE_HEADER: &str = "x-catalyst-edge";
+
+/// The end client's IP (CAT-204). `X-Forwarded-For` is honoured only when the
+/// edge header matches the configured secret (constant-time); then the
+/// RIGHT-most hop is used, because Traefik appends the real peer and anything
+/// to its left was supplied by the caller. Otherwise (no secret configured,
+/// header missing or wrong, garbled chain) the transport peer is returned.
+/// Only well-formed IP addresses are ever returned.
+pub fn client_ip(
+    edge_header: Option<&str>,
+    forwarded_for: Option<&str>,
+    peer: Option<IpAddr>,
+    edge_secret: Option<&str>,
+) -> Option<IpAddr> {
+    let attested = match (edge_header, edge_secret) {
+        (Some(presented), Some(secret)) if !secret.is_empty() => {
+            use subtle::ConstantTimeEq;
+            presented.as_bytes().ct_eq(secret.as_bytes()).into()
+        }
+        _ => false,
+    };
+    if !attested {
+        return peer;
+    }
     forwarded_for
-        .and_then(|v| v.split(',').next())
-        .and_then(|first| first.trim().parse::<IpAddr>().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|last| last.trim().parse::<IpAddr>().ok())
         .or(peer)
 }
 
@@ -272,6 +293,9 @@ const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct IntrospectionClient {
     http: reqwest::Client,
     url: String,
+    /// Shared edge secret forwarded with the resolved client IP so the api
+    /// honours it (`EDGE_PROXY_SECRET`); never logged.
+    edge_secret: Option<String>,
     cache: IntrospectionCache,
     /// Per-credential single-flight locks: concurrent cache misses for one
     /// credential wait for a single upstream call instead of stampeding the api.
@@ -287,12 +311,17 @@ impl IntrospectionClient {
         Ok(Self {
             http,
             url: config.introspection_url.clone(),
+            edge_secret: config.edge_proxy_secret.clone().filter(|s| !s.is_empty()),
             cache: IntrospectionCache::new(
                 Duration::from_secs(config.introspection_cache_ttl_seconds),
                 config.introspection_cache_max_entries,
             ),
             inflight: tokio::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn edge_secret(&self) -> Option<&str> {
+        self.edge_secret.as_deref()
     }
 
     /// Resolve a credential: `Ok(Some)` active, `Ok(None)` inactive, `Err` unavailable.
@@ -353,9 +382,12 @@ impl IntrospectionClient {
                 Credential::Bearer(t) => self.http.post(&self.url).bearer_auth(t),
                 Credential::ApiKey(k) => self.http.post(&self.url).header("X-API-Key", k),
             };
-            match client_ip {
-                Some(ip) => request.header("X-Forwarded-For", ip.to_string()),
-                None => request,
+            match (client_ip, &self.edge_secret) {
+                (Some(ip), Some(secret)) => request
+                    .header("X-Forwarded-For", ip.to_string())
+                    .header("X-Catalyst-Edge", secret),
+                (Some(ip), None) => request.header("X-Forwarded-For", ip.to_string()),
+                (None, _) => request,
             }
         };
         match build().send().await {
@@ -423,6 +455,7 @@ mod tests {
         status: Arc<std::sync::Mutex<u16>>,
         ver: Arc<std::sync::Mutex<String>>,
         forwarded_for: Arc<std::sync::Mutex<Option<String>>>,
+        edge: Arc<std::sync::Mutex<Option<String>>>,
         delay_ms: Arc<std::sync::Mutex<u64>>,
     }
 
@@ -445,6 +478,10 @@ mod tests {
         }
         *m.forwarded_for.lock().unwrap() = headers
             .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        *m.edge.lock().unwrap() = headers
+            .get("x-catalyst-edge")
             .and_then(|v| v.to_str().ok())
             .map(String::from);
         let status = *m.status.lock().unwrap();
@@ -635,14 +672,48 @@ mod tests {
         assert_eq!(mock.forwarded_for.lock().unwrap().as_deref(), Some("203.0.113.7"));
     }
 
+    const EDGE: &str = "edge-secret";
+
     #[test]
-    fn client_ip_prefers_first_forwarded_entry_and_rejects_junk() {
+    fn client_ip_trusts_xff_only_with_matching_edge_header() {
         let peer: IpAddr = "10.0.0.9".parse().unwrap();
-        assert_eq!(client_ip(Some("203.0.113.7, 10.0.0.1"), Some(peer)), "203.0.113.7".parse().ok());
-        assert_eq!(client_ip(Some("not-an-ip\r\nX-Evil: 1"), Some(peer)), Some(peer));
-        assert_eq!(client_ip(None, Some(peer)), Some(peer));
-        assert_eq!(client_ip(Some("2001:db8::1"), None), "2001:db8::1".parse().ok());
-        assert_eq!(client_ip(None, None), None);
+        let ip = |edge, xff, peer, secret| client_ip(edge, xff, peer, secret);
+        // Attested: right-most hop (Traefik appends), never the forgeable left-most.
+        assert_eq!(
+            ip(Some(EDGE), Some("198.51.100.1, 203.0.113.7"), Some(peer), Some(EDGE)),
+            "203.0.113.7".parse().ok()
+        );
+        // Missing / wrong header or no configured secret: peer.
+        assert_eq!(ip(None, Some("203.0.113.7"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some("nope"), Some("203.0.113.7"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some(EDGE), Some("203.0.113.7"), Some(peer), None), Some(peer));
+        assert_eq!(ip(Some(""), Some("203.0.113.7"), Some(peer), Some("")), Some(peer));
+        // Garbled chain falls back to the peer; no peer and nothing trusted is None.
+        assert_eq!(ip(Some(EDGE), Some("not-an-ip\r\nX-Evil: 1"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some(EDGE), Some("1.2.3.4, junk"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(None, None, Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some(EDGE), Some("2001:db8::1"), None, Some(EDGE)), "2001:db8::1".parse().ok());
+        assert_eq!(ip(None, None, None, None), None);
+    }
+
+    #[tokio::test]
+    async fn edge_secret_is_forwarded_with_the_resolved_ip() {
+        let (url, mock) = mock_server().await;
+        let mut c = client(&url, 30, 100);
+        c.edge_secret = Some(EDGE.to_string());
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
+        assert_eq!(mock.edge.lock().unwrap().as_deref(), Some(EDGE));
+        assert_eq!(mock.forwarded_for.lock().unwrap().as_deref(), Some("203.0.113.7"));
+    }
+
+    #[tokio::test]
+    async fn no_edge_header_without_configured_secret() {
+        let (url, mock) = mock_server().await;
+        let c = client(&url, 30, 100);
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
+        assert_eq!(mock.edge.lock().unwrap().as_deref(), None);
     }
 
     #[test]

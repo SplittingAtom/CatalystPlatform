@@ -568,10 +568,17 @@ async def check_identity_provider_health():
 
     health = await get_identity_provider().health_check()
 
-    return {
-        "healthy": health.healthy,
-        "url": health.endpoint,
-    }
+    response: dict = {"healthy": health.healthy, "url": health.endpoint}
+    # L5: expose autoconfirm/signup posture (CAT-203 linking trusts email_confirmed_at).
+    from core.identity.posture import posture_detail
+
+    try:
+        detail = await posture_detail(get_identity_provider())
+    except Exception:  # health must not fail because the posture probe did
+        detail = None
+    if detail is not None:
+        response["posture"] = detail
+    return response
 
 
 @router.post("/logout")

@@ -25,10 +25,10 @@ use crate::config::Config;
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
-use crate::flight::introspection::{client_ip, Credential};
+use crate::flight::introspection::Credential;
 use crate::query::executor::QueryExecutor;
 use crate::flight::visibility;
-use crate::lake_gate::{self, LakeReadGate};
+use crate::lake_gate::{self, LakeReadGate, ReadScope};
 use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
 /// Arrow Flight server for the Catalyst AI Datalake.
@@ -174,7 +174,7 @@ impl FlightServiceImpl {
         };
         // gRPC (:8816) has no proxy in front, so a client-sent x-forwarded-for
         // is untrusted: attribute rate limits to the real transport peer.
-        let ip = client_ip(None, request.remote_addr().map(|a| a.ip()));
+        let ip = request.remote_addr().map(|a| a.ip());
         authenticator.authenticate(credential, ip).await.map_err(auth_status)
     }
 
@@ -262,7 +262,7 @@ impl FlightService for FlightServiceImpl {
         debug!("Listing flights");
         // The listing itself is a catalog read: gate it before touching the catalog.
         self.lake_gate
-            .check(principal.as_ref(), &[])
+            .check(principal.as_ref(), ReadScope::Listing)
             .await
             .map_err(|e| Status::permission_denied(e.to_string()))?;
 
@@ -349,7 +349,7 @@ impl FlightService for FlightServiceImpl {
         self.lake_gate
             .check(
                 principal.as_ref(),
-                &crate::query::sql_parser::extract_table_references(&sql),
+                ReadScope::Tables(&crate::query::sql_parser::extract_table_references(&sql)),
             )
             .await
             .map_err(|e| Status::permission_denied(e.to_string()))?;

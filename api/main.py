@@ -325,6 +325,17 @@ async def startup_event():
     from core.duckdb_budget import log_budget_at_startup
     log_budget_at_startup()
 
+    # M3: loud signal (ERROR + gauge) while hash masks use the default salt.
+    from core.masking_salt_check import check_masking_salt
+    check_masking_salt()
+
+    # L5: warn when GoTrue autoconfirm/open signup weakens CAT-203 linking.
+    from config.settings import is_auth_enabled as _auth_on
+    if _auth_on():
+        from core.identity import get_identity_provider
+        from core.identity.posture import log_identity_posture_at_startup
+        await log_identity_posture_at_startup(get_identity_provider())
+
     logger = logging.getLogger(__name__)
 
     # spec §3.2 (D9): refuse to start when encrypted connector tokens exist

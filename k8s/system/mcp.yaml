@@ -79,6 +79,12 @@ spec:
             - containerPort: 8819
               name: http
           env:
+            - name: EDGE_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-edge-proxy
+                  key: secret
+                  optional: true
             - name: MCP_PROXY_BASE_URL
               value: "http://api:8000"
             - name: MCP_PROXY_TIMEOUT_SECONDS

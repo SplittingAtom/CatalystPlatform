@@ -29,6 +29,12 @@ spec:
             - --pool
             - Default
           env:
+            - name: MASKING_HASH_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-masking-salt
+                  key: salt
+                  optional: true
             # Fusion hot tier (CAT-174): container-writable path. Ephemeral —
             # a durable PVC is the follow-up before the fusion soak.
             - name: FUSION_HOT_TIER_PATH

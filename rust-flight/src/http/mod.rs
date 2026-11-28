@@ -22,7 +22,7 @@ use arrow::record_batch::RecordBatch;
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
-use crate::flight::introspection::{client_ip, Credential};
+use crate::flight::introspection::{Credential, EDGE_HEADER};
 use crate::admission::{GateError, QueryGate};
 use crate::query::executor::QueryExecutor;
 use crate::lake_gate::LakeReadGate;
@@ -161,7 +161,7 @@ async fn enforce_lake_gate(
     sql: &str,
 ) -> Result<(), HttpError> {
     let tables = crate::query::sql_parser::extract_table_references(sql);
-    gate.check(principal, &tables)
+    gate.check(principal, crate::lake_gate::ReadScope::Tables(&tables))
         .await
         .map_err(|denied| HttpError::Denied(denied.to_string()))
 }
@@ -270,9 +270,11 @@ async fn authenticate(
     let Some(authenticator) = authenticator else {
         return Ok(unauthenticated_outcome(credential));
     };
-    // Behind Traefik the client address arrives in X-Forwarded-For.
+    // Behind Traefik the client address arrives in X-Forwarded-For, trusted
+    // only when the edge header proves the request crossed Traefik (CAT-204).
     let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let ip = client_ip(forwarded, None);
+    let edge = headers.get(EDGE_HEADER).and_then(|v| v.to_str().ok());
+    let ip = authenticator.resolve_client_ip(edge, forwarded, None);
     authenticator.authenticate(credential, ip).await.map_err(|failure| {
         let status = match failure {
             AuthFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,

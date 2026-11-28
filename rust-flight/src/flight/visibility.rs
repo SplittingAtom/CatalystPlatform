@@ -15,7 +15,7 @@ use tonic::Status;
 use tracing::warn;
 
 use crate::flight::introspection::Principal;
-use crate::lake_gate::LakeReadGate;
+use crate::lake_gate::{LakeReadGate, ReadScope};
 use crate::query::executor::{QueryExecutor, NO_IDENTITY_DENIAL};
 use crate::query::sql_parser::extract_table_references;
 
@@ -71,7 +71,10 @@ pub async fn filter_visible(
         if denied.contains(&id) {
             continue;
         }
-        if gate.check(principal, std::slice::from_ref(&id)).await.is_ok() {
+        if gate
+            .check(principal, ReadScope::Tables(std::slice::from_ref(&id)))
+            .await
+            .is_ok() {
             visible.push(id);
         }
     }

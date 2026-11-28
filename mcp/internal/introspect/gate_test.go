@@ -132,16 +132,54 @@ func TestIntrospectRateLimitIs429(t *testing.T) {
 	}
 }
 
-func TestForwardedForCarriesTheEndClient(t *testing.T) {
-	f := newFake(t)
-	h, _, _ := newGateStack(t, f)
-	serve(h, map[string]string{"X-API-Key": testKey, "X-Forwarded-For": "203.0.113.7"})
-	if got := f.seen.Load().(http.Header).Get("X-Forwarded-For"); got != "203.0.113.7, 10.42.0.5" {
-		t.Fatalf("forwarded %q", got)
+const testEdgeSecret = "edge-secret-value"
+
+func newEdgeGate(t *testing.T, f *fakeIntrospect, secret string) http.Handler {
+	t.Helper()
+	logger := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
+	rec := &recorder{}
+	gate := NewGate(f.client(200*time.Millisecond).WithEdgeSecret(secret), NewCache(60*time.Second, 100, time.Now), logger)
+	return auth.RequireSingleCredential(logger, gate.Wrap(rec.handler()))
+}
+
+func TestForwardedForUsesRightmostHopOnlyWhenEdgeAttested(t *testing.T) {
+	cases := []struct {
+		name, secret string
+		headers      map[string]string
+		wantXFF      string
+		wantEdge     string
+	}{
+		{"attested picks right-most, never the forgeable left-most", testEdgeSecret,
+			map[string]string{"X-Forwarded-For": "198.51.100.1, 203.0.113.7", "X-Catalyst-Edge": testEdgeSecret},
+			"203.0.113.7", testEdgeSecret},
+		{"missing edge header ignores XFF", testEdgeSecret,
+			map[string]string{"X-Forwarded-For": "203.0.113.7"}, "10.42.0.5", testEdgeSecret},
+		{"wrong edge header ignores XFF", testEdgeSecret,
+			map[string]string{"X-Forwarded-For": "203.0.113.7", "X-Catalyst-Edge": "nope"}, "10.42.0.5", testEdgeSecret},
+		{"no configured secret ignores XFF and sends no edge header", "",
+			map[string]string{"X-Forwarded-For": "203.0.113.7", "X-Catalyst-Edge": testEdgeSecret}, "10.42.0.5", ""},
+		{"garbled chain falls back to the peer", testEdgeSecret,
+			map[string]string{"X-Forwarded-For": "1.2.3.4, junk", "X-Catalyst-Edge": testEdgeSecret}, "10.42.0.5", testEdgeSecret},
+		{"attested without XFF uses the peer", testEdgeSecret,
+			map[string]string{"X-Catalyst-Edge": testEdgeSecret}, "10.42.0.5", testEdgeSecret},
 	}
-	serve(h, map[string]string{"X-API-Key": "pk_live_other"})
-	if got := f.seen.Load().(http.Header).Get("X-Forwarded-For"); got != "10.42.0.5" {
-		t.Fatalf("forwarded %q without inbound XFF", got)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t)
+			h := newEdgeGate(t, f, c.secret)
+			headers := map[string]string{"X-API-Key": testKey}
+			for k, v := range c.headers {
+				headers[k] = v
+			}
+			serve(h, headers)
+			seen := f.seen.Load().(http.Header)
+			if got := seen.Get("X-Forwarded-For"); got != c.wantXFF {
+				t.Fatalf("X-Forwarded-For = %q, want %q", got, c.wantXFF)
+			}
+			if got := seen.Get("X-Catalyst-Edge"); got != c.wantEdge {
+				t.Fatalf("X-Catalyst-Edge = %q, want %q", got, c.wantEdge)
+			}
+		})
 	}
 }
 

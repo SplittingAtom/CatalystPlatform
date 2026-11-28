@@ -117,6 +117,12 @@ class TestValidateToken:
         result = provider.validate_token(_token(aud="other"))
         assert result.status is TokenStatus.INVALID and not result.active
 
+    @pytest.mark.parametrize("empty_aud", ["", [], None])
+    def test_present_but_empty_audience_is_rejected(self, provider, empty_aud):
+        # L1: only an ABSENT aud may fall back; "", [] and null are present.
+        result = provider.validate_token(_token(claims={"aud": empty_aud}))
+        assert result.status is TokenStatus.INVALID and not result.active
+
     def test_expired_token_reports_expired(self, provider):
         now = int(time.time())
         result = provider.validate_token(_token(iat=now - 7200, exp=now - 3600))
@@ -357,3 +363,29 @@ class TestEmailVerifiedMapping:
         rec = {"id": USER_ID, "email": "a@b.c", "email_confirmed_at": "2026-01-01T00:00:00Z"}
         assert _identity_from_record(rec).email_verified is True
         assert _identity_from_record({"id": USER_ID, "email": "a@b.c"}).email_verified is False
+
+
+class TestSignupPosture:
+    """L5: CAT-203 linking trusts email_confirmed_at, so autoconfirm must be visible."""
+
+    async def test_autoconfirm_on_is_reported_and_warned(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", json={"mailer_autoconfirm": True, "disable_signup": True})
+        posture = await provider.signup_posture()
+        assert posture["autoconfirm"] is True and posture["signup_disabled"] is True
+        assert any("CAT-203" in w for w in posture["warnings"])
+
+    async def test_open_signup_is_warned(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", json={"mailer_autoconfirm": False, "disable_signup": False})
+        posture = await provider.signup_posture()
+        assert posture["autoconfirm"] is False
+        assert any("signup" in w.lower() for w in posture["warnings"])
+
+    async def test_safe_posture_has_no_warnings(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", json={"mailer_autoconfirm": False, "disable_signup": True})
+        assert (await provider.signup_posture())["warnings"] == []
+
+    async def test_unreachable_or_odd_settings_are_unknown_not_safe(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", status=500, json={})
+        posture = await provider.signup_posture()
+        assert posture["autoconfirm"] is None
+        assert posture["warnings"]  # unknown posture must be surfaced

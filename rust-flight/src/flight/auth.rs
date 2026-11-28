@@ -43,7 +43,7 @@ pub struct Claims {
 
 /// Verify an HS256 JWT (signature + expiry) and apply the audience rule:
 /// an `aud` that is present must equal `expected_aud` (string, or one entry of
-/// an array); a token with no `aud` is accepted. An empty `expected_aud`
+/// an array); a token with no `aud` key is accepted (null/empty are rejected). An empty `expected_aud`
 /// disables the rule. Shared by every JWT decode in this crate (CAT-202).
 pub fn decode_checked<T: serde::de::DeserializeOwned>(
     token: &str,
@@ -59,7 +59,8 @@ pub fn decode_checked<T: serde::de::DeserializeOwned>(
 
     if !expected_aud.is_empty() {
         let ok = match claims.get("aud") {
-            None | Some(serde_json::Value::Null) => true,
+            // Only an ABSENT key falls back; null/""/[] are present (L1).
+            None => true,
             Some(serde_json::Value::String(a)) => a == expected_aud,
             Some(serde_json::Value::Array(items)) => {
                 items.iter().any(|i| i.as_str() == Some(expected_aud))
@@ -186,6 +187,15 @@ mod tests {
         assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!(["x", "y"])))).is_err());
         assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!("authenticated")))).is_ok());
         assert!(v.validate(&token_with_aud(secret, None)).is_ok());
+    }
+
+    #[test]
+    fn aud_present_but_empty_or_null_is_rejected() {
+        let secret = "super-secret-jwt-key-for-testing-purposes";
+        let v = JwtValidator::new(secret, "authenticated").unwrap();
+        for aud in [serde_json::json!(""), serde_json::json!([]), serde_json::Value::Null] {
+            assert!(v.validate(&token_with_aud(secret, Some(aud.clone()))).is_err(), "aud {aud}");
+        }
     }
 
     #[test]

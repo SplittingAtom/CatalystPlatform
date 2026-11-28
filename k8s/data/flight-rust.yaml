@@ -194,6 +194,18 @@ spec:
                   name: catalyst-query-admission
                   key: secret
                   optional: true
+            - name: EDGE_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-edge-proxy
+                  key: secret
+                  optional: true
+            - name: MASKING_HASH_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-masking-salt
+                  key: salt
+                  optional: true
           lifecycle:
             # Give Traefik / kube-proxy time to drop this endpoint before the
             # server stops accepting connections.

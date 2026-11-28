@@ -1,0 +1,20 @@
+# CAT-204: edge attestation. Traefik overwrites X-Catalyst-Edge with a shared
+# secret on every public route (customRequestHeaders REPLACES any client-sent
+# value). core/client_ip.py, rust-flight and mcp trust X-Forwarded-For only when
+# this header matches EDGE_PROXY_SECRET, so in-cluster pods (Foundry workloads)
+# cannot forge a client IP.
+#
+# Traefik headers middleware cannot read Secrets, so this is a TEMPLATE: the
+# placeholder is rendered by scripts/ops/apply-edge-secret.sh (never commit a
+# rendered copy). The Ingress objects reference it via
+#   traefik.ingress.kubernetes.io/router.middlewares: catalyst-catalyst-edge-attest@kubernetescrd
+# and the IngressRoute via `middlewares:`. Apply this BEFORE the Ingresses.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: catalyst-edge-attest
+  namespace: catalyst
+spec:
+  headers:
+    customRequestHeaders:
+      X-Catalyst-Edge: "__EDGE_PROXY_SECRET__"

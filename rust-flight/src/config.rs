@@ -147,6 +147,11 @@ pub struct AuthConfig {
 
     /// Per-call timeout (`INTROSPECTION_TIMEOUT_MS`, default 3000)
     pub introspection_timeout_ms: u64,
+
+    /// Edge-attestation secret (`EDGE_PROXY_SECRET`). Traefik adds it as
+    /// `X-Catalyst-Edge`; X-Forwarded-For is trusted only when it matches.
+    #[serde(default)]
+    pub edge_proxy_secret: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -208,6 +213,7 @@ impl Default for AuthConfig {
             introspection_cache_ttl_seconds: 30,
             introspection_cache_max_entries: 10_000,
             introspection_timeout_ms: 3_000,
+            edge_proxy_secret: None,
         }
     }
 }
@@ -332,6 +338,7 @@ impl Config {
                     .unwrap_or_else(|_| "3000".to_string())
                     .parse()
                     .context("Invalid INTROSPECTION_TIMEOUT_MS")?,
+                edge_proxy_secret: env::var("EDGE_PROXY_SECRET").ok().filter(|s| !s.is_empty()),
             },
             groups: GroupConfig {
                 python_api_url: env::var("PYTHON_API_URL")

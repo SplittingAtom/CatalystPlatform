@@ -1,20 +1,25 @@
-"""Trusted-proxy aware client IP resolution (CAT-204).
+"""Edge-attested client IP resolution (CAT-204).
 
-``X-Forwarded-For`` is attacker-controlled unless the TCP peer that delivered
-it is a proxy we run. ``TRUSTED_PROXY_CIDRS`` (comma-separated CIDRs/IPs) names
-those proxies. Empty or unset means XFF is NEVER trusted and the TCP peer is
-the client.
+``X-Forwarded-For`` is attacker-controlled unless the request provably crossed
+our edge proxy. Traefik adds ``X-Catalyst-Edge: <secret>`` on every public
+route (a headers middleware, which OVERWRITES any client-sent value), and
+``EDGE_PROXY_SECRET`` holds the same secret here. XFF is honoured only when
+the header matches (constant-time compare); an unset or empty secret means XFF
+is NEVER trusted and the TCP peer is the client. In-cluster pods (including
+Foundry workloads) cannot know the secret, so they cannot forge a client IP.
 
-When the peer is trusted, the client is the right-most XFF hop that is not
-itself a trusted proxy. Hops further left were supplied by whoever called the
-proxy and can be forged, so they are ignored. Anything unparseable falls back
-to the TCP peer (fail safe).
+When attested, the client is the right-most XFF hop (Traefik appends the real
+peer; hops to its left were supplied by the caller and can be forged).
+Internal services (rust-flight, mcp) forward the resolved IP as a single hop
+together with the edge secret. ``TRUSTED_PROXY_CIDRS`` is an optional extra
+peer check (default empty = no check). Garbled chains fall back to the peer.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import logging
+import hmac
 import os
 from functools import lru_cache
 from typing import Mapping, Optional
@@ -22,6 +27,8 @@ from typing import Mapping, Optional
 logger = logging.getLogger(__name__)
 
 TRUSTED_PROXY_CIDRS_ENV = "TRUSTED_PROXY_CIDRS"
+EDGE_PROXY_SECRET_ENV = "EDGE_PROXY_SECRET"
+EDGE_HEADER = "X-Catalyst-Edge"
 UNKNOWN_CLIENT = "unknown"
 
 _Network = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -58,22 +65,37 @@ def _is_trusted(ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     return any(ip in net for net in networks if net.version == ip.version)
 
 
+def _header(headers: Mapping[str, str], name: str) -> str:
+    return headers.get(name) or headers.get(name.lower()) or ""
+
+
+def _edge_attested(headers: Mapping[str, str]) -> bool:
+    secret = os.getenv(EDGE_PROXY_SECRET_ENV, "")
+    presented = _header(headers, EDGE_HEADER)
+    if not secret or not presented:
+        return False
+    return hmac.compare_digest(presented.encode(), secret.encode())
+
+
 def resolve_client_ip(peer: Optional[str], headers: Mapping[str, str]) -> str:
     """Resolve the client IP from the TCP peer and request headers."""
     fallback = peer or UNKNOWN_CLIENT
-    networks = _trusted_networks()
-    peer_ip = _parse_ip(peer) if peer else None
-    if not networks or peer_ip is None or not _is_trusted(peer_ip, networks):
+    if not _edge_attested(headers):
         return fallback
+    networks = _trusted_networks()
+    if networks:  # optional extra check: the peer must also be an allowed proxy
+        peer_ip = _parse_ip(peer) if peer else None
+        if peer_ip is None or not _is_trusted(peer_ip, networks):
+            return fallback
 
-    forwarded = headers.get("X-Forwarded-For") or headers.get("x-forwarded-for")
+    forwarded = _header(headers, "X-Forwarded-For")
     if not forwarded:
         return fallback
     for hop in reversed(forwarded.split(",")):
         hop_ip = _parse_ip(hop)
         if hop_ip is None:
             return fallback  # garbled chain: do not guess
-        if not _is_trusted(hop_ip, networks):
+        if not networks or not _is_trusted(hop_ip, networks):
             return str(hop_ip)
     return fallback  # every hop is a trusted proxy
 

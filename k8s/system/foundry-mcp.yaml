@@ -94,6 +94,12 @@ spec:
             - containerPort: 8820
               name: http
           env:
+            - name: EDGE_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-edge-proxy
+                  key: secret
+                  optional: true
             # Shared knobs (same names as the Catalyst MCP server).
             - name: MCP_PROXY_BASE_URL
               value: "http://compute:8000"

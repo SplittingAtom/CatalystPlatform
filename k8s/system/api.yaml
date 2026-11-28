@@ -145,17 +145,25 @@ spec:
                   key: secret
                   optional: true
 
-            # Trusted proxies for X-Forwarded-For (CAT-204). Traefik (kube-system)
-            # is the only ingress hop and appends the real client to XFF; the api
-            # takes the right-most untrusted hop. The whole cluster pod CIDR is
-            # trusted so a Traefik reschedule to any node keeps working (a /24
-            # pinned to compute1 would collapse every internet client into one
-            # login bucket if Traefik moved). Internet clients can no longer
-            # forge their IP. Residual: in-cluster pods (Foundry workloads) can
-            # still forge XFF when calling api:8000 directly; closing that needs
-            # a NetworkPolicy on api:8000 (follow-up).
-            - name: TRUSTED_PROXY_CIDRS
-              value: "10.42.0.0/16"
+            # Edge attestation (CAT-204): X-Forwarded-For is trusted only when
+            # X-Catalyst-Edge (stamped by Traefik) equals this secret. Absent =>
+            # XFF never trusted. TRUSTED_PROXY_CIDRS is no longer set (optional
+            # extra peer check only). See scripts/ops/apply-edge-secret.sh.
+            - name: EDGE_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-edge-proxy
+                  key: secret
+                  optional: true
+
+            # Hash-mask salt (M3): secret, optional so the api still boots before
+            # it exists (a default-salt ERROR + gauge is raised instead).
+            - name: MASKING_HASH_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-masking-salt
+                  key: salt
+                  optional: true
 
             # Auth
             - name: SUPABASE_URL

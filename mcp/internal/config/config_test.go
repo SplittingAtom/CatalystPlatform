@@ -163,3 +163,14 @@ func TestFlightBaseURL(t *testing.T) {
 		t.Fatalf("foundry default = %q, %v; want unset", cfg.FlightBaseURL, err)
 	}
 }
+
+func TestEdgeProxySecret(t *testing.T) {
+	cfg, err := Load(envFrom(map[string]string{"MCP_PROXY_BASE_URL": "http://localhost:9000", "EDGE_PROXY_SECRET": " s3cret "}))
+	if err != nil || cfg.EdgeProxySecret != "s3cret" {
+		t.Fatalf("secret = %q err = %v", cfg.EdgeProxySecret, err)
+	}
+	cfg, err = Load(envFrom(map[string]string{"MCP_PROXY_BASE_URL": "http://localhost:9000"}))
+	if err != nil || cfg.EdgeProxySecret != "" {
+		t.Fatalf("unset secret = %q err = %v", cfg.EdgeProxySecret, err)
+	}
+}

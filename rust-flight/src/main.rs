@@ -51,6 +51,13 @@ async fn main() -> Result<()> {
 
     info!("Starting Catalyst Flight Server");
 
+    if policy::masking::default_salt_in_use() {
+        error!(
+            "MASKING_HASH_SALT is unset or the public default: hash masks can be \
+             reversed offline for low-entropy values. Set Secret catalyst-masking-salt."
+        );
+    }
+
     // Load configuration
     let config = Config::from_env()?;
     info!(
