@@ -568,6 +568,33 @@ def _list_lake_tables(catalog: Catalog) -> set[str]:
     return tables
 
 
+_TABLE_REF_RE = re.compile(
+    r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|PIVOT|UNPIVOT|DESCRIBE|SUMMARIZE)\b", re.IGNORECASE
+)
+
+
+def _lake_tables_and_views(
+    catalog: Catalog, sql: str, policy_resolver: Optional[PolicyResolver]
+) -> tuple[set[str], bool, dict[str, str]]:
+    """Lake tables (listed first: a view never shadows a real table, L10) and
+    the views the caller may splice in.
+
+    Table-reference detection uses a word-boundary match, so any whitespace
+    (newline, tab) after FROM/JOIN counts. When the catalog cannot be listed
+    no view is spliced at all: without the table list a colliding view could
+    shadow a real table (fail closed).
+    """
+    available_tables: set[str] = set()
+    if not _TABLE_REF_RE.search(sql):
+        return available_tables, False, _caller_views(policy_resolver, available_tables)
+    try:
+        available_tables = _list_lake_tables(catalog)
+    except Exception as e:
+        logger.warning(f"Error enumerating catalog tables; views are not expanded: {e}")
+        return set(), False, {}
+    return available_tables, True, _caller_views(policy_resolver, available_tables)
+
+
 def _get_fusion_identifiers() -> dict[str, str]:
     """Fusion identifiers, memoized behind a short TTL (see :func:`_load_fusion_identifiers`).
 
@@ -922,20 +949,9 @@ def _setup_duckdb_with_tables(
 
     duckdb_config = get_duckdb_config()
 
-    # Lake tables first: a Catalyst view never shadows a real table (L10).
-    sql_upper = sql.upper()
-    has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE ', 'PIVOT '])
-    available_tables: set[str] = set()
-    tables_listed = False
-    if has_table_refs:
-        try:
-            available_tables = _list_lake_tables(catalog)
-            tables_listed = True
-        except Exception as e:
-            logger.warning(f"Error enumerating catalog tables: {e}")
-
-    # Expand only the views this caller may see (owner/group/public, L10)
-    available_views = _caller_views(policy_resolver, available_tables)
+    available_tables, tables_listed, available_views = _lake_tables_and_views(
+        catalog, sql, policy_resolver
+    )
     expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
 
     if expanded_sql != sql:
