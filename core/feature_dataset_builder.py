@@ -165,17 +165,10 @@ def selected_columns_map(
 
 
 def _configured_connection() -> Any:
-    import duckdb
+    # Private 0700 spill dir per connection, removed on close (CAT-274 / H1).
+    from core.duckdb_sandbox import open_connection
 
-    from config.settings import get_duckdb_config
-
-    config = get_duckdb_config()
-    con = duckdb.connect()
-    con.execute(f"SET memory_limit='{config.memory_limit}'")
-    if config.threads > 0:
-        con.execute(f"SET threads={config.threads}")
-    con.execute(f"SET temp_directory='{config.temp_directory}'")
-    return con
+    return open_connection()
 
 
 def _policy_bound_connection(
