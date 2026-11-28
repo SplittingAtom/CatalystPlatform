@@ -768,7 +768,8 @@ class AuthRepository(BaseRepository):
             self._log_audit(
                 cursor,
                 AuditEventType.USER_DELETED,
-                user_id=actor_id,
+                # A self hard-delete would reference the just-deleted user (FK).
+                user_id=None if hard and actor_id == user_id else actor_id,
                 details={"deleted_user_id": str(user_id), "hard": hard},
             )
 
@@ -1331,17 +1332,23 @@ class AuthRepository(BaseRepository):
             if not row:
                 return False
 
-            cursor.execute(
-                "DELETE FROM public.service_accounts WHERE id = %s",
-                (str(account_id),),
-            )
-
+            # Audit first: auth_audit_log.service_account_id is an FK, so the
+            # row must be written while the account still exists (CAT-244).
+            # The FK is ON DELETE SET NULL, hence the id is also kept in details.
             self._log_audit(
                 cursor,
                 AuditEventType.API_KEY_REVOKED,
                 user_id=actor_id,
                 service_account_id=account_id,
-                details={"account_name": row["name"]},
+                details={
+                    "account_name": row["name"],
+                    "service_account_id": str(account_id),
+                },
+            )
+
+            cursor.execute(
+                "DELETE FROM public.service_accounts WHERE id = %s",
+                (str(account_id),),
             )
 
             return True
