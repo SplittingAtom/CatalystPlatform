@@ -112,10 +112,10 @@ class TestValidateToken:
     def test_token_without_audience_still_validates(self, provider):
         assert provider.validate_token(_token(aud=None)).active
 
-    def test_wrong_audience_is_accepted_like_legacy_client(self, provider):
-        # Legacy SupabaseClient behaviour: GoTrue may omit/alter aud, so the
-        # signature is what matters. Pinned so the refactor is behaviour-neutral.
-        assert provider.validate_token(_token(aud="other")).active
+    def test_wrong_audience_is_rejected(self, provider):
+        # CAT-202: aud present and != "authenticated" must not be accepted.
+        result = provider.validate_token(_token(aud="other"))
+        assert result.status is TokenStatus.INVALID and not result.active
 
     def test_expired_token_reports_expired(self, provider):
         now = int(time.time())
