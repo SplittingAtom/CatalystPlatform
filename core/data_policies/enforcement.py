@@ -201,7 +201,27 @@ def _reads_other_table(exc: Exception) -> bool:
     )
 
 
-def _policy_error(table_id: str, policy: TablePolicy, exc: Exception) -> PolicyApplicationError:
+_OOM_MARKERS = ("Out of Memory Error",)
+_INTERRUPT_MARKERS = ("INTERRUPT Error", "Interrupted!")
+
+
+def _resource_error(table_id: str, exc: Exception) -> Optional[Exception]:
+    """A resource failure (memory limit, interrupt/timeout) is not a broken
+    policy: re-raise it as the matching DuckDB error so the query layer maps
+    it to RESOURCE_LIMIT / TIMEOUT and applies its normal retry rule (L3).
+    Streamed errors arrive as OSError, so the text is checked too."""
+    text = str(exc)
+    if isinstance(exc, duckdb.OutOfMemoryException) or any(m in text for m in _OOM_MARKERS):
+        return duckdb.OutOfMemoryException(
+            f"Out of Memory Error: applying the data policy on {table_id} exceeded the "
+            "memory limit. Narrow the query or use engine=\"datafusion\"."
+        )
+    if isinstance(exc, duckdb.InterruptException) or any(m in text for m in _INTERRUPT_MARKERS):
+        return duckdb.InterruptException("INTERRUPT Error: the query was interrupted")
+    return None
+
+
+def _policy_error(table_id: str, policy: TablePolicy, exc: Exception) -> Exception:
     """Log DuckDB's detail server-side; return the fixed client-facing error.
 
     A row filter that reads another table (``x IN (SELECT .. FROM c.n.other)``)
@@ -210,6 +230,10 @@ def _policy_error(table_id: str, policy: TablePolicy, exc: Exception) -> PolicyA
     know to rewrite the policy rather than look for a typo.
     """
     ids = ", ".join(policy.policy_ids) or "unknown"
+    resource = _resource_error(table_id, exc)
+    if resource is not None:
+        logger.warning("Staging data policy %s on %s hit a resource limit: %s", ids, table_id, exc)
+        return resource
     logger.error("Data policy %s could not be applied to %s: %s", ids, table_id, exc)
     if _reads_other_table(exc):
         message = (
