@@ -161,7 +161,7 @@ async fn enforce_lake_gate(
     sql: &str,
 ) -> Result<(), HttpError> {
     let tables = crate::query::sql_parser::extract_table_references(sql);
-    gate.check(principal, &tables)
+    gate.check(principal, crate::lake_gate::ReadScope::Tables(&tables))
         .await
         .map_err(|denied| HttpError::Denied(denied.to_string()))
 }

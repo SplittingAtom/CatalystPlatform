@@ -32,18 +32,38 @@ impl std::fmt::Display for LakeReadDenied {
 
 impl std::error::Error for LakeReadDenied {}
 
-/// Decides whether `principal` may read the referenced tables.
+/// What a caller wants to read. An explicit enum, not "empty slice means
+/// listing": table-less SQL (`SELECT 1`) references zero tables yet is NOT a
+/// catalog listing, and a gate must be able to tell the two apart (L9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadScope<'a> {
+    /// The catalog listing itself (list_flights).
+    Listing,
+    /// The tables a statement references (`catalog.namespace.table` ids);
+    /// may be empty for table-less SQL.
+    Tables(&'a [String]),
+}
+
+impl ReadScope<'_> {
+    /// The referenced table ids (empty for a listing).
+    pub fn table_ids(&self) -> &[String] {
+        match self {
+            Self::Listing => &[],
+            Self::Tables(ids) => ids,
+        }
+    }
+}
+
+/// Decides whether `principal` may read `scope`.
 ///
 /// `principal` is `None` only when authentication is disabled or the
 /// deprecated `local_jwt` mode is active (no introspected identity).
-/// `table_ids` are `catalog.namespace.table` identifiers; an empty slice means
-/// "the catalog listing itself" (list_flights).
 #[async_trait]
 pub trait LakeReadGate: Send + Sync {
     async fn check(
         &self,
         principal: Option<&Principal>,
-        table_ids: &[String],
+        scope: ReadScope<'_>,
     ) -> Result<(), LakeReadDenied>;
 
     /// Prometheus text for this gate's counters (empty when it has none).
@@ -61,7 +81,7 @@ impl LakeReadGate for AllowAllGate {
     async fn check(
         &self,
         _principal: Option<&Principal>,
-        _table_ids: &[String],
+        _scope: ReadScope<'_>,
     ) -> Result<(), LakeReadDenied> {
         Ok(())
     }
@@ -136,7 +156,7 @@ impl LakeReadGate for PermissionLakeGate {
     async fn check(
         &self,
         principal: Option<&Principal>,
-        _table_ids: &[String],
+        _scope: ReadScope<'_>,
     ) -> Result<(), LakeReadDenied> {
         if self.mode == GbacMode::Off {
             return Ok(());
@@ -173,11 +193,14 @@ pub mod testing {
     use super::*;
     use std::sync::Mutex;
 
-    /// Denies any table id in `denied`; records every call.
+    /// Denies any table id in `denied` (and the listing when `deny_listing`);
+    /// records every call (`listings` counts `ReadScope::Listing` calls).
     #[derive(Default)]
     pub struct RecordingGate {
         pub denied: Vec<String>,
+        pub deny_listing: bool,
         pub calls: Mutex<Vec<(Option<String>, Vec<String>)>>,
+        pub listings: Mutex<usize>,
     }
 
     #[async_trait]
@@ -185,8 +208,15 @@ pub mod testing {
         async fn check(
             &self,
             principal: Option<&Principal>,
-            table_ids: &[String],
+            scope: ReadScope<'_>,
         ) -> Result<(), LakeReadDenied> {
+            if scope == ReadScope::Listing {
+                *self.listings.lock().unwrap() += 1;
+                if self.deny_listing {
+                    return Err(LakeReadDenied { reason: "listing denied".into() });
+                }
+            }
+            let table_ids = scope.table_ids();
             self.calls
                 .lock()
                 .unwrap()
@@ -206,8 +236,8 @@ mod tests {
     #[tokio::test]
     async fn default_gate_allows_everything() {
         let gate = default_gate();
-        assert!(gate.check(None, &[]).await.is_ok());
-        assert!(gate.check(None, &["c.n.t".to_string()]).await.is_ok());
+        assert!(gate.check(None, ReadScope::Listing).await.is_ok());
+        assert!(gate.check(None, ReadScope::Tables(&["c.n.t".to_string()])).await.is_ok());
     }
 
     fn principal(super_admin: bool, query: Option<&str>, token_type: &str) -> Principal {
@@ -240,7 +270,7 @@ mod tests {
             principal(false, Some("reader"), "service_key"),
             principal(false, Some("reader"), "personal_key"),
         ] {
-            assert!(g.check(Some(&p), &ids()).await.is_ok());
+            assert!(g.check(Some(&p), ReadScope::Tables(&ids())).await.is_ok());
         }
         assert_eq!(g.would_deny_total(), 0);
     }
@@ -254,18 +284,18 @@ mod tests {
             principal(false, None, "service_key"),
             principal(false, None, "personal_key"),
         ] {
-            let err = g.check(Some(&p), &ids()).await.unwrap_err();
+            let err = g.check(Some(&p), ReadScope::Tables(&ids())).await.unwrap_err();
             assert!(err.to_string().contains("query access required"));
             // The listing itself is gated too.
-            assert!(g.check(Some(&p), &[]).await.is_err());
+            assert!(g.check(Some(&p), ReadScope::Listing).await.is_err());
         }
     }
 
     #[tokio::test]
     async fn audit_never_blocks_but_counts_would_denies() {
         let g = PermissionLakeGate::new(GbacMode::Audit);
-        assert!(g.check(Some(&principal(false, None, "jwt")), &ids()).await.is_ok());
-        assert!(g.check(Some(&principal(false, Some("reader"), "jwt")), &ids()).await.is_ok());
+        assert!(g.check(Some(&principal(false, None, "jwt")), ReadScope::Tables(&ids())).await.is_ok());
+        assert!(g.check(Some(&principal(false, Some("reader"), "jwt")), ReadScope::Tables(&ids())).await.is_ok());
         assert_eq!(g.would_deny_total(), 1);
         assert!(g.render_prometheus().contains("flight_lake_read_gbac_would_deny_total{engine=\"datafusion\"} 1"));
     }
@@ -273,14 +303,25 @@ mod tests {
     #[tokio::test]
     async fn off_skips_the_rule_entirely() {
         let g = PermissionLakeGate::new(GbacMode::Off);
-        assert!(g.check(Some(&principal(false, None, "jwt")), &ids()).await.is_ok());
+        assert!(g.check(Some(&principal(false, None, "jwt")), ReadScope::Tables(&ids())).await.is_ok());
         assert_eq!(g.would_deny_total(), 0);
     }
 
     #[tokio::test]
     async fn no_principal_is_allowed() {
         let g = PermissionLakeGate::new(GbacMode::Enforce);
-        assert!(g.check(None, &ids()).await.is_ok());
+        assert!(g.check(None, ReadScope::Tables(&ids())).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn listing_and_table_less_sql_are_distinguishable() {
+        use super::testing::RecordingGate;
+        let gate = RecordingGate { deny_listing: true, ..Default::default() };
+        // Table-less SQL (`SELECT 1`) is an empty Tables scope, not a listing.
+        assert!(gate.check(None, ReadScope::Tables(&[])).await.is_ok());
+        assert!(gate.check(None, ReadScope::Listing).await.is_err());
+        assert_eq!(*gate.listings.lock().unwrap(), 1);
+        assert_eq!(ReadScope::Listing.table_ids().len(), 0);
     }
 
     #[test]
