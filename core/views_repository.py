@@ -37,115 +37,64 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 
-def infer_view_schema(sql: str) -> list[ViewField]:
+def infer_view_schema(sql: str, *, policy_resolver: Any) -> list[ViewField]:
+    """Infer a view's output schema with DuckDB ``DESCRIBE`` (H2).
+
+    The SQL runs through the query engine's own setup
+    (core.query._setup_duckdb_with_tables): lake tables are registered with
+    ``policy_resolver``'s Shield row filters and masks already applied, the
+    statement is checked and the connection is sandboxed (CAT-215/216). So
+    ``PIVOT t ON <masked column>`` names columns after *masked* values, and a
+    denied table yields no schema. Callers pass the resolver of the user the
+    view is created/updated as.
+
+    Returns an empty schema when inference fails; the view can still be saved.
     """
-    Infer schema from SQL query using DuckDB DESCRIBE.
+    from core.query import _setup_duckdb_with_tables
 
-    Args:
-        sql: SQL query string
-
-    Returns:
-        List of ViewField objects representing the output schema
-    """
-    import duckdb
-    from core.catalog import Catalog
-    from config.settings import get_duckdb_config
-
-    duckdb_config = get_duckdb_config()
-    con = duckdb.connect()
-
+    con = None
     try:
-        # Configure DuckDB
-        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-        if duckdb_config.threads > 0:
-            con.execute(f"SET threads={duckdb_config.threads}")
-
-        # Check if SQL references tables (has FROM/JOIN/INTO keywords)
-        sql_upper = sql.upper()
-        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
-
-        if has_table_refs:
-            # We need to load referenced tables to infer schema
-            # Use the catalog to get table data
-            try:
-                from core.query import _extract_table_references
-
-                catalog = Catalog()
-                available_tables: set[str] = set()
-                for namespace in catalog.list_namespaces():
-                    for table_name in catalog.list_tables(namespace):
-                        available_tables.add(f"{namespace}.{table_name}".lower())
-
-                referenced_tables = _extract_table_references(sql, available_tables)
-
-                created_databases: set[str] = set()
-                created_schemas: set[str] = set()
-
-                for full_table_name in referenced_tables:
-                    parts = full_table_name.split(".")
-                    if len(parts) != 3:
-                        continue
-
-                    db_name, schema_name, table_name = parts
-
-                    if db_name not in created_databases:
-                        con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
-                        created_databases.add(db_name)
-
-                    schema_key = f"{db_name}.{schema_name}"
-                    if schema_key not in created_schemas:
-                        con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
-                        created_schemas.add(schema_key)
-
-                    iceberg_table = catalog.get_table(full_table_name)
-                    arrow_table = iceberg_table.scan().to_arrow()
-
-                    temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-                    con.register(temp_name, arrow_table)
-                    con.execute(
-                        f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
-                        f"AS SELECT * FROM {temp_name}"
-                    )
-                    con.execute(f"DROP VIEW {temp_name}")
-
-            except Exception as e:
-                logger.warning(f"Error loading tables for schema inference: {e}")
-                # Continue with DESCRIBE anyway - might fail but let's try
-
-        # CAT-215: binding the caller's SQL must not reach files or the network
-        # (read_csv binds by sampling the file), so sandbox before DESCRIBE.
-        from core.sql_guard import lock_down, require_single_statement
-
-        require_single_statement(sql)
-        lock_down(con)
-
-        # Use DESCRIBE to get schema
-        describe_sql = f"DESCRIBE ({sql})"
-        result = con.execute(describe_sql).fetchall()
-
-        schema = []
-        for i, row in enumerate(result):
-            # DuckDB DESCRIBE returns: column_name, column_type, null, key, default, extra
-            col_name = row[0]
-            col_type = row[1]
-            is_nullable = row[2] == "YES" if len(row) > 2 else True
-
-            schema.append(ViewField(
+        con, expanded_sql = _setup_duckdb_with_tables(
+            _catalog_or_none(), sql, policy_resolver=policy_resolver,
+        )
+        result = con.execute(f"DESCRIBE ({expanded_sql})").fetchall()
+        return [
+            ViewField(
                 id=i + 1,
-                name=col_name,
-                type=_map_duckdb_type(col_type),
-                required=not is_nullable,
-                doc=None
-            ))
-
-        return schema
-
+                name=row[0],
+                type=_map_duckdb_type(row[1]),
+                # DESCRIBE returns: column_name, column_type, null, key, default, extra
+                required=not (row[2] == "YES" if len(row) > 2 else True),
+                doc=None,
+            )
+            for i, row in enumerate(result)
+        ]
     except Exception as e:
         logger.error(f"Failed to infer schema: {e}")
-        # Return empty schema on failure - view can still be created
         return []
     finally:
-        con.close()
+        if con is not None:
+            con.close()
+
+
+def _catalog_or_none() -> Any:
+    """The lake catalog, or None when it is unavailable (table-less SQL still infers)."""
+    from core.catalog import Catalog
+
+    try:
+        return Catalog()
+    except Exception as e:
+        logger.warning(f"Catalog unavailable for schema inference: {e}")
+        return None
+
+
+def _resolver_for(user_id: UUID, policy_resolver: Any) -> Any:
+    """The given resolver, or one that evaluates Shield as ``user_id`` (fail closed)."""
+    if policy_resolver is not None:
+        return policy_resolver
+    from core.data_policies import principal
+
+    return principal.resolver_for_owner(user_id)
 
 
 def _map_duckdb_type(duckdb_type: str) -> str:
@@ -213,16 +162,22 @@ class ViewsRepository(BaseRepository):
         view: ViewCreate,
         owner_id: UUID,
         schema: Optional[list[ViewField]] = None,
+        policy_resolver: Any = None,
     ) -> View:
-        """Create a new view with initial version."""
+        """Create a new view with initial version.
+
+        A missing schema is inferred with Shield applied as the creating user
+        (``policy_resolver``, else resolved from ``owner_id``) — H2.
+        """
+        from core.view_access import ensure_not_lake_table
+
+        # A view must never shadow a real lake table (L10).
+        ensure_not_lake_table(view.catalog, view.namespace, view.name)
+        if schema is None:
+            schema = infer_view_schema(
+                view.sql, policy_resolver=_resolver_for(owner_id, policy_resolver),
+            )
         with self._get_cursor() as cursor:
-            # Infer schema if not provided
-            if schema is None:
-                try:
-                    schema = infer_view_schema(view.sql)
-                except Exception as e:
-                    logger.warning(f"Schema inference failed: {e}")
-                    schema = []
 
             # Create the view
             cursor.execute(
@@ -429,8 +384,12 @@ class ViewsRepository(BaseRepository):
         view_id: UUID,
         update: ViewUpdate,
         user_id: UUID,
+        policy_resolver: Any = None,
     ) -> Optional[View]:
-        """Update a view, creating a new version if SQL changed."""
+        """Update a view, creating a new version if SQL changed.
+
+        Changed SQL is re-inferred with Shield applied as ``user_id`` (H2).
+        """
         with self._get_cursor() as cursor:
             # Get current view and verify ownership
             cursor.execute(
@@ -475,7 +434,9 @@ class ViewsRepository(BaseRepository):
 
                 # Infer new schema
                 try:
-                    new_schema = infer_view_schema(new_sql)
+                    new_schema = infer_view_schema(
+                        new_sql, policy_resolver=_resolver_for(user_id, policy_resolver),
+                    )
                     # Check if schema changed
                     cursor.execute(
                         """
@@ -756,7 +717,13 @@ class ViewsRepository(BaseRepository):
 
         Returns:
             True if renamed successfully, False if source not found or target exists
+
+        Raises:
+            ViewNameConflict: the target identifier is a lake table (L10).
         """
+        from core.view_access import ensure_not_lake_table
+
+        ensure_not_lake_table(new_catalog, new_namespace, new_name)
         with self._get_cursor() as cursor:
             # Check source exists
             cursor.execute(
@@ -956,8 +923,14 @@ class ViewsRepository(BaseRepository):
         view_id: UUID,
         user_id: UUID,
         limit: int = 1000,
+        policy_resolver: Any = None,
     ) -> dict[str, Any]:
-        """Execute view SQL and return results."""
+        """Execute view SQL as the caller and return results.
+
+        The caller's Shield denials, row filters and masks are applied at table
+        registration exactly as on /query/sql (H2). ``policy_resolver`` is the
+        caller's; without one, Shield is evaluated for ``user_id``.
+        """
         view = self.get_view(view_id, user_id)
         if not view:
             raise ValueError("View not found or access denied")
@@ -973,7 +946,9 @@ class ViewsRepository(BaseRepository):
         if "LIMIT" not in sql.upper():
             sql = f"{sql.rstrip().rstrip(';')} LIMIT {limit}"
 
-        arrow_table = query_sql(catalog, sql)
+        arrow_table = query_sql(
+            catalog, sql, policy_resolver=_resolver_for(user_id, policy_resolver),
+        )
 
         # Convert to columnar format
         data = {col: arrow_table.column(col).to_pylist() for col in arrow_table.column_names}

@@ -241,8 +241,12 @@ def execute_query_job(job: Job) -> JobExecutionResult:
 
     Returns:
         JobExecutionResult with row count and optional target table
+
+    Lake tables are read with the Shield policies of the job OWNER (the
+    job row's owner_id, resolved now — M5): denials, row filters, masks.
     """
     from core.catalog import Catalog
+    from core.data_policies import principal
     from core.query import query_sql
 
     config = job.config
@@ -255,7 +259,9 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     logger.debug(f"SQL: {sql[:200]}...")
 
     catalog = Catalog()
-    result_table = query_sql(catalog, sql)
+    result_table = query_sql(
+        catalog, sql, policy_resolver=principal.resolver_for_owner(job.owner_id),
+    )
     row_count = result_table.num_rows
 
     output: dict[str, Any] = {
@@ -507,7 +513,7 @@ def execute_script_job(job: Job) -> JobExecutionResult:
     logger.info(f"Executing script job {job.id}: {job.name} (language: {language})")
 
     if language == "sql":
-        return _execute_sql_script(code, config)
+        return _execute_sql_script(code, config, owner_id=job.owner_id)
     elif language == "python":
         return _execute_python_script(code, config)
     else:
@@ -577,9 +583,13 @@ def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
     The builder owns status transitions, events, and error persistence on
     the dataset row; the JobExecutionResult mirrors its summary for the
     scheduler execution history.
+
+    The build runs with the Shield policies of the job's owner (the dataset
+    owner), resolved now — never an id from the editable config (H3).
     """
     from config.settings import get_app_db_uri
     from core.catalog import Catalog
+    from core.data_policies import principal
     from core.feature_dataset_builder import execute_build
     from core.features_repository import FeaturesRepository
 
@@ -595,6 +605,7 @@ def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
         repo=repository,
         timeout_seconds=job.config.get("build_timeout_seconds"),
         regenerate=bool(job.config.get("regenerate")),
+        policy_resolver=principal.resolver_for_owner(job.owner_id),
     )
     return JobExecutionResult(
         success=bool(summary.get("success")),
@@ -1185,20 +1196,27 @@ def _normalize_dataframe_columns(df):
     return df
 
 
-def _execute_sql_script(code: str, config: dict[str, Any]) -> JobExecutionResult:
+def _execute_sql_script(
+    code: str, config: dict[str, Any], owner_id: Optional[Any] = None,
+) -> JobExecutionResult:
     """Execute a SQL script.
 
     Args:
         code: SQL code to execute
         config: Job config with optional parameters
+        owner_id: The job owner; every statement reads the lake with the
+            owner's Shield policies (M5). No owner fails closed while
+            data_policies is on.
 
     Returns:
         JobExecutionResult with execution output
     """
     from core.catalog import Catalog
+    from core.data_policies import principal
     from core.query import query_sql
 
     catalog = Catalog()
+    resolver = principal.resolver_for_owner(owner_id)
 
     # Execute each statement
     statements = [s.strip() for s in code.split(";") if s.strip()]
@@ -1207,7 +1225,7 @@ def _execute_sql_script(code: str, config: dict[str, Any]) -> JobExecutionResult
 
     for stmt in statements:
         try:
-            result = query_sql(catalog, stmt)
+            result = query_sql(catalog, stmt, policy_resolver=resolver)
             total_rows += result.num_rows
             results.append({"sql": stmt[:100], "rows": result.num_rows})
         except Exception as e:

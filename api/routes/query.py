@@ -387,12 +387,15 @@ def _policy_resolver(request: Optional[Request]):
     filters and masks at registration. None when policies cannot apply.
     """
     from core.data_policies.enforcement import policies_from_directives
+    from core.data_policies.principal import BoundResolver, Viewer
 
     def resolve(tables: frozenset) -> dict:
         masking, row_filters = _evaluate_table_policies(sorted(tables), request)
         return policies_from_directives(masking, row_filters)
 
-    return resolve
+    # The caller also decides which Catalyst views can be spliced in (L10).
+    user = getattr(getattr(request, "state", None), "user", None)
+    return BoundResolver(resolve, Viewer.of(user) if user is not None else None)
 
 
 class SQLQueryRequest(BaseModel):

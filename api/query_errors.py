@@ -29,6 +29,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from core.data_policies.enforcement import PolicyApplicationError
+from core.data_policies.principal import PolicyEngineUnavailable
 from core.sql_guard import ForbiddenStatement, SqlSyntaxError
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,8 @@ def _classify_known(exc: BaseException) -> Optional[tuple[int, str, str]]:
         return 400, "FORBIDDEN_STATEMENT", sanitize(str(exc))
     if isinstance(exc, SqlSyntaxError):
         return 400, "SYNTAX_ERROR", sanitize(str(exc))
+    if isinstance(exc, PolicyEngineUnavailable):
+        return 503, "POLICY_ERROR", str(exc)
     if isinstance(exc, PolicyApplicationError):
         return 400, "POLICY_ERROR", sanitize(str(exc))
     if isinstance(exc, PermissionError):

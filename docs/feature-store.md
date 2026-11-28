@@ -152,6 +152,21 @@ The build path (`core/feature_dataset_builder.py`) composes:
    reads the landed table. Builds run as `feature_dataset_build` scheduler
    jobs owned by the requesting user (`FEATURE_BUILD_INLINE=1` runs them in
    an API thread for local dev).
+5. **Data policies** (H3) — every pinned table is registered with Shield
+   denials, row filters and column masks already applied (the same
+   registration-time enforcement as `/query/sql`, CAT-216), and the SQL
+   spine must be a single statement.
+   - **Preview** applies the *requesting user's* policies.
+   - **Builds** run as the *dataset owner*: the creator, and a regenerate
+     keeps the original owner (taken from the previous build job's
+     `owner_id`, never from job config). The owner's policies are resolved
+     at run time on the worker; an unknown, inactive or missing owner fails
+     the build while `data_policies` is on.
+   - The build output is a **new Iceberg table**. Anyone who reads it sees
+     the owner-scoped (already filtered and masked) rows, governed by the
+     policies on the *output* table, not by the source tables' policies for
+     the reader. Put policies on the output table, or keep it in a
+     restricted namespace, when readers must not see what the owner sees.
 
 Size caps and limits: preview ≤500 rows; download ≤10,000 rows per request;
 build memory is bounded by the DuckDB config (`DUCKDB_MEMORY_LIMIT`). Very

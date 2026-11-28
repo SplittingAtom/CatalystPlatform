@@ -617,6 +617,22 @@ def get_job(
     return job
 
 
+def _require_config_owner(job: Job, user: CurrentUser) -> None:
+    """Only the owner (or a super admin) may change a job's config (M5).
+
+    Query/script jobs read the lake with the OWNER's Shield policies, so
+    letting anyone else rewrite the SQL would run it with the owner's access.
+    Ownerless jobs (created with auth disabled) stay editable.
+    """
+    if not is_auth_enabled() or job.owner_id is None or user.is_super_admin:
+        return
+    if str(job.owner_id) != str(user.id):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the job owner can change its configuration.",
+        )
+
+
 @router.put("/jobs/{job_id}", response_model=Job)
 def update_job(
     job_id: UUID,
@@ -636,6 +652,7 @@ def update_job(
         existing = repo.get_job(job_id)
         if not existing:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        _require_config_owner(existing, user)
         require_explicit_write_mode(existing.job_type, update.config)
 
         from core.ingestion_secrets import encrypt_config_tokens

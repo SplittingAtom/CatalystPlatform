@@ -18,6 +18,7 @@ from core.sql_guard import (
     enforce_statement_policy,
     require_single_statement,
 )
+from core.view_access import ViewRecord  # public by default
 
 HOSTS = "/etc/hosts"
 
@@ -158,7 +159,7 @@ class TestCoreQueryPaths:
         from core.query import query_sql
 
         evil = "SELECT 1 AS a) SELECT 1; COPY (SELECT 1) TO '/tmp/pwn.csv'; WITH x AS (SELECT 1"
-        with patch("core.query._get_available_views", return_value={"c.n.v": evil}):
+        with patch("core.query._get_available_views", return_value={"c.n.v": ViewRecord(evil)}):
             with pytest.raises(ForbiddenStatement):
                 query_sql(catalog, "SELECT * FROM c.n.v")
 
@@ -217,5 +218,5 @@ class TestRouteBlock:
 
         # Unsandboxed, binding read_csv samples the file and returns its columns.
         with patch("core.catalog.Catalog", side_effect=RuntimeError("no catalog")):
-            assert infer_view_schema(f"SELECT * FROM read_csv('{HOSTS}')") == []
-            assert [f.name for f in infer_view_schema("SELECT 1 AS a")] == ["a"]
+            assert infer_view_schema(f"SELECT * FROM read_csv('{HOSTS}')", policy_resolver=None) == []
+            assert [f.name for f in infer_view_schema("SELECT 1 AS a", policy_resolver=None)] == ["a"]
