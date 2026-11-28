@@ -137,6 +137,18 @@ spec:
             - name: QUERY_RATE_LIMIT_OVERRIDES
               value: "6d306325-7d24-4b53-ab92-da6020b64765=60000/1000000"
 
+            # Trusted proxies for X-Forwarded-For (CAT-204). Traefik (kube-system,
+            # single pod on compute1, externalTrafficPolicy=Local) is the only
+            # ingress hop; its pod IP is unstable but always inside compute1's
+            # node pod CIDR 10.42.0.0/24 (verified 2026-11-28: 10.42.0.167).
+            # Empty => XFF never trusted (every internet client then shares the
+            # Traefik IP bucket, so do not leave it empty in production).
+            # Residual risk: workload pods scheduled on compute1 share this /24
+            # and could forge XFF; pin Traefik to compute1 (HelmChartConfig
+            # nodeSelector) and restrict workload->api:8000 via NetworkPolicy.
+            - name: TRUSTED_PROXY_CIDRS
+              value: "10.42.0.0/24"
+
             # Auth
             - name: SUPABASE_URL
               value: "http://supabase-auth:9999"

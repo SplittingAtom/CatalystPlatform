@@ -14,6 +14,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from core.client_ip import get_client_ip as resolve_request_ip
+
 logger = logging.getLogger(__name__)
 
 
@@ -436,13 +438,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return f"user:{user.id}"
 
         # Fall back to IP address
-        client_ip = request.client.host if request.client else "unknown"
-
-        # Check for X-Forwarded-For header (behind proxy)
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            # Take the first IP (client IP)
-            client_ip = forwarded_for.split(",")[0].strip()
+        # X-Forwarded-For is honoured only from trusted proxies (CAT-204).
+        client_ip = resolve_request_ip(request)
 
         return f"ip:{client_ip}"
 

@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from config.settings import get_app_db_uri
 from core.storage_repository import StorageRepository
+from core.client_ip import get_client_ip as resolve_request_ip
 from models.storage import (
     AdoptIcebergTableResult,
     AdoptIcebergTablesRequest,
@@ -68,10 +69,8 @@ def get_repository() -> StorageRepository:
 
 def _get_client_ip(request: Request) -> Optional[str]:
     """Extract client IP from request."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else None
+    resolved = resolve_request_ip(request)
+    return None if resolved == "unknown" else resolved
 
 
 # ============================================================================
