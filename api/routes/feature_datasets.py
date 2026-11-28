@@ -9,6 +9,13 @@ convenience read of the landed table, never a separate build mode.
 
 Cancellation sets status='cancelling'; the build's watchdog thread (in
 whichever process runs it) polls the row and interrupts DuckDB (CAT-137).
+
+Data policies (H3): preview applies the REQUESTING user's Shield denials,
+row filters and masks. A build runs as the dataset OWNER (the creator; a
+regenerate keeps the original owner) with the owner's policies resolved at
+run time, and lands a NEW Iceberg table. Readers of that output table see
+owner-scoped data, subject to whatever policies govern the output table
+itself — not the source tables' policies for the reader.
 """
 
 from __future__ import annotations
@@ -91,6 +98,7 @@ def _dispatch_build(
 
     dataset_id = str(dataset_row["id"])
     build_timeout = timeout_seconds or DEFAULT_BUILD_TIMEOUT_SECONDS
+    owner_id = _dataset_owner_id(dataset_row, user)
     config = {
         "dataset_id": dataset_id,
         "regenerate": regenerate,
@@ -101,7 +109,7 @@ def _dispatch_build(
     inline = os.getenv("FEATURE_BUILD_INLINE", "").lower() in ("1", "true")
     if not inline:
         try:
-            return _queue_scheduler_job(dataset_row, user, config, build_timeout)
+            return _queue_scheduler_job(dataset_row, user, owner_id, config, build_timeout)
         except Exception as e:
             logger.warning(
                 "Scheduler dispatch failed for dataset %s (%s) — running inline",
@@ -110,7 +118,7 @@ def _dispatch_build(
 
     thread = threading.Thread(
         target=_run_inline,
-        args=(dataset_id, build_timeout, regenerate),
+        args=(dataset_id, build_timeout, regenerate, owner_id),
         daemon=True,
         name=f"feature-build-{dataset_id[:8]}",
     )
@@ -118,9 +126,30 @@ def _dispatch_build(
     return None
 
 
+def _dataset_owner_id(dataset_row: dict[str, Any], user: CurrentUser) -> Optional[UUID]:
+    """Who a build runs as (H3): the owner of the dataset's previous build
+    job (a regenerate keeps the original owner), else the requesting user.
+
+    The owner is taken from the scheduler job row the server wrote — never
+    from editable job config.
+    """
+    job_id = dataset_row.get("build_job_id")
+    if job_id:
+        try:
+            from api.routes.scheduler import get_repository as get_scheduler_repository
+
+            job = get_scheduler_repository().get_job(UUID(str(job_id)))
+            if job is not None and job.owner_id is not None:
+                return job.owner_id
+        except Exception as e:
+            logger.warning("Could not resolve owner of build job %s: %s", job_id, e)
+    return user.id
+
+
 def _queue_scheduler_job(
     dataset_row: dict[str, Any],
     user: CurrentUser,
+    owner_id: Optional[UUID],
     config: dict[str, Any],
     build_timeout: int,
 ) -> UUID:
@@ -142,7 +171,8 @@ def _queue_scheduler_job(
             timeout_seconds=min(build_timeout + 300, 86_400),
             tags=["feature-store"],
         ),
-        owner_id=user.id if is_auth_enabled() else None,
+        # the build runs with this owner's Shield policies (H3)
+        owner_id=owner_id if is_auth_enabled() else None,
     )
     scheduler_repo.disable_job(job.id)
     triggered_by = user.id if is_auth_enabled() else None
@@ -151,7 +181,12 @@ def _queue_scheduler_job(
     return job.id
 
 
-def _run_inline(dataset_id: str, timeout_seconds: int, regenerate: bool) -> None:
+def _run_inline(
+    dataset_id: str, timeout_seconds: int, regenerate: bool, owner_id: Optional[UUID],
+) -> None:
+    from api.middleware.auth import is_auth_enabled
+    from core.data_policies.principal import resolver_for_owner
+
     try:
         execute_build(
             dataset_id=dataset_id,
@@ -159,6 +194,7 @@ def _run_inline(dataset_id: str, timeout_seconds: int, regenerate: bool) -> None
             repo=get_repository(),
             timeout_seconds=timeout_seconds,
             regenerate=regenerate,
+            policy_resolver=resolver_for_owner(owner_id if is_auth_enabled() else None),
         )
     except Exception:
         logger.exception("Inline dataset build %s crashed", dataset_id)
@@ -193,7 +229,13 @@ def preview(
     request: Request,
     user: CurrentUser = Depends(require_access("features", AccessLevel.READER)),
 ) -> TrainingDatasetPreviewResponse:
-    """Leakage-safe preview — the same generated SQL, capped rows (ac-4)."""
+    """Leakage-safe preview — the same generated SQL, capped rows (ac-4).
+
+    Runs with the caller's Shield denials, row filters and masks (H3).
+    """
+    from api.query_errors import query_http_error
+    from core.data_policies.principal import resolver_for_user
+
     _prepare_definition(body, request)
     try:
         result = preview_dataset(
@@ -202,9 +244,12 @@ def preview(
             spine=body.spine.model_dump(),
             refs=[v.model_dump() for v in body.feature_views],
             limit=body.limit,
+            policy_resolver=resolver_for_user(user),
         )
     except DatasetBuildError as e:
         raise HTTPException(status_code=400, detail={"errors": str(e).split("; ")})
+    except Exception as e:
+        raise query_http_error(e, "training-dataset preview") from e
     return TrainingDatasetPreviewResponse(
         schema_=result["schema"],
         data=result["data"],

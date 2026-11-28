@@ -577,9 +577,13 @@ def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
     The builder owns status transitions, events, and error persistence on
     the dataset row; the JobExecutionResult mirrors its summary for the
     scheduler execution history.
+
+    The build runs with the Shield policies of the job's owner (the dataset
+    owner), resolved now — never an id from the editable config (H3).
     """
     from config.settings import get_app_db_uri
     from core.catalog import Catalog
+    from core.data_policies import principal
     from core.feature_dataset_builder import execute_build
     from core.features_repository import FeaturesRepository
 
@@ -595,6 +599,7 @@ def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
         repo=repository,
         timeout_seconds=job.config.get("build_timeout_seconds"),
         regenerate=bool(job.config.get("regenerate")),
+        policy_resolver=principal.resolver_for_owner(job.owner_id),
     )
     return JobExecutionResult(
         success=bool(summary.get("success")),
