@@ -417,6 +417,9 @@ def entity_context(
 ) -> dict[str, Any]:
     """Latest in-TTL feature values for one entity key tuple (user story 5,
     MCP ``get_entity_features``). Body: {"keys": {"customer_id": 123}}."""
+    from api.lake_read_gate import require_lake_read
+
+    require_lake_read(request)
     from core.feature_context import EntityContextError, get_entity_context
 
     keys = body.get("keys")

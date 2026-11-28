@@ -9,6 +9,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from models.auth import AccessLevel, PermissionMatrix
+
 from api.routes.arrow_export import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -70,6 +72,7 @@ class TestArrowExportEndpoint:
                 email="test@example.com",
                 is_super_admin=False,
                 groups=[],
+                effective_permissions=PermissionMatrix({"query": AccessLevel.READER}),
             )
             return await call_next(request)
 

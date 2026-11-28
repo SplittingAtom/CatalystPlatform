@@ -14,6 +14,8 @@ from uuid import uuid4
 
 import pyarrow as pa
 import pytest
+
+from models.auth import AccessLevel, PermissionMatrix
 from fastapi import HTTPException
 
 
@@ -25,7 +27,7 @@ def _job(job_type="query", **config):
 def run_sql():
     with patch("core.catalog.Catalog"), \
          patch("core.data_policies.principal.resolver_for_owner",
-               side_effect=lambda owner: ("resolver-for", owner)) as owner, \
+               side_effect=lambda owner, **kw: ("resolver-for", owner)) as owner, \
          patch("core.query.query_sql", return_value=pa.table({"a": [1]})) as query:
         yield SimpleNamespace(owner=owner, query=query)
 
@@ -51,7 +53,7 @@ class TestJobsRunAsOwner:
 
         job = _job(sql="SELECT 1", owner_id=str(uuid4()))
         execute_query_job(job)
-        run_sql.owner.assert_called_once_with(job.owner_id)
+        run_sql.owner.assert_called_once_with(job.owner_id, lake_gate=True)
 
     def test_denied_owner_fails_the_query_job(self):
         from core.scheduler.executors import execute_job_by_type
@@ -82,7 +84,8 @@ class TestOnlyOwnerEditsConfig:
         return repo
 
     def _user(self, admin=False):
-        return SimpleNamespace(id=uuid4(), is_super_admin=admin)
+        return SimpleNamespace(id=uuid4(), is_super_admin=admin,
+                               effective_permissions=PermissionMatrix({"query": AccessLevel.READER}))
 
     def test_non_owner_cannot_change_config(self):
         with pytest.raises(HTTPException) as exc:

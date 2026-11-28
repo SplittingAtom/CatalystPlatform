@@ -591,6 +591,7 @@ def create_job(
 
     require_explicit_write_mode(job.job_type, job.config)
     require_python_script_admin(job.job_type, job.config, user)
+    require_owner_lake_read(job.job_type, job.config, user)
 
     # spec §3.2 (D9): plaintext connector tokens never persist
     from core.ingestion_secrets import encrypt_config_tokens
@@ -637,6 +638,25 @@ def require_python_script_admin(
         )
 
 
+_LAKE_READING_JOB_TYPES = frozenset({JobType.QUERY, JobType.SCRIPT, JobType.FEATURE_DATASET_BUILD})
+
+
+def require_owner_lake_read(
+    job_type: JobType, config: Optional[dict], user: CurrentUser
+) -> None:
+    """CAT-253 (M1): a job that reads the lake runs as its owner, so the
+    creator/editor must pass the lake-read gate now (the executor re-checks
+    the owner at run time). Follows the gate mode (off/audit/enforce)."""
+    from api.lake_read_gate import DENIED_MESSAGE
+    from api.query_errors import QueryHTTPException
+    from core.lake_read_gate import lake_read_allowed
+
+    if job_type not in _LAKE_READING_JOB_TYPES:
+        return
+    if not lake_read_allowed(user, context=f"scheduler {job_type.value} job"):
+        raise QueryHTTPException(403, "POLICY_DENIED", DENIED_MESSAGE)
+
+
 def _require_config_owner(job: Job, user: CurrentUser) -> None:
     """Only the owner (or a super admin) may change a job's config (M5).
 
@@ -675,6 +695,7 @@ def update_job(
         _require_config_owner(existing, user)
         require_python_script_admin(existing.job_type, existing.config, user)
         require_python_script_admin(existing.job_type, update.config, user)
+        require_owner_lake_read(existing.job_type, update.config, user)
         require_explicit_write_mode(existing.job_type, update.config)
 
         from core.ingestion_secrets import encrypt_config_tokens

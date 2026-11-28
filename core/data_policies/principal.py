@@ -163,8 +163,15 @@ def owner_is_active(owner: Any) -> bool:
     return bool(active)
 
 
+OWNER_LAKE_READ_DENIED = (
+    "Query access required: the owner of this job lacks reader access to the "
+    "query module, so it cannot read lake tables."
+)
+
+
 def resolver_for_owner(
     owner_id: Optional[Any], *, load_user: Callable[[str], Any] = _load_user,
+    lake_gate: bool = False,
 ) -> BoundResolver:
     """Resolver that evaluates Shield as the owner ``owner_id`` (a user or a
     service account), loaded at run time.
@@ -172,6 +179,10 @@ def resolver_for_owner(
     The owner's *current* groups/admin flag apply. No owner, an unknown owner
     or an inactive owner fails closed (PermissionError) whenever data policies
     are enabled.
+
+    ``lake_gate`` (owner-run jobs, M1): the first lake read also applies the
+    CAT-253 lake-read rule to the owner in the current gate mode
+    (core.lake_read_gate); an enforced denial raises PermissionError.
     """
     cache: dict[str, Any] = {}
 
@@ -186,13 +197,50 @@ def resolver_for_owner(
             cache["user"] = user
         return cache["user"]
 
+    def check_gate() -> None:
+        if "gate" not in cache:
+            if not _owner_passes_lake_gate(owner):
+                raise PermissionError(OWNER_LAKE_READ_DENIED)
+            cache["gate"] = True
+
     def resolve(tables: frozenset[str]) -> dict[str, TablePolicy]:
-        if not tables or not _policies_enabled():
+        if not tables:
+            return {}
+        if lake_gate:
+            check_gate()
+        if not _policies_enabled():
             return {}
         return _resolve_for(owner(), tables)
 
     viewer = Viewer(str(owner_id)) if owner_id is not None else None
     return _OwnerResolver(resolve, viewer, owner)
+
+
+def _owner_passes_lake_gate(owner: Callable[[], Any]) -> bool:
+    """Lake-read rule for a job owner; the owner is loaded only when the gate
+    is not off. An unknown/inactive owner is "no principal"."""
+    from core import lake_read_gate
+
+    if lake_read_gate.gate_mode() == "off":
+        return True
+    try:
+        principal = owner()
+    except PermissionError:
+        principal = None
+    return lake_read_gate.lake_read_allowed(principal, context="job owner")
+
+
+def apply_caller_policy(table_id: str, source: Any, resolver: PolicyResolver) -> Any:
+    """Apply ``resolver``'s Shield policy for one table to in-hand Arrow data.
+
+    For reads that do not go through the query engine (fusion hot tier,
+    entity context): deny raises PermissionError, masks and row filters are
+    applied by the registration-time machinery (``apply_policy``).
+    """
+    from core.data_policies.enforcement import apply_policy, policy_for
+
+    policies = resolver(frozenset({table_id.lower()}))
+    return apply_policy(table_id, source, policy_for(policies, table_id))
 
 
 class _OwnerResolver(BoundResolver):

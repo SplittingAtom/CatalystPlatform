@@ -63,6 +63,10 @@ async def export_arrow(
     if not is_feature_enabled("arrow_export_enabled"):
         raise HTTPException(status_code=404, detail="Arrow export is not enabled")
 
+    from api.lake_read_gate import require_lake_read
+
+    require_lake_read(request)
+
     if type not in ("table", "view"):
         raise HTTPException(status_code=400, detail="type must be 'table' or 'view'")
 
