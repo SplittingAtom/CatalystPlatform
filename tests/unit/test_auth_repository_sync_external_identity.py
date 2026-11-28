@@ -46,7 +46,7 @@ def test_user_matched_by_email_is_linked(repo):
     by_email = MagicMock()
     repo.get_user_by_email.return_value = by_email
     ext = uuid4()
-    repo.sync_external_identity(external_id=ext, email="a@b.c")
+    repo.sync_external_identity(external_id=ext, email="a@b.c", email_verified=True)
     repo.link_supabase_id.assert_called_once_with(by_email.id, ext)
     repo.get_user.assert_called_once_with(by_email.id)
 
@@ -73,3 +73,46 @@ def test_sync_from_supabase_is_a_deprecated_alias(repo):
     assert repo.sync_from_supabase(supabase_id=ext, email="a@b.c", display_name="A") == "user"
     repo.sync_external_identity.assert_called_once_with(
         external_id=ext, email="a@b.c", display_name="A")
+
+
+# --- CAT-203: email linking requires a verified email -------------------------
+
+def test_unverified_email_match_is_refused_and_audited(repo):
+    repo.get_user_by_email.return_value = MagicMock()
+    repo.log_login_failure = MagicMock()
+    result = repo.sync_external_identity(external_id=uuid4(), email="victim@b.c")
+    assert result is None
+    repo.link_supabase_id.assert_not_called()
+    repo.create_user.assert_not_called()
+    _, kwargs = repo.log_login_failure.call_args
+    assert kwargs["email"] == "victim@b.c" and "email_not_verified" in kwargs["reason"]
+
+
+def test_verified_email_match_is_linked(repo):
+    by_email = MagicMock()
+    repo.get_user_by_email.return_value = by_email
+    ext = uuid4()
+    repo.sync_external_identity(external_id=ext, email="a@b.c", email_verified=True)
+    repo.link_supabase_id.assert_called_once_with(by_email.id, ext)
+
+
+@pytest.mark.parametrize("email", ["", "   ", None])
+def test_empty_email_is_rejected_without_lookup(repo, email):
+    repo.log_login_failure = MagicMock()
+    assert repo.sync_external_identity(external_id=uuid4(), email=email, email_verified=True) is None
+    repo.get_user_by_email.assert_not_called()
+    repo.create_user.assert_not_called()
+    assert "missing_email" in repo.log_login_failure.call_args.kwargs["reason"]
+
+
+def test_already_linked_user_unaffected_by_unverified_flag(repo):
+    existing = MagicMock()
+    repo.get_user_by_supabase_id.return_value = existing
+    assert repo.sync_external_identity(external_id=uuid4(), email="", email_verified=False) is existing
+    repo.get_user_by_email.assert_not_called()
+
+
+def test_audit_failure_does_not_raise(repo):
+    repo.get_user_by_email.return_value = MagicMock()
+    repo.log_login_failure = MagicMock(side_effect=RuntimeError("db down"))
+    assert repo.sync_external_identity(external_id=uuid4(), email="v@b.c") is None

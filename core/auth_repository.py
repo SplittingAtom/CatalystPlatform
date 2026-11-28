@@ -796,19 +796,34 @@ class AuthRepository(BaseRepository):
         external_id: UUID,
         email: str,
         display_name: Optional[str] = None,
-    ) -> User:
+        email_verified: bool = False,
+    ) -> Optional[User]:
         """Sync a user authenticated by the identity provider, creating if necessary.
 
         ``external_id`` is the provider's user id. It is stored in the
         ``supabase_id`` column, whose name is kept for compatibility (CAT-196).
+
+        An already-linked ``external_id`` always resolves directly. An unknown
+        one is bound to an existing user with the same email ONLY when the
+        provider vouches for the email (``email_verified``); otherwise the link
+        is refused (returns None) and audit-logged (CAT-203). An empty email is
+        always refused.
         """
         user = self.get_user_by_supabase_id(external_id)
         if user:
             return user
 
+        email = (email or "").strip()
+        if not email:
+            self._audit_link_refused(external_id, email, "missing_email")
+            return None
+
         # Check if user exists by email
         user = self.get_user_by_email(email)
         if user:
+            if not email_verified:
+                self._audit_link_refused(external_id, email, "email_not_verified")
+                return None
             self.link_supabase_id(user.id, external_id)
             return self.get_user(user.id)  # type: ignore
 
@@ -827,12 +842,23 @@ class AuthRepository(BaseRepository):
         )
         return self.create_user(user_create, supabase_id=external_id)
 
+    def _audit_link_refused(self, external_id: UUID, email: str, reason: str) -> None:
+        """Audit a refused identity link (CAT-203). Never raises into auth."""
+        logger.warning("Identity link refused for %s: %s", external_id, reason)
+        try:
+            self.log_login_failure(
+                email=email,
+                reason=f"identity_link_refused:{reason}",
+            )
+        except Exception as e:  # audit must not turn a refusal into a 500
+            logger.error("Failed to audit identity link refusal: %s", type(e).__name__)
+
     def sync_from_supabase(
         self,
         supabase_id: UUID,
         email: str,
         display_name: Optional[str] = None,
-    ) -> User:
+    ) -> Optional[User]:
         """Deprecated alias of :meth:`sync_external_identity` (CAT-196)."""
         return self.sync_external_identity(
             external_id=supabase_id, email=email, display_name=display_name

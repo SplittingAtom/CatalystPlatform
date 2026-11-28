@@ -333,3 +333,27 @@ def test_random_uuid_is_accepted_as_external_id(provider):
     assert _as_uuid(str(value)) == value
     assert _as_uuid(value) == value
     assert _as_uuid("nope") is None
+
+
+class TestEmailVerifiedMapping:
+    """CAT-203: only top-level provider claims count, never user_metadata."""
+
+    def test_default_token_is_not_asserted_verified(self, provider):
+        assert provider.validate_token(_token(email="a@b.c")).email_verified is False
+
+    def test_top_level_email_verified_claim(self, provider):
+        assert provider.validate_token(_token(email_verified=True)).email_verified is True
+
+    def test_email_confirmed_at_claim(self, provider):
+        assert provider.validate_token(_token(email_confirmed_at="2026-01-01T00:00:00Z")).email_verified
+
+    def test_user_metadata_email_verified_is_ignored(self, provider):
+        # user_metadata is user-writable in GoTrue -> must not be trusted.
+        token = _token(user_metadata={"email_verified": True})
+        assert provider.validate_token(token).email_verified is False
+
+    def test_admin_record_confirmation_maps_to_identity(self):
+        from core.identity.supabase_provider import _identity_from_record
+        rec = {"id": USER_ID, "email": "a@b.c", "email_confirmed_at": "2026-01-01T00:00:00Z"}
+        assert _identity_from_record(rec).email_verified is True
+        assert _identity_from_record({"id": USER_ID, "email": "a@b.c"}).email_verified is False

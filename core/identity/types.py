@@ -48,6 +48,10 @@ class TokenValidation:
     email: Optional[str] = None
     display_name: Optional[str] = None
     expires_at: Optional[int] = None
+    # True only when the token ITSELF carries a provider-asserted verified-email
+    # claim. False means "not asserted by the token", not "known unverified";
+    # callers needing certainty ask the provider (ExternalIdentity.email_verified).
+    email_verified: bool = False
     claims: Mapping[str, Any] = field(default_factory=lambda: _EMPTY, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
@@ -73,6 +77,8 @@ class ExternalIdentity:
     external_id: str
     email: Optional[str]
     display_name: Optional[str] = None
+    # Provider-authoritative: the provider confirmed the user owns ``email``.
+    email_verified: bool = False
 
 
 @dataclass(frozen=True)

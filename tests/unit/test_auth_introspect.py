@@ -59,7 +59,7 @@ class FakeAuthRepo:
         self.calls["user"] += 1
         return self.users.get(external_id)
 
-    def sync_external_identity(self, external_id, email, display_name=None):
+    def sync_external_identity(self, external_id, email, display_name=None, email_verified=False):
         return None  # unknown users are never auto-provisioned in these tests
 
     def update_last_login(self, user_id):

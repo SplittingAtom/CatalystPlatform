@@ -29,7 +29,7 @@ class _Repo:
     def get_user_by_supabase_id(self, external_id):
         return self.users.get(external_id)
 
-    def sync_external_identity(self, external_id, email, display_name=None):
+    def sync_external_identity(self, external_id, email, display_name=None, email_verified=False):
         return None
 
     def update_last_login(self, user_id):

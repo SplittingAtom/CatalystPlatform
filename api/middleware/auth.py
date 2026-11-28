@@ -52,6 +52,28 @@ def _verify_identity_token(token: str) -> TokenValidation:
         return TokenValidation.invalid()
     return validate_token_with(provider, token)
 
+async def _email_is_verified(identity: TokenValidation, subject: str) -> bool:
+    """Whether the provider vouches that the token's email belongs to the user.
+
+    A verified-email claim in the (signature-checked) token is trusted. Absent
+    that, ask the provider's admin API, which is authoritative (GoTrue access
+    tokens do not carry email_confirmed_at). The provider's email must match
+    the token's. Any failure means "not verified" (fail closed).
+    """
+    if identity.email_verified:
+        return True
+    if not identity.email:
+        return False
+    try:
+        record = await get_supabase_client().get_user(subject)
+    except Exception as e:
+        logger.warning("Email verification lookup failed: %s", type(e).__name__)
+        return False
+    if record is None or record.email_verified is not True or not record.email:
+        return False
+    return record.email.strip().lower() == identity.email.strip().lower()
+
+
 # Mapping of URL path prefixes to module names
 ENDPOINT_MODULE_MAP: dict[str, str] = {
     "/namespaces": "catalog",
@@ -730,13 +752,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 None, lambda: auth_repo.get_user_by_supabase_id(supabase_id)
             )
             if not user:
-                # User exists in the identity provider but not in our DB - sync them
+                # User exists in the identity provider but not in our DB - sync
+                # them. Linking to an existing user by email needs a verified
+                # email (CAT-203); only this first-login path pays for the check.
+                email_verified = await _email_is_verified(identity, sub)
                 user = await loop.run_in_executor(
                     None,
                     lambda: auth_repo.sync_external_identity(
                         external_id=supabase_id,
                         email=identity.email or "",
                         display_name=identity.display_name,
+                        email_verified=email_verified,
                     ),
                 )
                 if user is None:
