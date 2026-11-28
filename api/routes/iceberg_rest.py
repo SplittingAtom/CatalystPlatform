@@ -14,6 +14,7 @@ SECURITY: All endpoints except /v1/config require authentication when
 auth_enabled feature flag is true.
 """
 
+import asyncio
 import json
 import logging
 import threading
@@ -182,22 +183,29 @@ CATALOG_WRITE = iceberg_permission("catalog:write")
 CATALOG_MANAGE = iceberg_permission("catalog:manage")
 
 
-def may_receive_storage_credentials(request: Request) -> bool:
-    """Whether loadTable may vend bucket credentials to this caller (CAT-217).
+def may_receive_storage_credentials(request: Request, table_id: Optional[str] = None) -> bool:
+    """Whether a table route may vend bucket credentials to this caller (CAT-217, H1).
 
     Personal API keys (pk_live_, including the instance keys injected into
     workspace and agent pods) get table metadata only: bucket-wide
-    credentials would bypass GBAC and Shield. Service accounts (sk_live_) are
-    admin-provisioned and receive them (Rust Flight loads tables with one).
-    JWT callers are unchanged; narrowing that is credential vending v2
-    (CAT-81).
+    credentials would bypass GBAC and Shield. Service accounts are
+    admin-provisioned and receive them — by sk_live_ key (Rust Flight's
+    flight-rust-catalog loads tables with one) or by an Iceberg OAuth token
+    minted for the account (CAT-254). JWT users receive them for
+    ``table_id`` only when they pass the lake-read gate and Shield has no
+    deny/mask/row filter for them on it (api.iceberg_credential_policy);
+    narrowing further is credential vending v2 (CAT-81).
     """
     if not is_auth_enabled():
         return True
-    if getattr(request.state, "authenticated_via", None) != "api_key":
-        return True
     user = getattr(request.state, "user", None)
-    return bool(getattr(user, "is_service_account", False))
+    is_service_account = bool(getattr(user, "is_service_account", False))
+    if getattr(request.state, "authenticated_via", None) == "api_key" or is_service_account:
+        return is_service_account
+
+    from api.iceberg_credential_policy import user_may_receive_credentials
+
+    return user_may_receive_credentials(user, table_id)
 
 
 # Iceberg REST response fields that carry storage credentials. config also
@@ -207,14 +215,16 @@ _CREDENTIAL_CONFIG_KEYS = frozenset(
 )
 
 
-def scrub_storage_credentials(request: Request, payload: dict) -> dict:
+def scrub_storage_credentials(
+    request: Request, payload: dict, table_id: Optional[str] = None,
+) -> dict:
     """``payload`` without storage credentials unless the caller may have them.
 
     Every route that answers with table data uses this (loadTable, create,
     register, commit, scan planning), so no path vends what loadTable would
     withhold (CAT-217). Returns a new dict; the input is not modified.
     """
-    if may_receive_storage_credentials(request):
+    if may_receive_storage_credentials(request, table_id):
         return payload
     scrubbed = {k: v for k, v in payload.items() if k != "storage-credentials"}
     if isinstance(payload.get("config"), dict):
@@ -226,9 +236,16 @@ def scrub_storage_credentials(request: Request, payload: dict) -> dict:
     return scrubbed
 
 
-def _table_response(request: Request, payload: dict) -> Response:
-    """JSON response for a table-returning route, credentials scrubbed."""
-    body = scrub_storage_credentials(request, payload)
+async def _table_response(
+    request: Request, payload: dict, namespace_list: list[str], table: str,
+) -> Response:
+    """JSON response for a table-returning route, credentials scrubbed.
+
+    The vending decision may consult Shield and the flag store (blocking
+    I/O), so it runs off the event loop.
+    """
+    table_id = ".".join([*namespace_list, table])
+    body = await asyncio.to_thread(scrub_storage_credentials, request, payload, table_id)
     return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/json")
 
 
@@ -546,7 +563,7 @@ async def create_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.create_table(namespace_list, request)
-        return _table_response(http_request, response_dict)
+        return await _table_response(http_request, response_dict, namespace_list, request.name)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -604,7 +621,7 @@ async def register_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.register_table(namespace_list, request)
-        return _table_response(http_request, response_dict)
+        return await _table_response(http_request, response_dict, namespace_list, request.name)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -676,7 +693,7 @@ async def load_table(
         cached_dict["config"] = adapter.resolve_s3_credentials(
             namespace_str, cached_dict["metadata"].get("location", "")
         )
-        return _table_response(request, cached_dict)
+        return await _table_response(request, cached_dict, namespace_list, table)
 
     # Cache miss: build response as dict (skips Pydantic construction)
     try:
@@ -700,7 +717,7 @@ async def load_table(
     }
     _cache_table(cache_key, json.dumps(cache_dict, separators=(",", ":")))
 
-    return _table_response(request, response_dict)
+    return await _table_response(request, response_dict, namespace_list, table)
 
 
 @router.head(
@@ -913,7 +930,7 @@ async def commit_table_update(
             namespace_list, table, request.model_dump(by_alias=True)
         )
         _invalidate_table_cache(namespace_str, table)
-        return _table_response(http_request, response_dict)
+        return await _table_response(http_request, response_dict, namespace_list, table)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -996,7 +1013,7 @@ async def plan_table_scan(
 
     try:
         result = adapter.plan_table_scan(namespace_list, table, body)
-        return _table_response(http_request, result)
+        return await _table_response(http_request, result, namespace_list, table)
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():

@@ -121,8 +121,9 @@ class TestIcebergPermission:
 
 
 class TestCredentialVending:
-    def test_jwt_callers_unchanged(self, auth_on):
-        assert may_receive_storage_credentials(_request(_user(AccessLevel.READER), via=None))
+    def test_jwt_caller_without_a_table_gets_metadata_only(self, auth_on):
+        """H1: a JWT user is vended keys only for a specific, cleared table."""
+        assert not may_receive_storage_credentials(_request(_user(AccessLevel.READER), via=None))
 
     def test_personal_api_key_gets_metadata_only(self, auth_on):
         assert not may_receive_storage_credentials(
