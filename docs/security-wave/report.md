@@ -1,7 +1,8 @@
 # Security + bug wave (2026-11-28) — gate report
 
 Branch `fix/security-bugs` (worktree `../CatalystPlatform-sec`), based on
-`feat/query-scale-out` @ d2ee9f3 (= live code). Not pushed, not deployed.
+`feat/query-scale-out` @ d2ee9f3. **Deployed live 2026-11-28 (~23:35–00:00Z)
+from 4b0912b** after owner approval ("approve with defaults"). Not pushed.
 Five implementation waves, three independent security reviews (REVIEW-wave1..3),
 and canary E2E against live data (canary pods with no Service/ingress).
 
@@ -45,7 +46,7 @@ and canary E2E against live data (canary pods with no Service/ingress).
 - No query can read files/URLs (admins and scheduler included); non-admins: SELECT/EXPLAIN only; one statement per request.
 - Error bodies gain `error_code`; `detail` carries the cleaned root cause.
 - Views, Feature Store, scheduler SQL jobs now apply Shield; group views only for members; POST /views works again (broken since 811d23a).
-- `/logs`: only super admins + roles with logs:reader (today: Data Engineer, Data Shepherd). 12 Viewer users and the "Log Auditors" group member lose the Logs tab.
+- `/logs`: only super admins + users whose effective permissions include logs:reader (Data Engineer, Data Shepherd roles; the "Log Auditors" group already has a logs:reader override, so its member keeps access). Viewer-only users lose the Logs tab.
 - Iceberg OAuth tokens minted before deploy are refused (clients re-auth).
 - Scheduled ingestion jobs reading `/tmp` fail: `gate3-ledger` and `gate3-watermark` (enabled ingestion-plan test jobs).
 - DuckDB memory per database lowered (api 512MB, workers 768MB) to fit the staging database.
@@ -67,3 +68,39 @@ and canary E2E against live data (canary pods with no Service/ingress).
 5. Verify: rerun the canary suites against the live services; UI smoke (login, Query, Views, Logs as admin), MCP tools/list + query, Iceberg REST load for flight-rust-catalog, login rate limit per real client IP.
 6. Delete canary deployments `duckdb-query-secwave`, `flight-rust-secwave`.
 Rollback: `kubectl set image` back to the recorded digests; Ingress without the middleware annotation.
+
+## Deployment record (2026-11-28)
+Owner decision: "approve with defaults".
+
+| Deployment | New digest | Rollback digest |
+|---|---|---|
+| api, compute, scheduler-worker, duckdb-query | api `c75f13c1` | api `9233b954` |
+| flight-rust | `4bf33733` | `51961397` |
+| mcp | `e3d0c471` | `1027df19` |
+| foundry-mcp | `29ed9b89` | `357eda59` |
+| workspaces-bff | `eb594742` | `eefb51bb` |
+
+Order used: secrets + Middleware (`apply-edge-secret.sh`, `WITH_MASKING_SALT=1`;
+`catalyst-query-admission` created) → Ingress/IngressRoute with the middleware
+(before the services, so XFF attestation was live when pods started) → api image
+(manifests for duckdb-query, api, scheduler-worker; `set image` for compute) →
+flight-rust manifest → mcp manifest → foundry-mcp (patch: image + EDGE_PROXY_SECRET
+only; the manifest's unapplied MCP_MAX_REQUEST_BODY_BYTES=8MiB left out) →
+workspaces-bff (`set image`). `/health/build` reports git_sha 4b0912b.
+
+Decisions applied: CAT-253 stays in audit (flag `query_engine_gbac_enforced` off,
+flight env audit); claude@ given Viewer; `row-filter-region` left as is; masking
+salt created (hashed mask values changed); Log Auditors needed no change (override
+already present, member resolves logs:reader); `gate3-ledger` and `gate3-watermark`
+paused. Canary deployments deleted.
+
+Live verification: DuckDB suite 32/32 against catalyst-api; flight 401 without
+credentials, masks hold with and without alias (CAT-283); MCP tools/list (api 28,
+foundry 30), query_sql_readonly works and refuses file reads; Iceberg REST list +
+loadTable 200; BFF JWT 200 / no token 401; no error lines in any rolled service
+for 15 min; all pods Ready. Not re-tested on live: the flight limiter at the real
+20/min limit (verified on the canary), CAT-253 enforce mode (audit by decision).
+Note: GET /views is 404 because `views_enabled` is off on live (pre-existing).
+
+Next: after ~24h of audit, check the would-deny counters, then flip
+`query_engine_gbac_enforced` + `FLIGHT_LAKE_READ_GBAC=enforce`.
