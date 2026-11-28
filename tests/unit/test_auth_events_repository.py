@@ -221,3 +221,57 @@ class TestLoginAudit:
         repo.update_user(uuid4(), UserUpdate(is_active=False), actor_id=uuid4())
         snapshot = next(s for s in state["cursor"].executed if s.startswith("SELECT is_active"))
         assert snapshot.endswith("FOR UPDATE")
+
+
+class FkAuditCursor:
+    """Fake cursor enforcing auth_audit_log's service_account_id FK."""
+
+    def __init__(self, accounts):
+        self.accounts = set(accounts)
+        self.audit_rows = []
+        self.rowcount = 1
+        self._last = None
+
+    def execute(self, sql, params=None):
+        flat = " ".join(sql.split()).upper()
+        if flat.startswith("SELECT NAME FROM PUBLIC.SERVICE_ACCOUNTS"):
+            self._last = {"name": "etl"} if params[0] in self.accounts else None
+        elif flat.startswith("DELETE FROM PUBLIC.SERVICE_ACCOUNTS"):
+            self.accounts.discard(params[0])
+            # ON DELETE SET NULL on existing audit rows
+            self.audit_rows = [
+                {**r, "sa": None if r["sa"] == params[0] else r["sa"]}
+                for r in self.audit_rows
+            ]
+        elif flat.startswith("INSERT INTO PUBLIC.AUTH_AUDIT_LOG"):
+            sa = params[2]
+            if sa is not None and sa not in self.accounts:
+                raise RuntimeError("ForeignKeyViolation: auth_audit_log_service_account_id_fkey")
+            self.audit_rows.append({"event": params[0], "sa": sa, "details": params[5]})
+
+    def fetchone(self):
+        return self._last
+
+
+class TestDeleteServiceAccountAudit:
+    """CAT-244: the deletion audit row must not violate the FK."""
+
+    def test_delete_with_prior_audit_rows_succeeds_and_audits(self, harness):
+        log, state = harness
+        account = uuid4()
+        cursor = FkAuditCursor({str(account)})
+        cursor.audit_rows.append({"event": "api_key_created", "sa": str(account), "details": None})
+        state["cursor"] = cursor
+
+        assert _repo().delete_service_account(account, actor_id=uuid4()) is True
+
+        assert "rollback" not in log
+        assert str(account) not in cursor.accounts
+        revoked = [r for r in cursor.audit_rows if r["event"] == "api_key_revoked"]
+        assert len(revoked) == 1
+        assert str(account) in revoked[0]["details"]
+
+    def test_delete_unknown_account_returns_false(self, harness):
+        log, state = harness
+        state["cursor"] = FkAuditCursor(set())
+        assert _repo().delete_service_account(uuid4()) is False

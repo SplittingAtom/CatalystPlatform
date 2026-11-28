@@ -49,7 +49,7 @@ class FakeRepo:
     def get_user_by_supabase_id(self, external_id):
         return self.users.get(external_id)
 
-    def sync_external_identity(self, external_id, email, display_name=None):
+    def sync_external_identity(self, external_id, email, display_name=None, email_verified=False):
         self.synced.append((external_id, email, display_name))
         user = _db_user(str(external_id), email)
         self.users[external_id] = user

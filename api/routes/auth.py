@@ -16,6 +16,7 @@ from core.identity import (
     SessionResult,
     get_identity_provider,
 )
+from core.client_ip import get_client_ip as resolve_request_ip
 from models.auth import AuthStatus, ChangePasswordRequest, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
@@ -34,11 +35,8 @@ _LOCKOUT_THRESHOLDS = [
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extract client IP from X-Forwarded-For or request.client."""
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    """Client IP; X-Forwarded-For only honoured from trusted proxies (CAT-204)."""
+    return resolve_request_ip(request)
 
 
 def _lockout_duration(failures: int) -> int:

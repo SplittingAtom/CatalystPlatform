@@ -43,14 +43,17 @@ _UNAVAILABLE_MESSAGE = "identity service unavailable"
 def _decode_gotrue_jwt(token: str, secret: str) -> dict[str, Any]:
     """Verify a GoTrue HS256 JWT. Raises ``PyJWTError`` on any failure.
 
-    GoTrue may omit ``aud``, so an audience mismatch falls back to signature +
-    expiry verification only (unchanged legacy behaviour).
+    GoTrue may omit ``aud``, so a token with NO ``aud`` falls back to signature +
+    expiry verification only. A token whose ``aud`` is present but is not
+    "authenticated" is rejected (CAT-202).
     """
     if not secret:
         raise jwt.InvalidKeyError("JWT secret is not configured")
     try:
         return jwt.decode(token, secret, algorithms=_JWT_ALGORITHMS, audience=_GOTRUE_AUDIENCE)
-    except (jwt.InvalidAudienceError, jwt.MissingRequiredClaimError):
+    except jwt.MissingRequiredClaimError as exc:
+        if getattr(exc, "claim", None) != "aud":
+            raise
         return jwt.decode(
             token, secret, algorithms=_JWT_ALGORITHMS, options={"verify_aud": False}
         )
@@ -457,6 +460,18 @@ def _optional_str(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
+def _claims_assert_verified_email(claims: Mapping[str, Any]) -> bool:
+    """True when the token itself asserts a verified email.
+
+    Only top-level claims count. ``user_metadata`` is deliberately ignored: a
+    GoTrue user can write their own user_metadata (it ends up in their JWT), so
+    a ``user_metadata.email_verified`` claim is attacker-controlled.
+    """
+    if claims.get("email_verified") is True:
+        return True
+    return bool(_optional_str(claims.get("email_confirmed_at")))
+
+
 def validation_from_gotrue_claims(claims: Any) -> TokenValidation:
     """Map verified GoTrue JWT claims onto the neutral ``TokenValidation``.
 
@@ -474,6 +489,7 @@ def validation_from_gotrue_claims(claims: Any) -> TokenValidation:
         email=_optional_str(claims.get("email")),
         display_name=_metadata_display_name(claims),
         expires_at=int(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None,
+        email_verified=_claims_assert_verified_email(claims),
         claims=claims,
     )
 
@@ -485,6 +501,11 @@ def _identity_from_record(record: Any) -> Optional[ExternalIdentity]:
         external_id=str(record["id"]),
         email=_optional_str(record.get("email")),
         display_name=_metadata_display_name(record),
+        # Admin API records carry the authoritative confirmation timestamp.
+        email_verified=bool(
+            _optional_str(record.get("email_confirmed_at"))
+            or _optional_str(record.get("confirmed_at"))
+        ),
     )
 
 

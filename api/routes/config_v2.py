@@ -12,6 +12,7 @@ from config.settings import (
 )
 from core.config_repository import ConfigRepository
 from core import event_types
+from core.client_ip import get_client_ip as resolve_request_ip
 from models.config import (
     AuditLogListResponse,
     ConfigCreate,
@@ -78,10 +79,8 @@ def get_repository() -> ConfigRepository:
 
 def _get_client_ip(request: Request) -> Optional[str]:
     """Extract client IP from request."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else None
+    resolved = resolve_request_ip(request)
+    return None if resolved == "unknown" else resolved
 
 
 def _mask_secret_value(config: ConfigItem) -> ConfigItem:

@@ -768,7 +768,8 @@ class AuthRepository(BaseRepository):
             self._log_audit(
                 cursor,
                 AuditEventType.USER_DELETED,
-                user_id=actor_id,
+                # A self hard-delete would reference the just-deleted user (FK).
+                user_id=None if hard and actor_id == user_id else actor_id,
                 details={"deleted_user_id": str(user_id), "hard": hard},
             )
 
@@ -795,19 +796,34 @@ class AuthRepository(BaseRepository):
         external_id: UUID,
         email: str,
         display_name: Optional[str] = None,
-    ) -> User:
+        email_verified: bool = False,
+    ) -> Optional[User]:
         """Sync a user authenticated by the identity provider, creating if necessary.
 
         ``external_id`` is the provider's user id. It is stored in the
         ``supabase_id`` column, whose name is kept for compatibility (CAT-196).
+
+        An already-linked ``external_id`` always resolves directly. An unknown
+        one is bound to an existing user with the same email ONLY when the
+        provider vouches for the email (``email_verified``); otherwise the link
+        is refused (returns None) and audit-logged (CAT-203). An empty email is
+        always refused.
         """
         user = self.get_user_by_supabase_id(external_id)
         if user:
             return user
 
+        email = (email or "").strip()
+        if not email:
+            self._audit_link_refused(external_id, email, "missing_email")
+            return None
+
         # Check if user exists by email
         user = self.get_user_by_email(email)
         if user:
+            if not email_verified:
+                self._audit_link_refused(external_id, email, "email_not_verified")
+                return None
             self.link_supabase_id(user.id, external_id)
             return self.get_user(user.id)  # type: ignore
 
@@ -826,12 +842,23 @@ class AuthRepository(BaseRepository):
         )
         return self.create_user(user_create, supabase_id=external_id)
 
+    def _audit_link_refused(self, external_id: UUID, email: str, reason: str) -> None:
+        """Audit a refused identity link (CAT-203). Never raises into auth."""
+        logger.warning("Identity link refused for %s: %s", external_id, reason)
+        try:
+            self.log_login_failure(
+                email=email,
+                reason=f"identity_link_refused:{reason}",
+            )
+        except Exception as e:  # audit must not turn a refusal into a 500
+            logger.error("Failed to audit identity link refusal: %s", type(e).__name__)
+
     def sync_from_supabase(
         self,
         supabase_id: UUID,
         email: str,
         display_name: Optional[str] = None,
-    ) -> User:
+    ) -> Optional[User]:
         """Deprecated alias of :meth:`sync_external_identity` (CAT-196)."""
         return self.sync_external_identity(
             external_id=supabase_id, email=email, display_name=display_name
@@ -1331,17 +1358,23 @@ class AuthRepository(BaseRepository):
             if not row:
                 return False
 
-            cursor.execute(
-                "DELETE FROM public.service_accounts WHERE id = %s",
-                (str(account_id),),
-            )
-
+            # Audit first: auth_audit_log.service_account_id is an FK, so the
+            # row must be written while the account still exists (CAT-244).
+            # The FK is ON DELETE SET NULL, hence the id is also kept in details.
             self._log_audit(
                 cursor,
                 AuditEventType.API_KEY_REVOKED,
                 user_id=actor_id,
                 service_account_id=account_id,
-                details={"account_name": row["name"]},
+                details={
+                    "account_name": row["name"],
+                    "service_account_id": str(account_id),
+                },
+            )
+
+            cursor.execute(
+                "DELETE FROM public.service_accounts WHERE id = %s",
+                (str(account_id),),
             )
 
             return True
@@ -1380,7 +1413,25 @@ class AuthRepository(BaseRepository):
         # Update last used
         self.update_service_account_last_used(account.id)
 
-        # Build effective permissions from role + direct permissions
+        return self._service_account_to_current_user(account)
+
+    def get_service_account_user(self, account_id: UUID) -> Optional[CurrentUser]:
+        """Resolve an active, unexpired service account to its user context by id.
+
+        Used for tokens minted for a service account (Iceberg OAuth shim,
+        CAT-254), where possession of the key was already proven at mint time.
+        Never creates anything; unknown/inactive/expired accounts give None.
+        """
+        account = self.get_service_account(account_id)
+        if not account or not account.is_active:
+            return None
+        if account.expires_at and account.expires_at < datetime.utcnow():
+            return None
+        self.update_service_account_last_used(account.id)
+        return self._service_account_to_current_user(account)
+
+    def _service_account_to_current_user(self, account: ServiceAccount) -> CurrentUser:
+        """Build the CurrentUser for a service account (role + direct permissions)."""
         role_permissions: list[Permission] = []
         if account.role_id:
             role = self.get_role(account.role_id)
