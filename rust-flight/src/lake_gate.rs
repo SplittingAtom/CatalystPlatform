@@ -120,9 +120,9 @@ const MODE_ENV: &str = "FLIGHT_LAKE_READ_GBAC";
 const DENY_MESSAGE: &str = "query access required: your account lacks reader access to the query module";
 
 /// CAT-253: requires `query:reader`+ (or super admin) from the principal.
-/// No principal (auth disabled / deprecated local_jwt) is allowed: there is no
-/// identity to evaluate, mirroring the api where auth-off yields a full-access
-/// anonymous user.
+/// No principal (auth disabled / deprecated local_jwt) fails the rule (M7):
+/// denied in `enforce`, counted in `audit`. Running `enforce` without
+/// introspection therefore denies every read; [`startup_conflict`] reports it.
 #[derive(Debug)]
 pub struct PermissionLakeGate {
     mode: GbacMode,
@@ -161,18 +161,18 @@ impl LakeReadGate for PermissionLakeGate {
         if self.mode == GbacMode::Off {
             return Ok(());
         }
-        let Some(p) = principal else { return Ok(()) };
-        if p.can_read_lake() {
+        if principal.is_some_and(Principal::can_read_lake) {
             return Ok(());
         }
+        let who = principal.map_or("unauthenticated", |p| p.sub.as_str());
         match self.mode {
             GbacMode::Enforce => {
-                tracing::warn!("Lake read denied (query access required) principal={}", p.sub);
+                tracing::warn!("Lake read denied (query access required) principal={}", who);
                 Err(LakeReadDenied { reason: DENY_MESSAGE.to_string() })
             }
             _ => {
                 self.would_deny.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!("Lake read would be denied (audit mode) principal={}", p.sub);
+                tracing::warn!("Lake read would be denied (audit mode) principal={}", who);
                 Ok(())
             }
         }
@@ -185,6 +185,27 @@ impl LakeReadGate for PermissionLakeGate {
              flight_lake_read_gbac_would_deny_total{{engine=\"datafusion\"}} {}\n",
             self.would_deny_total()
         )
+    }
+}
+
+/// A gate mode that cannot work with the configured authentication: in
+/// `enforce` without introspected principals (auth disabled, or the deprecated
+/// `local_jwt` mode) every read is denied. Logged as an error at startup.
+pub fn startup_conflict(mode: GbacMode, auth: Option<crate::config::AuthMode>) -> Option<String> {
+    use crate::config::AuthMode;
+    if mode != GbacMode::Enforce {
+        return None;
+    }
+    match auth {
+        Some(AuthMode::Introspection) => None,
+        Some(AuthMode::LocalJwt) => Some(format!(
+            "{MODE_ENV}=enforce with FLIGHT_AUTH_MODE=local_jwt: local_jwt yields no \
+             introspected principal, so every lake read is denied"
+        )),
+        None => Some(format!(
+            "{MODE_ENV}=enforce with authentication disabled: there is no principal, \
+             so every lake read is denied"
+        )),
     }
 }
 
@@ -308,9 +329,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_principal_is_allowed() {
+    async fn enforce_denies_when_there_is_no_principal() {
         let g = PermissionLakeGate::new(GbacMode::Enforce);
+        let err = g.check(None, ReadScope::Tables(&ids())).await.unwrap_err();
+        assert!(err.to_string().contains("query access required"));
+        assert!(g.check(None, ReadScope::Listing).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn audit_counts_but_allows_when_there_is_no_principal() {
+        let g = PermissionLakeGate::new(GbacMode::Audit);
         assert!(g.check(None, ReadScope::Tables(&ids())).await.is_ok());
+        assert_eq!(g.would_deny_total(), 1);
+        let off = PermissionLakeGate::new(GbacMode::Off);
+        assert!(off.check(None, ReadScope::Tables(&ids())).await.is_ok());
+    }
+
+    #[test]
+    fn startup_flags_enforce_without_introspection() {
+        use crate::config::AuthMode;
+        let msg = startup_conflict(GbacMode::Enforce, Some(AuthMode::LocalJwt)).unwrap();
+        assert!(msg.contains("local_jwt"));
+        assert!(startup_conflict(GbacMode::Enforce, None).is_some());
+        assert!(startup_conflict(GbacMode::Enforce, Some(AuthMode::Introspection)).is_none());
+        assert!(startup_conflict(GbacMode::Audit, Some(AuthMode::LocalJwt)).is_none());
     }
 
     #[tokio::test]
