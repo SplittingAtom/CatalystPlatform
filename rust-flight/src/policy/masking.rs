@@ -1,23 +1,29 @@
-//! Post-query column masking for Shield data policies.
+//! Column mask functions for Shield data policies.
 //!
-//! Applies masking transformations to Arrow RecordBatches based on masking
-//! directives returned from Shield policy evaluation. Masking is applied after
-//! query execution but before returning results to the client.
+//! [`mask_column`] is the single implementation of each mask (hash / partial /
+//! redact / nullify); hashes match core/data_policies/enforcement.py for the
+//! same salt. Enforcement happens inside the query plan
+//! (`query::policy_view`, CAT-283), never by matching RESULT column names: an
+//! alias (`SELECT email AS x`) defeated that. The old name-matching batch
+//! helper survives only as a test harness for the mask functions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, StringBuilder, new_null_array};
+#[cfg(test)]
 use arrow::datatypes::{DataType, Field, Schema};
+#[cfg(test)]
 use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
 use arrow::util::display::FormatOptions;
 use sha2::{Digest, Sha256};
-use tracing::debug;
 
 use super::models::MaskingDirective;
 
-/// Apply masking directives to a list of RecordBatches.
+#[cfg(test)]
+/// TEST HARNESS ONLY: apply masks to batches by result column name.
+/// Never an enforcement mechanism (aliases defeat it, CAT-283).
 ///
 /// For each batch, columns matching a masking directive are replaced with
 /// masked versions. Non-matching columns are left unchanged.
@@ -54,6 +60,7 @@ pub fn apply_masking_to_batches(
         .collect()
 }
 
+#[cfg(test)]
 /// Look up a masking directive for a column, checking table-qualified key first.
 fn find_directive<'a>(
     col_lower: &str,
@@ -70,6 +77,7 @@ fn find_directive<'a>(
     column_only_map.get(col_lower).copied()
 }
 
+#[cfg(test)]
 fn apply_masking_to_batch(
     batch: RecordBatch,
     qualified_map: &HashMap<String, &MaskingDirective>,
@@ -83,12 +91,6 @@ fn apply_masking_to_batch(
         let column = batch.column(i);
 
         if let Some(directive) = find_directive(&col_lower, qualified_map, column_only_map) {
-            debug!(
-                "Masking column '{}' with function '{}' (policy on table '{}')",
-                field.name(),
-                directive.function,
-                directive.table
-            );
             let masked = mask_column(column, &directive.function, &directive.config);
             new_columns.push(masked);
         } else {
@@ -141,7 +143,7 @@ fn apply_masking_to_batch(
     }
 }
 
-fn mask_column(
+pub(crate) fn mask_column(
     column: &ArrayRef,
     function: &str,
     config: &HashMap<String, serde_json::Value>,

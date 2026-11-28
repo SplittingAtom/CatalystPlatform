@@ -38,7 +38,8 @@ use crate::flight::introspection::Principal;
 use crate::groups::GroupResolver;
 use crate::policy::ShieldClient;
 use crate::policy::models::{MaskingDirective, RowFilterDirective};
-use crate::policy::row_filter::apply_row_filters;
+use crate::policy::masking::check_hash_salt;
+use crate::query::policy_view::{self, PolicyError};
 use crate::storage::read_cache;
 use crate::storage::S3StorageConfig;
 
@@ -322,15 +323,12 @@ impl QueryExecutor {
     }
 
     /// Execute a SQL query and return results as Arrow RecordBatches.
-    /// Masking directives are discarded for callers that don't need them.
     pub async fn execute_sql(&self, sql: &str) -> Result<Vec<RecordBatch>> {
-        let (batches, _directives) = self.execute_sql_with_token(sql, None).await?;
-        Ok(batches)
+        self.execute_sql_with_token(sql, None).await
     }
 
     /// Execute a SQL query with explicit authentication token.
-    /// Returns both the result batches and any masking directives from Shield.
-    pub async fn execute_sql_with_token(&self, sql: &str, token: Option<&str>) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
+    pub async fn execute_sql_with_token(&self, sql: &str, token: Option<&str>) -> Result<Vec<RecordBatch>> {
         self.execute_sql_as(sql, token, None).await
     }
 
@@ -340,12 +338,15 @@ impl QueryExecutor {
     /// Shield evaluates that principal directly: its Catalyst id, groups,
     /// email and super-admin flag. Without one, the legacy path decodes the
     /// bearer JWT and resolves groups through the GroupResolver.
+    ///
+    /// The returned batches already carry Shield masks and row filters
+    /// (CAT-283): callers must not post-process them by column name.
     pub async fn execute_sql_as(
         &self,
         sql: &str,
         token: Option<&str>,
         principal: Option<&Principal>,
-    ) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
+    ) -> Result<Vec<RecordBatch>> {
         self.execute_sql_capped(sql, token, principal, None).await
     }
 
@@ -358,110 +359,29 @@ impl QueryExecutor {
         token: Option<&str>,
         principal: Option<&Principal>,
         row_limit: Option<usize>,
-    ) -> Result<(Vec<RecordBatch>, Vec<MaskingDirective>)> {
+    ) -> Result<Vec<RecordBatch>> {
         debug!("Executing SQL: {}", sql);
 
         // Extract table references from the SQL using AST parser
         let table_refs = crate::query::sql_parser::extract_table_references(sql);
         debug!("Found table references: {:?}", table_refs);
+        self.refuse_session_name_references(sql, &table_refs)?;
 
-        // Refuse direct references to session table names (this query's and
-        // every table already registered by any caller): they bypass Shield.
-        let mut session_names: Vec<String> = table_refs.iter().map(|t| session_name(t)).collect();
-        session_names.extend(
-            self.registered_tables
-                .lock()
-                .expect("registered_tables mutex poisoned")
-                .keys()
-                .map(|t| session_name(t)),
-        );
-        if let Some(name) = session_name_reference(sql, &session_names) {
-            warn!("Refused direct reference to session table {}", name);
-            anyhow::bail!("{}", TABLE_REFERENCE_REFUSAL);
-        }
-
-        // Check data policies via Shield (if enabled) and collect masking/row-filter directives.
-        let mut masking_directives: Vec<MaskingDirective> = Vec::new();
-        let mut row_filter_directives: Vec<RowFilterDirective> = Vec::new();
-        if let Some(ref shield) = self.shield_client {
-            if shield.is_enabled() && !table_refs.is_empty() {
-                let ShieldUserContext {
-                    user_id: uid,
-                    group_ids: user_groups,
-                    group_names: user_group_names,
-                    email: user_email,
-                    is_super_admin,
-                } = self.shield_context(principal, token).await?;
-
-                {
-                    let (results, masking, row_filters) = shield
-                        .evaluate_with_masking_full(
-                            &uid,
-                            &user_groups,
-                            is_super_admin,
-                            &table_refs,
-                            &user_email,
-                            &user_group_names,
-                        )
-                        .await?;
-
-                    // Check for denied tables.
-                    let denied: Vec<&crate::policy::models::EvalResult> =
-                        results.iter().filter(|r| !r.allowed).collect();
-                    if !denied.is_empty() {
-                        let denied_tables: Vec<&str> =
-                            denied.iter().map(|r| r.table.as_str()).collect();
-                        let reasons: Vec<String> = denied
-                            .iter()
-                            .map(|r| {
-                                r.denial_reason
-                                    .clone()
-                                    .unwrap_or_else(|| format!("Access denied to {}", r.table))
-                            })
-                            .collect();
-                        anyhow::bail!(
-                            "Access denied to table(s): {}. {}",
-                            denied_tables.join(", "),
-                            reasons.join("; ")
-                        );
-                    }
-
-                    masking_directives = masking;
-                    row_filter_directives = row_filters;
-                }
-            }
-        }
+        let (masks, row_filters) = self.evaluate_policies(&table_refs, token, principal).await?;
 
         // C0-F2: metadata-only count(*) fast-path. A bare `SELECT count(*) FROM t`
         // is answered from the Iceberg snapshot's total-records summary instead of
         // a full table scan (~102s -> a single S3 metadata read). Only when no row
         // filter applies (a filter changes the count); masking never affects a
         // count column. Falls back to the scan path if the summary is unavailable.
-        if row_filter_directives.is_empty() {
-            if let Some((count_table, output_col)) = parse_metadata_count(sql, &table_refs) {
-                match self.try_metadata_count(&count_table, &output_col, token).await {
-                    Ok(Some(batch)) => return Ok((vec![batch], masking_directives)),
-                    Ok(None) => {
-                        debug!("count(*) fast-path unavailable for {count_table}, scanning");
-                    }
-                    Err(e) => {
-                        warn!("count(*) fast-path failed for {count_table}: {e} — scanning");
-                    }
-                }
+        if row_filters.is_empty() {
+            if let Some(batch) = self.metadata_count(sql, &table_refs, token).await {
+                return Ok(vec![batch]);
             }
         }
 
-        // Apply row filters PRE-query (inject WHERE clauses).
-        let effective_sql = if row_filter_directives.is_empty() {
-            sql.to_string()
-        } else {
-            let filtered = apply_row_filters(sql, &row_filter_directives);
-            debug!("Row-filtered SQL: {}", filtered);
-            filtered
-        };
-
         // Transform SQL to use safe table names (dots -> underscores)
-        let mut transformed_sql = effective_sql;
+        let mut transformed_sql = sql.to_string();
         for table_ref in &table_refs {
             let safe_name = table_ref.replace('.', "_");
             // Replace the table reference with the safe name in SQL
@@ -471,18 +391,10 @@ impl QueryExecutor {
         }
         debug!("Transformed SQL: {}", transformed_sql);
 
-        // Register each referenced table, or refresh it if its last catalog
-        // check is older than the refresh interval (CAT-265).
-        for table_ref in &table_refs {
-            if let Err(e) = self.ensure_table_fresh(table_ref, token).await {
-                warn!("Failed to register table {}: {}", table_ref, e);
-                // Continue - table might not exist or query might not actually need it
-            }
-        }
+        let ctx = self.request_context(&table_refs, token, &masks, &row_filters).await?;
 
         // Execute the transformed query
-        let df = self
-            .ctx
+        let df = ctx
             .sql_with_options(&transformed_sql, read_only_sql_options())
             .await
             .context("Failed to parse SQL")?;
@@ -502,7 +414,153 @@ impl QueryExecutor {
         let batches = df.collect().await.context("Failed to execute query")?;
 
         info!("Query returned {} batches", batches.len());
-        Ok((batches, masking_directives))
+        Ok(batches)
+    }
+
+    /// Refuse direct references to session table names (this query's and
+    /// every table already registered by any caller): they bypass Shield.
+    fn refuse_session_name_references(&self, sql: &str, table_refs: &[String]) -> Result<()> {
+        let mut session_names: Vec<String> = table_refs.iter().map(|t| session_name(t)).collect();
+        session_names.extend(
+            self.registered_tables
+                .lock()
+                .expect("registered_tables mutex poisoned")
+                .keys()
+                .map(|t| session_name(t)),
+        );
+        if let Some(name) = session_name_reference(sql, &session_names) {
+            warn!("Refused direct reference to session table {}", name);
+            anyhow::bail!("{}", TABLE_REFERENCE_REFUSAL);
+        }
+        Ok(())
+    }
+
+    /// Shield's masks and row filters for this caller (none when Shield is
+    /// off). Denied tables error; a hash mask under the public default salt is
+    /// a [`PolicyError`] (L9) raised before anything runs.
+    async fn evaluate_policies(
+        &self,
+        table_refs: &[String],
+        token: Option<&str>,
+        principal: Option<&Principal>,
+    ) -> Result<(Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
+        let Some(shield) = self.shield_client.as_ref().filter(|s| s.is_enabled()) else {
+            return Ok((vec![], vec![]));
+        };
+        if table_refs.is_empty() {
+            return Ok((vec![], vec![]));
+        }
+        let user = self.shield_context(principal, token).await?;
+        let (results, masks, row_filters) = shield
+            .evaluate_with_masking_full(
+                &user.user_id,
+                &user.group_ids,
+                user.is_super_admin,
+                table_refs,
+                &user.email,
+                &user.group_names,
+            )
+            .await?;
+        let denied: Vec<&crate::policy::models::EvalResult> =
+            results.iter().filter(|r| !r.allowed).collect();
+        if !denied.is_empty() {
+            let denied_tables: Vec<&str> = denied.iter().map(|r| r.table.as_str()).collect();
+            let reasons: Vec<String> = denied
+                .iter()
+                .map(|r| {
+                    r.denial_reason
+                        .clone()
+                        .unwrap_or_else(|| format!("Access denied to {}", r.table))
+                })
+                .collect();
+            anyhow::bail!(
+                "Access denied to table(s): {}. {}",
+                denied_tables.join(", "),
+                reasons.join("; ")
+            );
+        }
+        check_hash_salt(&masks).map_err(|m| PolicyError(m.to_string()))?;
+        Ok((masks, row_filters))
+    }
+
+    /// Shield masks on `table_id` for this caller, so metadata calls (Flight
+    /// get_schema) report the same column types a query returns (CAT-283).
+    pub async fn shield_masks(
+        &self,
+        token: Option<&str>,
+        principal: Option<&Principal>,
+        table_id: &str,
+    ) -> Result<Vec<MaskingDirective>> {
+        let refs = [table_id.to_string()];
+        let (masks, _) = self.evaluate_policies(&refs, token, principal).await?;
+        Ok(masks)
+    }
+
+    /// The count(*) fast-path answer, if this query qualifies and metadata has it.
+    async fn metadata_count(
+        &self,
+        sql: &str,
+        table_refs: &[String],
+        token: Option<&str>,
+    ) -> Option<RecordBatch> {
+        let (count_table, output_col) = parse_metadata_count(sql, table_refs)?;
+        match self.try_metadata_count(&count_table, &output_col, token).await {
+            Ok(Some(batch)) => Some(batch),
+            Ok(None) => {
+                debug!("count(*) fast-path unavailable for {count_table}, scanning");
+                None
+            }
+            Err(e) => {
+                warn!("count(*) fast-path failed for {count_table}: {e} — scanning");
+                None
+            }
+        }
+    }
+
+    /// A per-request context holding only this query's tables (CAT-283).
+    ///
+    /// Each table is registered (or refreshed, CAT-265) in the shared
+    /// registry, then its shared raw provider is registered here, wrapped in
+    /// a policy view when Shield masks or row-filters it for this caller.
+    /// The shared context never holds a policy view, and the request context
+    /// is dropped with the query, so no caller sees another caller's view.
+    async fn request_context(
+        &self,
+        table_refs: &[String],
+        token: Option<&str>,
+        masks: &[MaskingDirective],
+        row_filters: &[RowFilterDirective],
+    ) -> Result<SessionContext> {
+        let ctx = policy_view::request_context(&self.ctx);
+        for table_ref in table_refs {
+            if let Err(e) = self.ensure_table_fresh(table_ref, token).await {
+                warn!("Failed to register table {}: {}", table_ref, e);
+                // Continue - table might not exist or query might not actually need it
+                continue;
+            }
+            let Some(raw) = self.shared_provider(table_ref).await else {
+                continue;
+            };
+            policy_view::register_policy_table(
+                &ctx, &session_name(table_ref), table_ref, raw, masks, row_filters,
+            )?;
+        }
+        Ok(ctx)
+    }
+
+    /// The unrestricted provider registered for `table_id` in the shared context.
+    async fn shared_provider(&self, table_id: &str) -> Option<Arc<dyn TableProvider>> {
+        let handle = self
+            .registered_tables
+            .lock()
+            .expect("registered_tables mutex poisoned")
+            .get(table_id)
+            .and_then(|e| e.handle.clone());
+        match handle {
+            Some(h) => Some(h as Arc<dyn TableProvider>),
+            // Glob fallback: registered directly as a listing table.
+            None => self.ctx.table_provider(session_name(table_id)).await.ok(),
+        }
     }
 
     /// Answer a bare `count(*)` from Iceberg metadata instead of scanning (C0-F2).
@@ -1437,3 +1495,7 @@ mod tests {
         assert!(!tables.contains(&"WHERE".to_string()));
     }
 }
+
+#[cfg(test)]
+#[path = "executor_policy_tests.rs"]
+mod policy_tests;
