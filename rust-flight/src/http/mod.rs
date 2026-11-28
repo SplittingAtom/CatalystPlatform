@@ -25,6 +25,7 @@ use crate::flight::authenticator::{
 use crate::flight::introspection::{client_ip, Credential};
 use crate::admission::{GateError, QueryGate};
 use crate::query::executor::QueryExecutor;
+use crate::lake_gate::LakeReadGate;
 use crate::query_limits::{
     QueryRateLimiter, RateLimited, ADMISSION_HEADER, RATE_LIMITED_CODE, RATE_LIMITED_DETAIL,
 };
@@ -97,6 +98,8 @@ pub struct ErrorResponse {
 pub enum HttpError {
     Plain(StatusCode, Json<ErrorResponse>),
     RateLimited(RateLimited),
+    /// The lake-read gate refused the referenced tables (403).
+    Denied(String),
 }
 
 impl From<(StatusCode, Json<ErrorResponse>)> for HttpError {
@@ -109,6 +112,13 @@ impl axum::response::IntoResponse for HttpError {
     fn into_response(self) -> axum::response::Response {
         match self {
             Self::Plain(status, body) => (status, body).into_response(),
+            Self::Denied(message) => (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "detail": message, "error": message, "error_code": "POLICY_DENIED",
+                })),
+            )
+                .into_response(),
             Self::RateLimited(limited) => {
                 // `error` keeps older readers (the API's DataFusionClient) working;
                 // `detail` + `error_code` follow the query error envelope.
@@ -144,6 +154,18 @@ fn enforce_rate_limit(
         .map_err(HttpError::RateLimited)
 }
 
+/// Ask the lake-read gate about the tables `sql` references (CAT-253).
+async fn enforce_lake_gate(
+    gate: &dyn LakeReadGate,
+    principal: Option<&crate::flight::introspection::Principal>,
+    sql: &str,
+) -> Result<(), HttpError> {
+    let tables = crate::query::sql_parser::extract_table_references(sql);
+    gate.check(principal, &tables)
+        .await
+        .map_err(|denied| HttpError::Denied(denied.to_string()))
+}
+
 /// Shared application state.
 #[derive(Clone)]
 pub struct AppState {
@@ -153,6 +175,8 @@ pub struct AppState {
     gate: Arc<QueryGate>,
     /// CAT-256: per-principal query rate limit.
     limiter: Arc<QueryRateLimiter>,
+    /// CAT-253: lake-read permission gate.
+    lake_gate: Arc<dyn LakeReadGate>,
 }
 
 /// Create the HTTP router for query execution.
@@ -161,12 +185,14 @@ pub fn create_router(
     authenticator: Option<Arc<Authenticator>>,
     gate: Arc<QueryGate>,
     limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
 ) -> Router {
     let state = AppState {
         executor,
         authenticator,
         gate,
         limiter,
+        lake_gate,
     };
 
     // Configure CORS with explicit allowed origins
@@ -706,6 +732,7 @@ async fn execute_sql(
 
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
+    enforce_lake_gate(state.lake_gate.as_ref(), principal.as_ref(), sql).await?;
     enforce_rate_limit(&state.limiter, &headers, principal.as_ref())?;
 
     info!("HTTP query: {}", sql);
@@ -826,6 +853,7 @@ async fn explain_sql(
 
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
+    enforce_lake_gate(state.lake_gate.as_ref(), principal.as_ref(), sql).await?;
     enforce_rate_limit(&state.limiter, &headers, principal.as_ref())?;
 
     // Build EXPLAIN query
@@ -1158,5 +1186,42 @@ mod rate_limit_http_tests {
         let no_secret = limiter(None);
         assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).is_ok());
         assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod lake_gate_http_tests {
+    use super::{enforce_lake_gate, HttpError};
+    use crate::lake_gate::testing::RecordingGate;
+    use crate::lake_gate::AllowAllGate;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn gate_sees_every_referenced_table() {
+        let gate = RecordingGate::default();
+        enforce_lake_gate(&gate, None, "SELECT * FROM c.n.a JOIN c.n.b USING (id)").await.unwrap();
+        let calls = gate.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let mut tables = calls[0].1.clone();
+        tables.sort();
+        assert_eq!(tables, vec!["c.n.a", "c.n.b"]);
+    }
+
+    #[tokio::test]
+    async fn gate_denial_is_403_policy_denied() {
+        let gate = RecordingGate { denied: vec!["c.n.secret".into()], ..Default::default() };
+        let err = enforce_lake_gate(&gate, None, "SELECT * FROM c.n.secret").await.unwrap_err();
+        assert!(matches!(err, HttpError::Denied(_)));
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "POLICY_DENIED");
+    }
+
+    #[tokio::test]
+    async fn default_gate_allows() {
+        assert!(enforce_lake_gate(&AllowAllGate, None, "SELECT * FROM c.n.t").await.is_ok());
     }
 }

@@ -860,6 +860,53 @@ impl QueryExecutor {
         Ok(())
     }
 
+    /// Which of `table_ids` the caller may NOT read according to Shield
+    /// (CAT-253): used to filter `list_flights` and to hide tables from
+    /// `get_schema` / `get_flight_info` exactly as `DoGet` would deny them.
+    ///
+    /// No-op (nothing denied) when Shield is disabled. With Shield on, an
+    /// unidentifiable caller errors (fail closed) and an identifier Shield
+    /// cannot evaluate (not `catalog.namespace.table`) counts as denied.
+    pub async fn shield_denied_tables(
+        &self,
+        token: Option<&str>,
+        principal: Option<&Principal>,
+        table_ids: &[String],
+    ) -> Result<HashSet<String>> {
+        let Some(shield) = self.shield_client.as_ref().filter(|s| s.is_enabled()) else {
+            return Ok(HashSet::new());
+        };
+        if table_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let ctx = self.shield_context(principal, token).await?;
+        let (evaluable, mut denied): (Vec<String>, HashSet<String>) = {
+            let (ok, bad): (Vec<&String>, Vec<&String>) =
+                table_ids.iter().partition(|t| t.split('.').count() == 3);
+            (ok.into_iter().cloned().collect(), bad.into_iter().cloned().collect())
+        };
+        if !evaluable.is_empty() {
+            let (results, _, _) = shield
+                .evaluate_with_masking_full(
+                    &ctx.user_id,
+                    &ctx.group_ids,
+                    ctx.is_super_admin,
+                    &evaluable,
+                    &ctx.email,
+                    &ctx.group_names,
+                )
+                .await?;
+            // A table missing from Shield's answer is not provably allowed.
+            let allowed: HashSet<&str> = results
+                .iter()
+                .filter(|r| r.allowed)
+                .map(|r| r.table.as_str())
+                .collect();
+            denied.extend(evaluable.iter().filter(|t| !allowed.contains(t.as_str())).cloned());
+        }
+        Ok(denied)
+    }
+
     /// The identity Shield evaluates for this request. Fails closed (CAT-205):
     /// when no identity can be resolved the query is denied, never run without
     /// policy evaluation.
@@ -1209,6 +1256,72 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), super::NO_IDENTITY_DENIAL);
+    }
+
+    /// A Shield stub that denies every table named `secret`.
+    async fn mock_shield() -> String {
+        use axum::{routing::post, Json, Router};
+        let app = Router::new().route(
+            "/evaluate",
+            post(|Json(req): Json<crate::policy::models::EvalRequest>| async move {
+                let results = req
+                    .tables
+                    .iter()
+                    .map(|t| crate::policy::models::EvalResult {
+                        table: format!("{}.{}.{}", t.catalog, t.namespace, t.table),
+                        allowed: t.table != "secret",
+                        matched_policy: None,
+                        denial_reason: None,
+                    })
+                    .collect();
+                Json(crate::policy::models::EvalResponse { results, masking: vec![], row_filters: vec![] })
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    fn user(sub: &str) -> Principal {
+        Principal {
+            sub: sub.into(), principal_type: "user".into(), email: String::new(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn shield_denied_tables_reports_denied_and_unevaluable_ids() {
+        let mut ex = shield_executor(None);
+        ex.set_shield_client(std::sync::Arc::new(crate::policy::ShieldClient::new(
+            &mock_shield().await, true, false,
+        )));
+        let ids: Vec<String> = ["c.n.public", "c.n.secret", "bare.table"].map(String::from).to_vec();
+        let denied = ex.shield_denied_tables(None, Some(&user("u-1")), &ids).await.unwrap();
+        let mut denied: Vec<String> = denied.into_iter().collect();
+        denied.sort();
+        assert_eq!(denied, vec!["bare.table".to_string(), "c.n.secret".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn shield_denied_tables_fails_closed_without_identity() {
+        let ex = shield_executor(None);
+        let err = ex
+            .shield_denied_tables(None, None, &["c.n.t".to_string()])
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), super::NO_IDENTITY_DENIAL);
+    }
+
+    #[tokio::test]
+    async fn shield_denied_tables_is_empty_when_shield_is_off() {
+        let config = crate::config::Config::default();
+        let catalog = std::sync::Arc::new(
+            crate::catalog::RestCatalogClient::from_config_and_env(&config.catalog).unwrap(),
+        );
+        let ex = super::QueryExecutor::new(catalog, &config).unwrap();
+        let denied = ex.shield_denied_tables(None, None, &["c.n.secret".to_string()]).await.unwrap();
+        assert!(denied.is_empty());
     }
 
     #[tokio::test]

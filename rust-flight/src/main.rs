@@ -32,6 +32,7 @@ mod config;
 mod flight;
 mod groups;
 mod http;
+mod lake_gate;
 mod policy;
 mod query;
 mod query_limits;
@@ -105,6 +106,8 @@ async fn main() -> Result<()> {
     }
     // CAT-256: per-principal query rate limit (same defaults as /query/sql).
     let limiter = Arc::new(query_limits::QueryRateLimiter::from_env());
+    // CAT-253: lake-read permission gate (allow-all until wave 2 plugs one in).
+    let lake_gate = lake_gate::default_gate();
     tokio::spawn(metrics::serve(gate.clone(), limiter.clone()));
 
     // Create the Flight (gRPC) server with shared resources
@@ -114,6 +117,7 @@ async fn main() -> Result<()> {
         query_executor.clone(),
         gate.clone(),
         limiter.clone(),
+        lake_gate.clone(),
         authenticator.clone(),
     );
     let flight_addr = config.flight_addr();
@@ -124,6 +128,7 @@ async fn main() -> Result<()> {
         authenticator,
         gate,
         limiter,
+        lake_gate,
     );
     let http_addr = config.http_addr();
 

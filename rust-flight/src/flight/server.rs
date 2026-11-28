@@ -27,6 +27,8 @@ use crate::flight::authenticator::{
 };
 use crate::flight::introspection::{client_ip, Credential};
 use crate::query::executor::QueryExecutor;
+use crate::flight::visibility;
+use crate::lake_gate::{self, LakeReadGate};
 use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
 /// Arrow Flight server for the Catalyst AI Datalake.
@@ -36,6 +38,7 @@ pub struct FlightServer {
     query_executor: Arc<RwLock<QueryExecutor>>,
     gate: Arc<QueryGate>,
     limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
 }
 
@@ -63,6 +66,7 @@ impl FlightServer {
             query_executor,
             gate: Arc::new(QueryGate::new(GateConfig::from_env())),
             limiter: Arc::new(QueryRateLimiter::from_env()),
+            lake_gate: lake_gate::default_gate(),
             authenticator,
         })
     }
@@ -74,6 +78,7 @@ impl FlightServer {
         query_executor: Arc<RwLock<QueryExecutor>>,
         gate: Arc<QueryGate>,
         limiter: Arc<QueryRateLimiter>,
+        lake_gate: Arc<dyn LakeReadGate>,
         authenticator: Option<Arc<Authenticator>>,
     ) -> Self {
         Self {
@@ -82,6 +87,7 @@ impl FlightServer {
             query_executor,
             gate,
             limiter,
+            lake_gate,
             authenticator,
         }
     }
@@ -102,6 +108,7 @@ impl FlightServer {
             query_executor: self.query_executor,
             gate: self.gate,
             limiter: self.limiter,
+            lake_gate: self.lake_gate,
             authenticator: self.authenticator,
             config: self.config,
         };
@@ -145,6 +152,7 @@ struct FlightServiceImpl {
     query_executor: Arc<RwLock<QueryExecutor>>,
     gate: Arc<QueryGate>,
     limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
     config: Config,
 }
@@ -249,11 +257,18 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Criteria>,
     ) -> Result<Response<Self::ListFlightsStream>, Status> {
-        let token = self.authenticate(&request).await?.token;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         debug!("Listing flights");
+        // The listing itself is a catalog read: gate it before touching the catalog.
+        self.lake_gate
+            .check(principal.as_ref(), &[])
+            .await
+            .map_err(|e| Status::permission_denied(e.to_string()))?;
 
         let catalog_client = self.catalog_client.clone();
+        let executor = self.query_executor.clone();
+        let lake_gate = self.lake_gate.clone();
 
         let stream = async_stream::try_stream! {
             // List all namespaces and their tables (pass token for auth)
@@ -271,9 +286,15 @@ impl FlightService for FlightServiceImpl {
                     .await
                     .map_err(|e| Status::internal(format!("Failed to list tables in {}: {}", namespace, e)))?;
 
-                for table in tables {
-                    let table_id = format!("{}.{}", namespace, table);
+                // Only tables this caller could also query (Shield + lake gate).
+                let table_ids: Vec<String> =
+                    tables.iter().map(|t| format!("{}.{}", namespace, t)).collect();
+                let visible = visibility::filter_visible(
+                    &executor, lake_gate.as_ref(), principal.as_ref(), token_ref, table_ids,
+                )
+                .await?;
 
+                for table_id in visible {
                     let flight_info = FlightInfo::new()
                         .with_descriptor(FlightDescriptor::new_path(vec![table_id.clone()]))
                         .with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(table_id.into_bytes())));
@@ -291,10 +312,18 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
-        self.authenticate(&request).await?;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let descriptor = request.into_inner();
         debug!("Getting flight info for: {:?}", descriptor);
+        visibility::ensure_visible(
+            &self.query_executor,
+            self.lake_gate.as_ref(),
+            principal.as_ref(),
+            token.as_deref(),
+            &visibility::descriptor_table_ids(&descriptor),
+        )
+        .await?;
 
         let flight_info = FlightInfo::new()
             .with_descriptor(descriptor.clone())
@@ -317,6 +346,13 @@ impl FlightService for FlightServiceImpl {
         let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let sql = Self::parse_sql_ticket(request.get_ref())?;
+        self.lake_gate
+            .check(
+                principal.as_ref(),
+                &crate::query::sql_parser::extract_table_references(&sql),
+            )
+            .await
+            .map_err(|e| Status::permission_denied(e.to_string()))?;
         self.enforce_rate_limit(&request, principal.as_ref())?;
 
         info!("Executing query: {}", sql);
@@ -451,7 +487,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<SchemaResult>, Status> {
-        let token = self.authenticate(&request).await?.token;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let descriptor = request.into_inner();
 
@@ -470,6 +506,14 @@ impl FlightService for FlightServiceImpl {
         }
 
         debug!("GetSchema for table: {}", table_id);
+        visibility::ensure_visible(
+            &self.query_executor,
+            self.lake_gate.as_ref(),
+            principal.as_ref(),
+            token.as_deref(),
+            std::slice::from_ref(&table_id),
+        )
+        .await?;
 
         // Parse table identifier into namespace + table
         let (namespace, table_name) =

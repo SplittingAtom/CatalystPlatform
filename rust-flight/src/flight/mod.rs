@@ -7,5 +7,6 @@ pub mod authenticator;
 pub mod handlers;
 pub mod introspection;
 pub mod server;
+pub mod visibility;
 
 pub use server::FlightServer;
