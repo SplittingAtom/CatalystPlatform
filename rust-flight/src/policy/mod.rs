@@ -7,7 +7,6 @@
 
 pub mod masking;
 pub mod models;
-pub mod row_filter;
 
 use anyhow::Result;
 use tracing::{debug, info, warn};
