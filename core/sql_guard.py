@@ -293,3 +293,20 @@ def require_no_settings_introspection(sql: str) -> None:
     for name in sorted(relations):
         if _denied_name(name, _DENIED_RELATIONS):
             raise ForbiddenStatement(f"{name.lower()} is not available in lake queries")
+
+
+def reject_pivot_without_in(sql: str) -> None:
+    """Raise ForbiddenStatement for PIVOT without an explicit ``IN`` list.
+
+    DuckDB resolves the column set of such a PIVOT from the DATA (it emits a
+    generated helper statement that builds an ENUM of the pivoted values).
+    Saved in a view, the inferred schema would store those raw values as
+    column names, visible to everyone who can see the view (L8). Generated
+    statements carry no source text (see ``_user_statements``).
+    """
+    statements = parse_statements(sql)
+    if any(s.type == ST.CREATE and not s.query for s in statements):
+        raise ForbiddenStatement(
+            "PIVOT in a view needs an explicit IN list (PIVOT ... ON col IN ('a', 'b') ...); "
+            "otherwise its columns are taken from the data"
+        )

@@ -111,27 +111,26 @@ class TestExecuteViewAppliesCallerPolicy:
 # --------------------------------------------------- schema inference ----
 
 class TestSchemaInferenceIsPolicyApplied:
-    def test_pivot_on_masked_column_never_names_columns_with_raw_values(self, lake):
+    def test_pivot_without_in_list_is_refused_not_inferred_from_data(self, lake):
+        from core.sql_guard import ForbiddenStatement
         from core.views_repository import infer_view_schema
 
-        fields = infer_view_schema("PIVOT c.n.t ON ssn USING count(*)", policy_resolver=_resolver())
-        names = {f.name for f in fields}
-        assert names, "inference should still succeed over masked data"
-        assert not names & RAW_SSNS
-        assert "***" in names
+        with pytest.raises(ForbiddenStatement):
+            infer_view_schema("PIVOT c.n.t ON ssn USING count(*)", policy_resolver=_resolver())
 
-    def test_pivot_respects_row_filter(self, lake):
+    def test_pivot_with_explicit_in_list_infers_the_listed_columns(self, lake):
         from core.views_repository import infer_view_schema
 
-        policy = TablePolicy(("region = 'east'",), ())
-        fields = infer_view_schema("PIVOT c.n.t ON ssn USING count(*)", policy_resolver=_resolver(policy))
-        names = {f.name for f in fields}
-        assert names & RAW_SSNS == {"111-11-1111", "333-33-3333"}
+        fields = infer_view_schema(
+            "PIVOT c.n.t ON ssn IN ('x', 'y') USING count(*)", policy_resolver=_resolver(),
+        )
+        assert {"x", "y"} <= {f.name for f in fields}
 
     def test_denied_inference_returns_no_schema(self, lake):
         from core.views_repository import infer_view_schema
 
-        assert infer_view_schema("PIVOT c.n.t ON ssn USING count(*)", policy_resolver=_deny) == []
+        sql = "PIVOT c.n.t ON ssn IN ('x') USING count(*)"
+        assert infer_view_schema(sql, policy_resolver=_deny) == []
 
     def test_create_view_infers_as_the_owner(self, lake):
         from core.views_repository import ViewsRepository
