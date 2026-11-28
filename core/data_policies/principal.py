@@ -23,6 +23,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 
+from core.data_policies.access import access_denial
 from core.data_policies.enforcement import PolicyResolver, TablePolicy, policies_from_directives
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,8 @@ def _policies_enabled() -> bool:
 def evaluate_user_policies(user: Any, tables: list[str]) -> tuple[list, list]:
     """Evaluate Shield for ``user`` on ``tables``: (masking, row filters).
 
-    Raises PermissionError when any table is denied. Shield transport errors
+    Raises PermissionError when any table is denied or missing from Shield's
+    answer (``access_denial``). Shield transport errors
     propagate unchanged (callers decide fail-open/closed).
     """
     from core.data_policies.client import get_shield_client
@@ -92,11 +94,11 @@ def evaluate_user_policies(user: Any, tables: list[str]) -> tuple[list, list]:
         user_email=getattr(user, "email", "") or "",
         user_group_names=[g.name for g in groups if hasattr(g, "name")],
     )
-    denied = [r for r in results if not r.allowed]
-    if denied:
-        names = ", ".join(r.table for r in denied)
-        reasons = "; ".join(r.denial_reason or f"Access denied to {r.table}" for r in denied)
-        raise PermissionError(f"Access denied to table(s): {names}. {reasons}")
+    # L2/L7b: a table Shield did not explicitly allow (including one missing
+    # from its answer) is denied.
+    denial = access_denial(list(tables), results)
+    if denial:
+        raise PermissionError(denial)
     return masking, row_filters
 
 
