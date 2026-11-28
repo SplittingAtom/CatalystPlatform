@@ -1,0 +1,191 @@
+"""Shield policy resolvers bound to a principal, for paths without a request.
+
+The DuckDB query routes build their CAT-216 resolver from ``request.state.user``
+(api.routes.query._policy_resolver). Saved-view execution, view schema
+inference, Feature Store preview/builds and scheduler SQL jobs need the same
+registration-time enforcement for a *known user* — the caller, or the owner of
+a job that runs later on the scheduler worker. This module provides that:
+
+* :func:`evaluate_user_policies` — one Shield evaluation for a user (deny
+  raises PermissionError).
+* :func:`resolver_for_user` — a PolicyResolver for an in-hand user object.
+* :func:`resolver_for_owner` — a PolicyResolver for a user id, loaded from the
+  App DB at first use (run time), failing closed when the owner is unknown,
+  inactive or absent.
+
+Every resolver also carries the principal's identity as ``.viewer`` so the
+query engine can restrict which Catalyst views it splices in (L10).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Optional
+
+from core.data_policies.enforcement import PolicyResolver, TablePolicy, policies_from_directives
+
+logger = logging.getLogger(__name__)
+
+NO_OWNER_MESSAGE = (
+    "Data policies are enabled but this job has no owner, so its access cannot "
+    "be evaluated. Recreate the job while signed in."
+)
+
+
+class PolicyEngineUnavailable(Exception):
+    """Shield could not be consulted; the read is blocked (fail closed)."""
+
+    error_code = "POLICY_ERROR"
+
+
+@dataclass(frozen=True)
+class Viewer:
+    """Who a query runs as, for Catalyst view visibility (owner/group/public)."""
+
+    user_id: Optional[str]
+    group_ids: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, user: Any) -> "Viewer":
+        groups = frozenset(str(g.id) for g in (getattr(user, "groups", None) or []))
+        user_id = getattr(user, "id", None)
+        return cls(str(user_id) if user_id is not None else None, groups)
+
+
+class BoundResolver:
+    """A PolicyResolver that also knows its principal (``viewer``)."""
+
+    def __init__(self, resolve: PolicyResolver, viewer: Optional[Viewer]):
+        self._resolve = resolve
+        self.viewer = viewer
+
+    def __call__(self, tables: frozenset[str]) -> Mapping[str, TablePolicy]:
+        return self._resolve(tables)
+
+
+def viewer_of(resolver: Any) -> Optional[Viewer]:
+    """The principal a resolver acts for, or None (unknown caller)."""
+    return getattr(resolver, "viewer", None)
+
+
+def _policies_enabled() -> bool:
+    from config.settings import is_feature_enabled
+
+    return is_feature_enabled("data_policies")
+
+
+def evaluate_user_policies(user: Any, tables: list[str]) -> tuple[list, list]:
+    """Evaluate Shield for ``user`` on ``tables``: (masking, row filters).
+
+    Raises PermissionError when any table is denied. Shield transport errors
+    propagate unchanged (callers decide fail-open/closed).
+    """
+    from core.data_policies.client import get_shield_client
+
+    groups = getattr(user, "groups", None) or []
+    results, masking, row_filters = get_shield_client().evaluate_with_masking(
+        user_id=str(user.id),
+        user_groups=[str(g.id) for g in groups],
+        is_super_admin=bool(getattr(user, "is_super_admin", False)),
+        table_identifiers=list(tables),
+        user_email=getattr(user, "email", "") or "",
+        user_group_names=[g.name for g in groups if hasattr(g, "name")],
+    )
+    denied = [r for r in results if not r.allowed]
+    if denied:
+        names = ", ".join(r.table for r in denied)
+        reasons = "; ".join(r.denial_reason or f"Access denied to {r.table}" for r in denied)
+        raise PermissionError(f"Access denied to table(s): {names}. {reasons}")
+    return masking, row_filters
+
+
+def _on_shield_failure(exc: Exception) -> tuple[list, list]:
+    from config.settings import is_shield_fail_open
+
+    if is_shield_fail_open():
+        logger.warning("Shield failed; SHIELD_FAIL_OPEN=true, policies dropped: %s", exc)
+        return [], []
+    logger.error("Shield failed; failing CLOSED: %s", exc)
+    raise PolicyEngineUnavailable(
+        "Data policy engine unavailable — read blocked to prevent returning "
+        "unmasked or unfiltered data. Retry shortly."
+    ) from exc
+
+
+def _resolve_for(user: Any, tables: frozenset[str]) -> dict[str, TablePolicy]:
+    if not tables or not _policies_enabled():
+        return {}
+    try:
+        masking, row_filters = evaluate_user_policies(user, sorted(tables))
+    except PermissionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - every Shield fault fails closed
+        masking, row_filters = _on_shield_failure(exc)
+    return policies_from_directives(masking, row_filters)
+
+
+def resolver_for_user(user: Any) -> BoundResolver:
+    """Resolver that evaluates Shield as ``user`` (an in-hand CurrentUser)."""
+    return BoundResolver(lambda tables: _resolve_for(user, tables), Viewer.of(user))
+
+
+def _load_user(user_id: str) -> Any:
+    from uuid import UUID
+
+    from config.settings import get_app_db_uri
+    from core.auth_repository import AuthRepository
+
+    return AuthRepository(get_app_db_uri()).get_user(UUID(str(user_id)))
+
+
+def resolver_for_owner(
+    owner_id: Optional[Any], *, load_user: Callable[[str], Any] = _load_user,
+) -> BoundResolver:
+    """Resolver that evaluates Shield as the user ``owner_id``, loaded at run time.
+
+    The owner's *current* groups/admin flag apply. No owner, an unknown owner
+    or an inactive owner fails closed (PermissionError) whenever data policies
+    are enabled.
+    """
+    cache: dict[str, Any] = {}
+
+    def owner() -> Any:
+        if "user" not in cache:
+            user = load_user(str(owner_id)) if owner_id is not None else None
+            if user is None or not getattr(user, "is_active", False):
+                raise PermissionError(
+                    NO_OWNER_MESSAGE if owner_id is None
+                    else f"Owner {owner_id} is unknown or inactive; access denied."
+                )
+            cache["user"] = user
+        return cache["user"]
+
+    def resolve(tables: frozenset[str]) -> dict[str, TablePolicy]:
+        if not tables or not _policies_enabled():
+            return {}
+        return _resolve_for(owner(), tables)
+
+    viewer = Viewer(str(owner_id)) if owner_id is not None else None
+    return _OwnerResolver(resolve, viewer, owner)
+
+
+class _OwnerResolver(BoundResolver):
+    """Owner resolver: its viewer gains the owner's groups once loaded."""
+
+    def __init__(self, resolve: PolicyResolver, viewer: Optional[Viewer], owner: Callable[[], Any]):
+        super().__init__(resolve, viewer)
+        self._owner = owner
+
+    @property
+    def viewer(self) -> Optional[Viewer]:  # type: ignore[override]
+        if self._viewer is None:
+            return None
+        try:
+            return Viewer.of(self._owner())
+        except PermissionError:
+            return self._viewer
+
+    @viewer.setter
+    def viewer(self, value: Optional[Viewer]) -> None:
+        self._viewer = value

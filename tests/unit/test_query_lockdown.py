@@ -217,5 +217,5 @@ class TestRouteBlock:
 
         # Unsandboxed, binding read_csv samples the file and returns its columns.
         with patch("core.catalog.Catalog", side_effect=RuntimeError("no catalog")):
-            assert infer_view_schema(f"SELECT * FROM read_csv('{HOSTS}')") == []
-            assert [f.name for f in infer_view_schema("SELECT 1 AS a")] == ["a"]
+            assert infer_view_schema(f"SELECT * FROM read_csv('{HOSTS}')", policy_resolver=None) == []
+            assert [f.name for f in infer_view_schema("SELECT 1 AS a", policy_resolver=None)] == ["a"]

@@ -925,7 +925,7 @@ def _setup_duckdb_with_tables(
 
         # Check if SQL appears to reference any tables
         sql_upper = sql.upper()
-        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
+        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE ', 'PIVOT '])
 
         referenced_tables: set[str] = set(tables_from_views)
 
