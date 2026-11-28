@@ -36,3 +36,34 @@ def check_masking_salt() -> bool:
             "reversed offline for low-entropy values. Set Secret catalyst-masking-salt."
         )
     return in_use
+
+
+ALLOW_DEFAULT_SALT_ENV = "MASKING_ALLOW_DEFAULT_SALT"
+
+
+class DefaultSaltRefused(Exception):
+    """A hash mask was requested while only the public default salt is available."""
+
+
+REFUSAL_MESSAGE = (
+    "Hash masking is disabled: MASKING_HASH_SALT is unset or the public default, "
+    "so masked values could be recovered offline. Ask an administrator to set "
+    "Secret catalyst-masking-salt."
+)
+
+
+def resolve_hash_salt(config: dict) -> str:
+    """The salt for a hash mask: per-policy ``hash_salt``, else MASKING_HASH_SALT.
+
+    Fails closed (DefaultSaltRefused) when neither is a real secret, unless the
+    operator opts in with MASKING_ALLOW_DEFAULT_SALT=true (development only).
+    """
+    explicit = str(config.get("hash_salt") or "").strip()
+    if explicit and explicit != DEFAULT_SALT:
+        return str(config["hash_salt"])
+    env = os.environ.get("MASKING_HASH_SALT", "")
+    if env.strip() and env.strip() != DEFAULT_SALT:
+        return env
+    if os.environ.get(ALLOW_DEFAULT_SALT_ENV, "").strip().lower() in ("1", "true", "yes"):
+        return DEFAULT_SALT
+    raise DefaultSaltRefused(REFUSAL_MESSAGE)

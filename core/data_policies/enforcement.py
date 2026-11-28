@@ -112,6 +112,16 @@ def _quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _hash_salt(config: dict[str, Any]) -> str:
+    """The hash-mask salt; refuses (POLICY_ERROR) when only the default exists (L9)."""
+    from core.masking_salt_check import DefaultSaltRefused, resolve_hash_salt
+
+    try:
+        return resolve_hash_salt(config)
+    except DefaultSaltRefused as exc:
+        raise PolicyApplicationError(str(exc)) from exc
+
+
 def _mask_sql(column: str, directive: MaskingDirective, params: list[Any]) -> str:
     """SQL expression mirroring core.data_policies.masking for one column."""
     col = _quote(column)
@@ -122,7 +132,7 @@ def _mask_sql(column: str, directive: MaskingDirective, params: list[Any]) -> st
         return f"CASE WHEN FALSE THEN {col} END"
     if function == "hash":
         length = max(1, min(int(config.get("hash_length", 16)), 64))
-        params.append(str(config.get("hash_salt") or os.environ.get("MASKING_HASH_SALT") or _DEFAULT_SALT))
+        params.append(_hash_salt(config))
         return f"CASE WHEN {col} IS NULL THEN NULL ELSE substr(sha256(? || {text}), 1, {length}) END"
     if function == "partial":
         show_last = max(0, min(int(config.get("show_last", 4)), 100))

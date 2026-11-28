@@ -16,6 +16,12 @@ from core.data_policies.masking import (
 from core.data_policies.models import MaskingDirective
 
 
+@pytest.fixture(autouse=True)
+def _allow_default_salt(monkeypatch):
+    """These tests exercise the hash math with the default salt (L9 opt-in)."""
+    monkeypatch.setenv("MASKING_ALLOW_DEFAULT_SALT", "true")
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
