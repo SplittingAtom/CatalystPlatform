@@ -325,6 +325,10 @@ async def startup_event():
     from core.duckdb_budget import log_budget_at_startup
     log_budget_at_startup()
 
+    # M3: loud signal (ERROR + gauge) while hash masks use the default salt.
+    from core.masking_salt_check import check_masking_salt
+    check_masking_salt()
+
     logger = logging.getLogger(__name__)
 
     # spec §3.2 (D9): refuse to start when encrypted connector tokens exist

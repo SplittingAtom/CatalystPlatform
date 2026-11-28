@@ -183,6 +183,31 @@ fn mask_redact(column: &ArrayRef) -> ArrayRef {
     Arc::new(builder.finish())
 }
 
+/// The public default salt (must match core/data_policies/enforcement.py).
+pub const DEFAULT_SALT: &str = "catalyst-default-salt";
+
+/// True when hash masks would use the public default salt (unset/blank/default),
+/// which lets low-entropy values be recovered offline (security review M3).
+pub fn is_default_salt(env_value: Option<&str>) -> bool {
+    match env_value.map(str::trim) {
+        None | Some("") => true,
+        Some(v) => v == DEFAULT_SALT,
+    }
+}
+
+/// Whether the process environment leaves the default salt in place.
+pub fn default_salt_in_use() -> bool {
+    is_default_salt(std::env::var("MASKING_HASH_SALT").ok().as_deref())
+}
+
+pub fn render_default_salt_metric(in_use: bool) -> String {
+    format!(
+        "# HELP catalyst_masking_default_salt_in_use 1 when hash masks use the public default salt.\n\
+         # TYPE catalyst_masking_default_salt_in_use gauge\ncatalyst_masking_default_salt_in_use {}\n",
+        u8::from(in_use)
+    )
+}
+
 fn mask_hash(
     column: &ArrayRef,
     config: &HashMap<String, serde_json::Value>,
@@ -201,7 +226,9 @@ fn mask_hash(
         .map(|s| s.to_string())
         .unwrap_or_else(|| {
             std::env::var("MASKING_HASH_SALT")
-                .unwrap_or_else(|_| "catalyst-default-salt".to_string())
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_SALT.to_string())
         });
 
     let len = column.len();
@@ -404,6 +431,23 @@ mod tests {
     // -----------------------------------------------------------------------
     // mask_hash
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn default_salt_detection() {
+        assert!(is_default_salt(None));
+        assert!(is_default_salt(Some("")));
+        assert!(is_default_salt(Some("  ")));
+        assert!(is_default_salt(Some(DEFAULT_SALT)));
+        assert!(!is_default_salt(Some("a-real-secret-salt")));
+    }
+
+    #[test]
+    fn default_salt_metric_text() {
+        let on = render_default_salt_metric(true);
+        assert!(on.contains("catalyst_masking_default_salt_in_use 1"));
+        assert!(on.contains("# TYPE catalyst_masking_default_salt_in_use gauge"));
+        assert!(render_default_salt_metric(false).contains("catalyst_masking_default_salt_in_use 0"));
+    }
 
     #[test]
     fn hash_produces_hex_string_of_default_length() {

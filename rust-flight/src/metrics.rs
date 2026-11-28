@@ -25,6 +25,9 @@ async fn render(
     let mut out = gate.render_prometheus();
     out.push_str(&limiter.render_prometheus());
     out.push_str(&lake_gate.render_prometheus());
+    out.push_str(&crate::policy::masking::render_default_salt_metric(
+        crate::policy::masking::default_salt_in_use(),
+    ));
     let rc = read_cache::global_stats().await;
     out.push_str(&format!(
         "# HELP flight_read_cache_hits_total Iceberg read cache hits.\n\
