@@ -11,10 +11,12 @@ from typing import Any, Optional
 
 import boto3
 from botocore.config import Config as BotoConfig
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from api.middleware.permissions import require_access
 from config import get_settings
+from models.auth import AccessLevel
 
 logger = logging.getLogger(__name__)
 
@@ -315,17 +317,26 @@ async def _fetch_k8s_logs(source: str, lines: int) -> dict:
     }
 
 
-@router.get("/logs")
+@router.get("/logs", dependencies=[Depends(require_access("logs", AccessLevel.READER))])
 async def get_logs(
     lines: int = 100,
     source: str = "api",
 ):
-    """Get recent application logs.
+    """Get recent application logs (requires the ``logs`` module, reader).
+
+    ``source`` must be one of the known log sources; arbitrary pod labels
+    and file names are rejected (CAT-280).
 
     In a Kubernetes deployment this reads from the live pod logs via the
     Kubernetes API. Outside the cluster (dev / docker-compose) it falls
     back to tailing ``/tmp/{source}.log``.
     """
+    if source not in _K8S_LOG_SOURCES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown log source. Allowed: {', '.join(sorted(_K8S_LOG_SOURCES))}",
+        )
+
     if _in_cluster():
         try:
             return await _fetch_k8s_logs(source, lines)
