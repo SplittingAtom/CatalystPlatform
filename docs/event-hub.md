@@ -216,8 +216,10 @@ because of their volume and their use in brute-force probing.
 `POST /event-hub/publish` to `events:auth` requires `user_management:admin`
 (only super admins hold it today), so contributors cannot forge them.
 
-**Reading them.** `events:auth` needs `user_management:reader` to subscribe
-(`core/event_stream_access.py`). Identity events **never reach the durable
+**Reading them.** `events:auth` needs `user_management:contributor` to subscribe
+(`core/event_stream_access.py`). Webhook subscriptions to it are re-authorized
+against the owner's *current* permissions on every dispatch (a demoted or
+deactivated owner stops receiving events). Identity events **never reach the durable
 Iceberg log** (owner decision, CAT-208). The query engine has no per-table
 ACL, so anything in `catalyst.system.events` would be visible to every
 query-module user. `events:auth` is hard-coded in `NEVER_PERSISTED_STREAMS`

@@ -415,3 +415,124 @@ class TestAuthTokenForwarding:
             )
 
         mock_client.list_policies.assert_called_once_with(auth_token="my-jwt")
+
+
+# ===========================================================================
+# CAT-95: column validation against the table schema
+# ===========================================================================
+
+_SCHEMA_TABLES = ["sales.raw.orders"]
+_SCHEMA = {"sales.raw.orders": ["order_id", "product"]}
+
+
+def _schema_access():
+    return _SCHEMA_TABLES, lambda ident: _SCHEMA[ident]
+
+
+_ROW_FILTER_BODY = {
+    "name": "rf", "policy_type": "row_filter",
+    "catalog_pattern": "sales", "namespace_pattern": "raw", "table_pattern": "orders",
+    "filter_expression": "region = 'EMEA'", "user_ids": [],
+}
+
+
+class TestPolicyColumnValidation:
+    def test_create_rejects_missing_column_with_400(self, admin_client):
+        mock_client = MagicMock()
+        with patch("api.routes.data_policies.get_shield_client", return_value=mock_client), \
+             patch("api.routes.data_policies._schema_access", _schema_access):
+            resp = admin_client.post("/data-policies", json=_ROW_FILTER_BODY)
+        assert resp.status_code == 400
+        assert "region" in resp.json()["detail"]
+        assert "sales.raw.orders" in resp.json()["detail"]
+        mock_client.create_policy.assert_not_called()
+
+    def test_create_accepts_valid_column(self, admin_client):
+        mock_client = MagicMock()
+        mock_client.create_policy.return_value = DataPolicy(**POLICY_DICT)
+        body = {**_ROW_FILTER_BODY, "filter_expression": "product = 'x'"}
+        with patch("api.routes.data_policies.get_shield_client", return_value=mock_client), \
+             patch("api.routes.data_policies._schema_access", _schema_access):
+            resp = admin_client.post("/data-policies", json=body)
+        assert resp.status_code == 201
+
+    def test_create_masking_missing_column_400(self, admin_client):
+        body = {"name": "m", "policy_type": "masking", "catalog_pattern": "sales",
+                "namespace_pattern": "raw", "table_pattern": "orders",
+                "masking_columns": ["ssn"], "masking_function": "redact"}
+        with patch("api.routes.data_policies.get_shield_client", return_value=MagicMock()), \
+             patch("api.routes.data_policies._schema_access", _schema_access):
+            resp = admin_client.post("/data-policies", json=body)
+        assert resp.status_code == 400
+        assert "ssn" in resp.json()["detail"]
+
+    def test_create_disabled_policy_not_validated(self, admin_client):
+        mock_client = MagicMock()
+        mock_client.create_policy.return_value = DataPolicy(**POLICY_DICT)
+        body = {**_ROW_FILTER_BODY, "is_enabled": False}
+        with patch("api.routes.data_policies.get_shield_client", return_value=mock_client), \
+             patch("api.routes.data_policies._schema_access", _schema_access):
+            resp = admin_client.post("/data-policies", json=body)
+        assert resp.status_code == 201
+
+    def test_catalog_unavailable_is_503_not_silent(self, admin_client):
+        def boom():
+            raise RuntimeError("catalog down")
+        with patch("api.routes.data_policies.get_shield_client", return_value=MagicMock()), \
+             patch("api.routes.data_policies._schema_access", boom):
+            resp = admin_client.post("/data-policies", json=_ROW_FILTER_BODY)
+        assert resp.status_code == 503
+
+    def test_update_filter_to_missing_column_rejected(self, admin_client):
+        existing = DataPolicy(**{**POLICY_DICT, "policy_type": "row_filter", "effect": "allow",
+                                 "catalog_pattern": "sales", "namespace_pattern": "raw",
+                                 "table_pattern": "orders", "filter_expression": "product = 'x'"})
+        mock_client = MagicMock()
+        mock_client.get_policy.return_value = existing
+        with patch("api.routes.data_policies.get_shield_client", return_value=mock_client), \
+             patch("api.routes.data_policies._schema_access", _schema_access):
+            resp = admin_client.put("/data-policies/p-1", json={"filter_expression": "region = 'x'"})
+        assert resp.status_code == 400
+        mock_client.update_policy.assert_not_called()
+
+    def test_disabling_broken_policy_is_allowed(self, admin_client):
+        existing = DataPolicy(**{**POLICY_DICT, "policy_type": "row_filter", "effect": "allow",
+                                 "catalog_pattern": "sales", "namespace_pattern": "raw",
+                                 "table_pattern": "orders", "filter_expression": "region = 'x'"})
+        mock_client = MagicMock()
+        mock_client.get_policy.return_value = existing
+        mock_client.update_policy.return_value = existing
+        with patch("api.routes.data_policies.get_shield_client", return_value=mock_client), \
+             patch("api.routes.data_policies._schema_access", _schema_access):
+            resp = admin_client.put("/data-policies/p-1", json={"is_enabled": False})
+        assert resp.status_code == 200
+        mock_client.update_policy.assert_called_once()
+
+    def test_unrelated_update_does_not_validate(self, admin_client):
+        mock_client = MagicMock()
+        mock_client.update_policy.return_value = DataPolicy(**POLICY_DICT)
+        with patch("api.routes.data_policies.get_shield_client", return_value=mock_client), \
+             patch("api.routes.data_policies._schema_access", side_effect=AssertionError):
+            resp = admin_client.put("/data-policies/p-1", json={"name": "renamed"})
+        assert resp.status_code == 200
+        mock_client.get_policy.assert_not_called()
+
+
+class TestPolicySchemaHealth:
+    def test_lists_stale_policies(self, admin_client):
+        broken = DataPolicy(**{**POLICY_DICT, "id": "p-bad", "policy_type": "row_filter",
+                               "effect": "allow", "catalog_pattern": "sales",
+                               "namespace_pattern": "raw", "table_pattern": "orders",
+                               "filter_expression": "region = 'x'"})
+        fine = DataPolicy(**POLICY_DICT)
+        mock_client = MagicMock()
+        mock_client.list_policies.return_value = [broken, fine]
+        with patch("api.routes.data_policies.get_shield_client", return_value=mock_client), \
+             patch("api.routes.data_policies._schema_access", _schema_access):
+            resp = admin_client.get("/data-policies/health")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["healthy"] is False
+        assert body["policies_checked"] == 2
+        assert [s["policy_id"] for s in body["stale_policies"]] == ["p-bad"]
+        assert body["stale_policies"][0]["problems"] == {"sales.raw.orders": ["region"]}

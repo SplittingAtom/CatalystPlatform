@@ -13,7 +13,7 @@ the request. Payloads carry only explicitly chosen fields (ids, emails the
 event is about, reasons); IP addresses and user agents from the audit row
 are never copied.
 
-Stream access: ``events:auth`` is readable with ``user_management:reader``
+Stream access: ``events:auth`` is readable with ``user_management:contributor`` (CAT-213)
 (core/event_stream_access.py). It never reaches the durable Iceberg event
 log (``NEVER_PERSISTED_STREAMS``, CAT-208) because the lake has no per-table
 ACL; auth_audit_log is the durable record. See docs/event-hub.md.

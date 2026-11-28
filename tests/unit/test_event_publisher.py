@@ -154,3 +154,83 @@ class TestEnqueueWebhooks:
             for c in repo.create_webhook_delivery.call_args_list
         ]
         assert delivered == ["sub-baseball", "sub-all"]
+
+
+# ===========================================================================
+# Dispatch-time re-authorization (CAT-213)
+# ===========================================================================
+
+
+def _auth_event():
+    event = MagicMock()
+    event.event_type = "user.deactivated"
+    event.model_dump.return_value = {"event_type": "user.deactivated"}
+    event.subject = None
+    return event
+
+
+def _owner(level, *, active=True, super_admin=False):
+    from models.auth import AccessLevel  # noqa: F401
+
+    owner = MagicMock()
+    owner.is_active = active
+    owner.is_super_admin = super_admin
+    owner.effective_permissions.has_access.side_effect = (
+        lambda module, required: module == "user_management" and level >= required
+    )
+    return owner
+
+
+class TestEnqueueWebhooksReauthorizesAuthStream:
+    def _run(self, owners):
+        from core.event_publisher import _enqueue_webhooks
+
+        repo = MagicMock()
+        repo.get_webhook_subscriptions_for_stream.return_value = [
+            {"id": uid, "user_id": uid, "event_types": None, "filters": {},
+             "webhook_url": "https://example.com"}
+            for uid in owners
+        ]
+        auth_repo = MagicMock()
+        auth_repo.get_user.side_effect = lambda uid: owners[str(uid)]
+        with patch("config.settings.get_app_db_uri", return_value="postgresql://t"), \
+             patch("core.event_subscription_repository.EventSubscriptionRepository",
+                   return_value=repo), \
+             patch("core.auth_repository.AuthRepository", return_value=auth_repo):
+            _enqueue_webhooks("events:auth", "1-0", _auth_event())
+        return [c[1]["subscription_id"]
+                for c in repo.create_webhook_delivery.call_args_list]
+
+    def test_reader_subscription_no_longer_forwarded(self):
+        from models.auth import AccessLevel
+
+        delivered = self._run({
+            "reader": _owner(AccessLevel.READER),
+            "contrib": _owner(AccessLevel.CONTRIBUTOR),
+        })
+        assert delivered == ["contrib"]
+
+    def test_deactivated_or_missing_owner_skipped(self):
+        from models.auth import AccessLevel
+
+        delivered = self._run({
+            "inactive": _owner(AccessLevel.ADMIN, active=False),
+            "gone": None,
+        })
+        assert delivered == []
+
+    def test_lookup_error_fails_closed(self):
+        from core.event_publisher import _enqueue_webhooks
+
+        repo = MagicMock()
+        repo.get_webhook_subscriptions_for_stream.return_value = [
+            {"id": "s", "user_id": "u", "event_types": None, "filters": {},
+             "webhook_url": "https://example.com"}]
+        auth_repo = MagicMock()
+        auth_repo.get_user.side_effect = RuntimeError("db down")
+        with patch("config.settings.get_app_db_uri", return_value="postgresql://t"), \
+             patch("core.event_subscription_repository.EventSubscriptionRepository",
+                   return_value=repo), \
+             patch("core.auth_repository.AuthRepository", return_value=auth_repo):
+            _enqueue_webhooks("events:auth", "1-0", _auth_event())
+        repo.create_webhook_delivery.assert_not_called()
