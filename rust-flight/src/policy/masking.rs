@@ -141,7 +141,7 @@ fn apply_masking_to_batch(
     }
 }
 
-fn mask_column(
+pub(crate) fn mask_column(
     column: &ArrayRef,
     function: &str,
     config: &HashMap<String, serde_json::Value>,
