@@ -50,6 +50,9 @@ spec:
   routes:
     - kind: Rule
       match: Host(`mcp.foundry.atom.splittingatom.io`) && PathPrefix(`/mcp`)
+      # CAT-204: edge attestation (scripts/ops/apply-edge-secret.sh creates it).
+      middlewares:
+        - name: catalyst-edge-attest
       services:
         - name: foundry-mcp
           port: 8820

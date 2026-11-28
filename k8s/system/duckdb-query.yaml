@@ -238,6 +238,18 @@ spec:
               name: catalyst-query-admission
               key: secret
               optional: true
+        - name: EDGE_PROXY_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-edge-proxy
+              key: secret
+              optional: true
+        - name: MASKING_HASH_SALT
+          valueFrom:
+            secretKeyRef:
+              name: catalyst-masking-salt
+              key: salt
+              optional: true
         - name: API_WORKER_PROCESSES
           value: '1'
         - name: QUERY_THREAD_POOL_SIZE

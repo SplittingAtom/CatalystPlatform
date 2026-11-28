@@ -522,19 +522,20 @@ class TestLoginEndpointIntegration:
 
 class TestGetClientIp:
     def test_from_x_forwarded_for(self, monkeypatch):
-        monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "127.0.0.0/8,10.0.0.0/8")
+        monkeypatch.setenv("EDGE_PROXY_SECRET", "edge-secret")
         from api.routes.auth import _get_client_ip
         mock_req = MagicMock()
         headers = MagicMock()
         headers.get = MagicMock(side_effect=lambda key, default=None: {
-            "X-Forwarded-For": "203.0.113.1, 10.0.0.1"
+            "X-Forwarded-For": "198.51.100.9, 203.0.113.1",
+            "X-Catalyst-Edge": "edge-secret",
         }.get(key, default))
         mock_req.headers = headers
         mock_req.client.host = "127.0.0.1"
         assert _get_client_ip(mock_req) == "203.0.113.1"
 
     def test_xff_ignored_without_trusted_proxy(self, monkeypatch):
-        monkeypatch.delenv("TRUSTED_PROXY_CIDRS", raising=False)
+        monkeypatch.delenv("EDGE_PROXY_SECRET", raising=False)
         from api.routes.auth import _get_client_ip
         mock_req = MagicMock()
         mock_req.headers = {"X-Forwarded-For": "203.0.113.1"}

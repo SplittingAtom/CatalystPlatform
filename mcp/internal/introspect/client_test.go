@@ -152,6 +152,9 @@ func TestClientIPIsForwarded(t *testing.T) {
 	if got := f.seen.Load().(http.Header).Get("X-Forwarded-For"); got != "203.0.113.7, 10.42.0.5" {
 		t.Fatalf("X-Forwarded-For = %q", got)
 	}
+	if got := f.seen.Load().(http.Header).Get("X-Catalyst-Edge"); got != "" {
+		t.Fatalf("edge header %q sent without a configured secret", got)
+	}
 }
 
 // Security review (CAT-224 M1): a redirect must never be followed — the

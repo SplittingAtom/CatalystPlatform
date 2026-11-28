@@ -98,7 +98,7 @@ func newHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Reg
 	})
 	metrics.KnowTools(toolNames...)
 	gate := introspect.NewGate(
-		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout),
+		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout).WithEdgeSecret(cfg.EdgeProxySecret),
 		introspect.NewCache(cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries, time.Now),
 		logger,
 	).WithMaxInflight(cfg.IntrospectMaxInflight).WithCacheObserver(observe.CacheObserver(metrics.IntrospectCache))

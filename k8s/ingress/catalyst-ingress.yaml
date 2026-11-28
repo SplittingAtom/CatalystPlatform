@@ -8,6 +8,10 @@ metadata:
     app.kubernetes.io/part-of: catalyst
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    # CAT-204: stamp X-Catalyst-Edge so the api / flight / mcp trust the
+    # X-Forwarded-For Traefik appends. Middleware must exist first
+    # (scripts/ops/apply-edge-secret.sh), else these routes 404.
+    traefik.ingress.kubernetes.io/router.middlewares: catalyst-catalyst-edge-attest@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:

@@ -44,6 +44,7 @@ const (
 	envCacheTTL           = "MCP_INTROSPECT_CACHE_TTL_SECONDS"
 	envCacheEntries       = "MCP_INTROSPECT_CACHE_MAX_ENTRIES"
 	envMaxInflight        = "MCP_INTROSPECT_MAX_INFLIGHT"
+	envEdgeProxySecret    = "EDGE_PROXY_SECRET"
 	envMaxBodyBytes       = "MCP_MAX_REQUEST_BODY_BYTES"
 	envRateRPS            = "MCP_RATE_LIMIT_RPS"
 	envRateBurst          = "MCP_RATE_LIMIT_BURST"
@@ -82,6 +83,8 @@ type Config struct {
 	IntrospectCacheEntries int
 	// IntrospectMaxInflight caps concurrent introspection calls (503 beyond).
 	IntrospectMaxInflight int
+	// EdgeProxySecret (EDGE_PROXY_SECRET) attests X-Forwarded-For; secret, never log.
+	EdgeProxySecret string
 	// Limits holds the per-pod limits of spec M16.
 	Limits Limits
 	// Foundry holds the foundry-mcp knobs; zero for catalyst-mcp.
@@ -160,6 +163,7 @@ func LoadWith(getenv func(string) string, d Defaults) (Config, error) {
 		IntrospectCacheTTL:     introspect.IntrospectCacheTTL,
 		IntrospectCacheEntries: introspect.IntrospectCacheEntries,
 		IntrospectMaxInflight:  introspect.IntrospectMaxInflight,
+		EdgeProxySecret:        strings.TrimSpace(getenv(envEdgeProxySecret)),
 		Limits:                 lim,
 		Foundry:                foundry,
 	}, nil
