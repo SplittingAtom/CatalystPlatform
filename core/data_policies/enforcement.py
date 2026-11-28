@@ -1,0 +1,180 @@
+"""Registration-time enforcement of Shield row filters and column masks (CAT-216).
+
+The query connection never sees a policy-bound table's raw rows. The raw
+Arrow relation is filtered and masked on a separate, locked-down *staging*
+DuckDB connection, and only that result is registered on the connection that
+runs the caller's SQL. Whatever the SQL does — aliases, expressions such as
+``upper(ssn)``, ``SELECT *``, comma joins, subqueries, CTEs, catalog
+introspection — it can only reach filtered, masked data.
+
+This replaces the old SQL-text rewrite (row_filter.apply_row_filters) and the
+result-column-name masking as the enforcement mechanism for DuckDB queries.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
+
+import duckdb
+import pyarrow as pa
+
+from core.data_policies.models import MaskingDirective, RowFilterDirective
+
+logger = logging.getLogger(__name__)
+
+ArrowSource = Union[pa.Table, pa.RecordBatchReader]
+
+_DEFAULT_SALT = "catalyst-default-salt"
+_IDENT_RE = re.compile(r'"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*)')
+
+
+class PolicyApplicationError(Exception):
+    """A Shield policy could not be applied to a table (e.g. it references a
+    column the table does not have). Distinct from the caller's own SQL errors.
+    """
+
+    error_code = "POLICY_ERROR"
+
+
+@dataclass(frozen=True)
+class TablePolicy:
+    """The row filters and column masks that apply to one table for one caller."""
+
+    row_filters: tuple[str, ...] = ()
+    masks: tuple[MaskingDirective, ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.row_filters and not self.masks
+
+
+# Called with the lower-cased ``catalog.namespace.table`` identifiers a query
+# will register. Returns policies keyed the same way. Raises PermissionError
+# when access is denied.
+PolicyResolver = Callable[[frozenset[str]], Mapping[str, TablePolicy]]
+
+
+def policies_from_directives(
+    masking: Sequence[MaskingDirective],
+    row_filters: Sequence[RowFilterDirective],
+) -> dict[str, TablePolicy]:
+    """Group Shield directives into one TablePolicy per (lower-cased) table."""
+    filters: dict[str, list[str]] = {}
+    masks: dict[str, list[MaskingDirective]] = {}
+    for rf in row_filters:
+        filters.setdefault(rf.table.lower(), []).append(rf.expression)
+    for m in masking:
+        masks.setdefault(m.table.lower(), []).append(m)
+    return {
+        table: TablePolicy(tuple(filters.get(table, ())), tuple(masks.get(table, ())))
+        for table in set(filters) | set(masks)
+    }
+
+
+def filter_columns(policy: TablePolicy, column_names: Iterable[str]) -> set[str]:
+    """Columns the row filters reference, so column pruning keeps them."""
+    by_lower = {name.lower(): name for name in column_names}
+    found: set[str] = set()
+    for expression in policy.row_filters:
+        for quoted, bare in _IDENT_RE.findall(_strip_literals(expression)):
+            name = (quoted.replace('""', '"') if quoted else bare).lower()
+            if name in by_lower:
+                found.add(by_lower[name])
+    return found
+
+
+def _strip_literals(expression: str) -> str:
+    return re.sub(r"'(?:[^']|'')*'", "''", expression)
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _mask_sql(column: str, directive: MaskingDirective, params: list[Any]) -> str:
+    """SQL expression mirroring core.data_policies.masking for one column."""
+    col = _quote(column)
+    text = f"CAST({col} AS VARCHAR)"
+    config = directive.config or {}
+    function = directive.function
+    if function == "nullify":
+        return f"CASE WHEN FALSE THEN {col} END"
+    if function == "hash":
+        length = max(1, min(int(config.get("hash_length", 16)), 64))
+        params.append(str(config.get("hash_salt") or os.environ.get("MASKING_HASH_SALT") or _DEFAULT_SALT))
+        return f"CASE WHEN {col} IS NULL THEN NULL ELSE substr(sha256(? || {text}), 1, {length}) END"
+    if function == "partial":
+        show_last = max(0, min(int(config.get("show_last", 4)), 100))
+        raw = str(config.get("mask_char", "*"))
+        params.append(raw[0] if raw else "*")
+        return (
+            f"CASE WHEN {col} IS NULL THEN NULL "
+            f"WHEN length({text}) <= {show_last} THEN {text} "
+            f"ELSE repeat(?, length({text}) - {show_last}) || right({text}, {show_last}) END"
+        )
+    # redact, and any unknown function (fail closed)
+    return f"CASE WHEN {col} IS NULL THEN NULL ELSE '***' END"
+
+
+def build_policy_select(
+    column_names: Sequence[str], policy: TablePolicy, source: str = "src"
+) -> tuple[str, list[Any]]:
+    """The staging SELECT (and its parameters) that applies ``policy``."""
+    masks = {m.column.lower(): m for m in policy.masks}
+    params: list[Any] = []
+    projections = []
+    for name in column_names:
+        directive = masks.get(name.lower())
+        if directive is None:
+            projections.append(_quote(name))
+        else:
+            projections.append(f"{_mask_sql(name, directive, params)} AS {_quote(name)}")
+    sql = f"SELECT {', '.join(projections) or '*'} FROM {source}"
+    if policy.row_filters:
+        sql += " WHERE " + " AND ".join(f"({expr})" for expr in policy.row_filters)
+    return sql, params
+
+
+def apply_policy(
+    table_id: str, source: ArrowSource, policy: TablePolicy, *, streaming: bool = False,
+) -> ArrowSource:
+    """Return ``source`` with ``policy`` applied, computed off the query connection.
+
+    A streamed source stays streamed (a RecordBatchReader comes back).
+    Raises PolicyApplicationError if DuckDB cannot apply the policy.
+    """
+    if policy.is_empty:
+        return source
+    sql, params = build_policy_select(source.schema.names, policy)
+    staging = duckdb.connect()
+    try:
+        staging.register("src", source)
+        staging.execute("SET enable_external_access = false")
+        staging.execute("SET lock_configuration = true")
+        result = staging.execute(sql, params)
+        if streaming:
+            return result.to_arrow_reader()
+        return result.fetch_arrow_table()
+    except duckdb.Error as exc:
+        logger.error("Data policy could not be applied to %s: %s", table_id, exc)
+        raise PolicyApplicationError(
+            f"A data policy on {table_id} could not be applied "
+            f"({_first_line(str(exc))}). Ask an administrator to fix the policy."
+        ) from exc
+    finally:
+        if not streaming:
+            staging.close()
+
+
+def _first_line(message: str) -> str:
+    return message.strip().splitlines()[0] if message.strip() else "unknown error"
+
+
+def policy_for(policies: Optional[Mapping[str, TablePolicy]], table_id: str) -> TablePolicy:
+    if not policies:
+        return TablePolicy()
+    return policies.get(table_id.lower(), TablePolicy())
