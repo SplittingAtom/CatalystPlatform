@@ -10,8 +10,12 @@ import api.routes.query as query_routes
 from api.routes.query import SQLQueryRequest
 
 
+from models.auth import AccessLevel, PermissionMatrix
+
+_READER = PermissionMatrix({"query": AccessLevel.READER})  # CAT-253 gate
+
 def _request(super_admin=False):
-    user = SimpleNamespace(id="u1", email="a@example.com", is_super_admin=super_admin)
+    user = SimpleNamespace(id="u1", email="a@example.com", is_super_admin=super_admin, effective_permissions=_READER)
     return SimpleNamespace(state=SimpleNamespace(user=user), client=SimpleNamespace(host="127.0.0.1"))
 
 

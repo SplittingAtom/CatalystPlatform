@@ -3,6 +3,10 @@
 import json
 from types import SimpleNamespace
 
+from models.auth import AccessLevel, PermissionMatrix
+
+_READER = PermissionMatrix({"query": AccessLevel.READER})  # CAT-253 gate
+
 import httpx
 import pytest
 from fastapi import HTTPException
@@ -123,7 +127,7 @@ async def test_client_errors_carry_status_and_retry_after():
 # ---- handler integration ---------------------------------------------------
 
 def _request():
-    user = SimpleNamespace(id="u1", email="a@example.com", is_super_admin=False)
+    user = SimpleNamespace(id="u1", email="a@example.com", is_super_admin=False, effective_permissions=_READER)
     return SimpleNamespace(state=SimpleNamespace(user=user), client=SimpleNamespace(host="127.0.0.1"),
                            headers={"authorization": "Bearer caller"})
 

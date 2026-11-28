@@ -10,8 +10,12 @@ from api.middleware.query_rate_limit import QueryRateLimiterRegistry, load_query
 from api.middleware.rate_limit import SlidingWindowRateLimiter
 
 
+from models.auth import AccessLevel, PermissionMatrix
+
+_READER = PermissionMatrix({"query": AccessLevel.READER})  # CAT-253 gate
+
 def _request(user_id="stats-user"):
-    user = SimpleNamespace(id=user_id, email="a@example.com", is_super_admin=False)
+    user = SimpleNamespace(id=user_id, email="a@example.com", is_super_admin=False, effective_permissions=_READER)
     return SimpleNamespace(state=SimpleNamespace(user=user), client=SimpleNamespace(host="127.0.0.1"))
 
 
