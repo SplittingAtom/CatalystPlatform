@@ -100,6 +100,8 @@ pub enum HttpError {
     RateLimited(RateLimited),
     /// The lake-read gate refused the referenced tables (403).
     Denied(String),
+    /// A data policy cannot be applied (e.g. hash mask with the default salt, 400).
+    PolicyError(String),
 }
 
 impl From<(StatusCode, Json<ErrorResponse>)> for HttpError {
@@ -116,6 +118,13 @@ impl axum::response::IntoResponse for HttpError {
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({
                     "detail": message, "error": message, "error_code": "POLICY_DENIED",
+                })),
+            )
+                .into_response(),
+            Self::PolicyError(message) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "detail": message, "error": message, "error_code": "POLICY_ERROR",
                 })),
             )
                 .into_response(),
@@ -751,10 +760,13 @@ async fn execute_sql(
                 .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap.saturating_add(1)))
                 .await
                 .map_err(query_error_response)?;
+            // Fail closed rather than hash with the public default salt (L9).
+            crate::policy::masking::check_hash_salt(&masking_directives)
+                .map_err(|m| HttpError::PolicyError(m.to_string()))?;
             // Apply column masking to result batches.
             let masked =
                 crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives);
-            Ok::<_, (StatusCode, Json<ErrorResponse>)>(truncate_batches(masked, row_cap))
+            Ok::<_, HttpError>(truncate_batches(masked, row_cap))
         })
         .await
         .map_err(|e| gate_error_response(e, sql))??;
@@ -1220,6 +1232,16 @@ mod lake_gate_http_tests {
         let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error_code"], "POLICY_DENIED");
+    }
+
+    #[tokio::test]
+    async fn policy_error_is_400_policy_error() {
+        let resp = HttpError::PolicyError("Hash masking is disabled".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "POLICY_ERROR");
+        assert_eq!(json["detail"], "Hash masking is disabled");
     }
 
     #[tokio::test]
