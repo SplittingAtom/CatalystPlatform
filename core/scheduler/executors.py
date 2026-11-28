@@ -499,8 +499,8 @@ def _owner_is_super_admin(owner_id: Any) -> bool:
     except Exception as exc:  # noqa: BLE001 - fail closed, logged
         logger.error("Owner lookup failed for python script job owner %s: %s", owner_id, exc)
         return False
-    if owner is None or getattr(owner, "is_active", True) is False:
-        return False
+    if not principal.owner_is_active(owner) or getattr(owner, "is_service_account", False):
+        return False  # service accounts are never super admins
     return bool(getattr(owner, "is_super_admin", False))
 
 

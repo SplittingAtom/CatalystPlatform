@@ -131,18 +131,41 @@ def resolver_for_user(user: Any) -> BoundResolver:
 
 
 def _load_user(user_id: str) -> Any:
+    """Load a principal by id: a platform user, else a service account (M6).
+
+    Service accounts come back as the CurrentUser shape their API keys
+    resolve to (never super admin); unknown, inactive or expired accounts
+    give None.
+    """
     from uuid import UUID
 
     from config.settings import get_app_db_uri
     from core.auth_repository import AuthRepository
 
-    return AuthRepository(get_app_db_uri()).get_user(UUID(str(user_id)))
+    repo = AuthRepository(get_app_db_uri())
+    principal_id = UUID(str(user_id))
+    user = repo.get_user(principal_id)
+    if user is not None:
+        return user
+    return repo.get_service_account_user(principal_id)
+
+
+def owner_is_active(owner: Any) -> bool:
+    """Platform users carry ``is_active``; a loaded service account is active
+    by construction (the loader drops inactive/expired accounts)."""
+    if owner is None:
+        return False
+    active = getattr(owner, "is_active", None)
+    if active is None:
+        return bool(getattr(owner, "is_service_account", False))
+    return bool(active)
 
 
 def resolver_for_owner(
     owner_id: Optional[Any], *, load_user: Callable[[str], Any] = _load_user,
 ) -> BoundResolver:
-    """Resolver that evaluates Shield as the user ``owner_id``, loaded at run time.
+    """Resolver that evaluates Shield as the owner ``owner_id`` (a user or a
+    service account), loaded at run time.
 
     The owner's *current* groups/admin flag apply. No owner, an unknown owner
     or an inactive owner fails closed (PermissionError) whenever data policies
@@ -153,7 +176,7 @@ def resolver_for_owner(
     def owner() -> Any:
         if "user" not in cache:
             user = load_user(str(owner_id)) if owner_id is not None else None
-            if user is None or not getattr(user, "is_active", False):
+            if not owner_is_active(user):
                 raise PermissionError(
                     NO_OWNER_MESSAGE if owner_id is None
                     else f"Owner {owner_id} is unknown or inactive; access denied."
