@@ -69,6 +69,8 @@ thiserror = "2"
 
 # Hashing (for column masking)
 sha2 = "0.10"
+# Constant-time comparison for admission tokens (CAT-256)
+subtle = "2"
 
 # SQL parsing (for table reference extraction; matches DataFusion 53's version
 # so the build carries a single sqlparser copy)

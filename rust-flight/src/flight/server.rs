@@ -27,6 +27,9 @@ use crate::flight::authenticator::{
 };
 use crate::flight::introspection::{client_ip, Credential};
 use crate::query::executor::QueryExecutor;
+use crate::flight::visibility;
+use crate::lake_gate::{self, LakeReadGate};
+use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
 /// Arrow Flight server for the Catalyst AI Datalake.
 pub struct FlightServer {
@@ -34,6 +37,8 @@ pub struct FlightServer {
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
     gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
 }
 
@@ -60,6 +65,8 @@ impl FlightServer {
             catalog_client,
             query_executor,
             gate: Arc::new(QueryGate::new(GateConfig::from_env())),
+            limiter: Arc::new(QueryRateLimiter::from_env()),
+            lake_gate: lake_gate::default_gate(),
             authenticator,
         })
     }
@@ -70,6 +77,8 @@ impl FlightServer {
         catalog_client: Arc<RestCatalogClient>,
         query_executor: Arc<RwLock<QueryExecutor>>,
         gate: Arc<QueryGate>,
+        limiter: Arc<QueryRateLimiter>,
+        lake_gate: Arc<dyn LakeReadGate>,
         authenticator: Option<Arc<Authenticator>>,
     ) -> Self {
         Self {
@@ -77,6 +86,8 @@ impl FlightServer {
             catalog_client,
             query_executor,
             gate,
+            limiter,
+            lake_gate,
             authenticator,
         }
     }
@@ -96,6 +107,8 @@ impl FlightServer {
             catalog_client: self.catalog_client,
             query_executor: self.query_executor,
             gate: self.gate,
+            limiter: self.limiter,
+            lake_gate: self.lake_gate,
             authenticator: self.authenticator,
             config: self.config,
         };
@@ -121,11 +134,25 @@ fn gate_status(e: GateError) -> Status {
     }
 }
 
+/// gRPC status for a rate-limited query (RESOURCE_EXHAUSTED + retry-after).
+fn rate_limited_status(e: crate::query_limits::RateLimited) -> Status {
+    let mut status = Status::resource_exhausted(format!(
+        "{} [RATE_LIMITED] retry in {}s",
+        RATE_LIMITED_DETAIL, e.retry_after_secs
+    ));
+    if let Ok(v) = e.retry_after_secs.to_string().parse() {
+        status.metadata_mut().insert("retry-after", v);
+    }
+    status
+}
+
 /// Flight service implementation.
 struct FlightServiceImpl {
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
     gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
     config: Config,
 }
@@ -149,6 +176,20 @@ impl FlightServiceImpl {
         // is untrusted: attribute rate limits to the real transport peer.
         let ip = client_ip(None, request.remote_addr().map(|a| a.ip()));
         authenticator.authenticate(credential, ip).await.map_err(auth_status)
+    }
+
+    /// Per-principal query rate limit (CAT-256). Skipped when there is no
+    /// introspected principal (auth disabled / deprecated local_jwt mode).
+    fn enforce_rate_limit<T>(
+        &self,
+        request: &Request<T>,
+        principal: Option<&crate::flight::introspection::Principal>,
+    ) -> Result<(), Status> {
+        let Some(principal) = principal else {
+            return Ok(());
+        };
+        let admitted = request.metadata().get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
+        self.limiter.check(&principal.sub, admitted).map_err(rate_limited_status)
     }
 
     /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.
@@ -216,11 +257,18 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Criteria>,
     ) -> Result<Response<Self::ListFlightsStream>, Status> {
-        let token = self.authenticate(&request).await?.token;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         debug!("Listing flights");
+        // The listing itself is a catalog read: gate it before touching the catalog.
+        self.lake_gate
+            .check(principal.as_ref(), &[])
+            .await
+            .map_err(|e| Status::permission_denied(e.to_string()))?;
 
         let catalog_client = self.catalog_client.clone();
+        let executor = self.query_executor.clone();
+        let lake_gate = self.lake_gate.clone();
 
         let stream = async_stream::try_stream! {
             // List all namespaces and their tables (pass token for auth)
@@ -238,9 +286,15 @@ impl FlightService for FlightServiceImpl {
                     .await
                     .map_err(|e| Status::internal(format!("Failed to list tables in {}: {}", namespace, e)))?;
 
-                for table in tables {
-                    let table_id = format!("{}.{}", namespace, table);
+                // Only tables this caller could also query (Shield + lake gate).
+                let table_ids: Vec<String> =
+                    tables.iter().map(|t| format!("{}.{}", namespace, t)).collect();
+                let visible = visibility::filter_visible(
+                    &executor, lake_gate.as_ref(), principal.as_ref(), token_ref, table_ids,
+                )
+                .await?;
 
+                for table_id in visible {
                     let flight_info = FlightInfo::new()
                         .with_descriptor(FlightDescriptor::new_path(vec![table_id.clone()]))
                         .with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(table_id.into_bytes())));
@@ -258,10 +312,18 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
-        self.authenticate(&request).await?;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let descriptor = request.into_inner();
         debug!("Getting flight info for: {:?}", descriptor);
+        visibility::ensure_visible(
+            &self.query_executor,
+            self.lake_gate.as_ref(),
+            principal.as_ref(),
+            token.as_deref(),
+            &visibility::descriptor_table_ids(&descriptor),
+        )
+        .await?;
 
         let flight_info = FlightInfo::new()
             .with_descriptor(descriptor.clone())
@@ -283,8 +345,15 @@ impl FlightService for FlightServiceImpl {
     ) -> Result<Response<Self::DoGetStream>, Status> {
         let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
-        let ticket = request.into_inner();
-        let sql = Self::parse_sql_ticket(&ticket)?;
+        let sql = Self::parse_sql_ticket(request.get_ref())?;
+        self.lake_gate
+            .check(
+                principal.as_ref(),
+                &crate::query::sql_parser::extract_table_references(&sql),
+            )
+            .await
+            .map_err(|e| Status::permission_denied(e.to_string()))?;
+        self.enforce_rate_limit(&request, principal.as_ref())?;
 
         info!("Executing query: {}", sql);
 
@@ -418,7 +487,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<SchemaResult>, Status> {
-        let token = self.authenticate(&request).await?.token;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let descriptor = request.into_inner();
 
@@ -437,6 +506,14 @@ impl FlightService for FlightServiceImpl {
         }
 
         debug!("GetSchema for table: {}", table_id);
+        visibility::ensure_visible(
+            &self.query_executor,
+            self.lake_gate.as_ref(),
+            principal.as_ref(),
+            token.as_deref(),
+            std::slice::from_ref(&table_id),
+        )
+        .await?;
 
         // Parse table identifier into namespace + table
         let (namespace, table_name) =
@@ -602,5 +679,19 @@ fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataTy
             }
         }
         _ => arrow_schema::DataType::Utf8,
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::rate_limited_status;
+    use crate::query_limits::RateLimited;
+
+    #[test]
+    fn rate_limit_maps_to_resource_exhausted_with_retry_after() {
+        let status = rate_limited_status(RateLimited { retry_after_secs: 42 });
+        assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+        assert!(status.message().contains("RATE_LIMITED"));
+        assert_eq!(status.metadata().get("retry-after").unwrap(), "42");
     }
 }

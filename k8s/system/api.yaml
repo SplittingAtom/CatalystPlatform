@@ -136,6 +136,14 @@ spec:
             # testing account) so concurrency ladders aren't 429-bound. Auth still applies.
             - name: QUERY_RATE_LIMIT_OVERRIDES
               value: "6d306325-7d24-4b53-ab92-da6020b64765=60000/1000000"
+            # CAT-256: shared secret proving the API already rate-limited a
+            # routed query (HMAC admission header); absent => flight always limits.
+            - name: QUERY_ADMISSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-query-admission
+                  key: secret
+                  optional: true
 
             # Trusted proxies for X-Forwarded-For (CAT-204). Traefik (kube-system,
             # single pod on compute1, externalTrafficPolicy=Local) is the only
