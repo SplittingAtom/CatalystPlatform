@@ -258,6 +258,7 @@ def _check_data_policies_with_masking(
         return [], []
 
     try:
+        from core.data_policies.access import access_denial
         from core.data_policies.client import get_shield_client
 
         client = get_shield_client()
@@ -274,16 +275,10 @@ def _check_data_policies_with_masking(
             user_group_names=user_group_names,
         )
 
-        # Check for denied tables.
-        denied = [r for r in results if not r.allowed]
-        if denied:
-            denied_tables = ", ".join(r.table for r in denied)
-            reasons = "; ".join(
-                r.denial_reason or f"Access denied to {r.table}" for r in denied
-            )
-            raise PermissionError(
-                f"Access denied to table(s): {denied_tables}. {reasons}"
-            )
+        # Fail closed: a table Shield did not explicitly allow is denied (L7b).
+        denial = access_denial(referenced_tables, results)
+        if denial:
+            raise PermissionError(denial)
 
         return masking_directives, row_filter_directives
     except PermissionError:
@@ -356,6 +351,7 @@ def _evaluate_table_policies(
         return [], []
 
     try:
+        from core.data_policies.access import access_denial
         from core.data_policies.client import get_shield_client
 
         client = get_shield_client()
@@ -371,15 +367,10 @@ def _evaluate_table_policies(
             user_group_names=user_group_names,
         )
 
-        denied = [r for r in results if not r.allowed]
-        if denied:
-            denied_tables = ", ".join(r.table for r in denied)
-            reasons = "; ".join(
-                r.denial_reason or f"Access denied to {r.table}" for r in denied
-            )
-            raise PermissionError(
-                f"Access denied to table(s): {denied_tables}. {reasons}"
-            )
+        # Fail closed: a table Shield did not explicitly allow is denied (L7b).
+        denial = access_denial(table_identifiers, results)
+        if denial:
+            raise PermissionError(denial)
 
         return masking_directives, row_filter_directives
     except PermissionError:
