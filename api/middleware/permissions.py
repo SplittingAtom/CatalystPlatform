@@ -86,6 +86,9 @@ def require_access(module: Module, level: AccessLevel = AccessLevel.READER):
 
         return user
 
+    # Introspectable so route-coverage tests can assert every route is guarded.
+    dependency.guard_module = module  # type: ignore[attr-defined]
+    dependency.guard_level = level  # type: ignore[attr-defined]
     return dependency
 
 
