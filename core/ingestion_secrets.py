@@ -21,6 +21,9 @@ ENC_VERSION_PREFIX = "v1:"
 MASK = "***"
 # Config keys whose values are secrets (masked in API responses)
 SECRET_CONFIG_KEYS = ("app_token", "app_token_enc")
+# Config keys holding a name -> value map where every value is a secret
+# (source-API request headers, typically ``Authorization: Bearer ...``)
+SECRET_MAP_KEYS = ("headers",)
 
 
 def get_ingestion_key() -> Optional[bytes]:
@@ -92,11 +95,56 @@ def encrypt_config_tokens(config: Optional[dict]) -> Optional[dict]:
     """A copy of a job config with plaintext app_token moved to
     app_token_enc — applied wherever configs persist, so plaintext never
     reaches the database regardless of the entry point."""
-    if not config or not config.get("app_token"):
+    if not config:
         return config
-    updated = {k: v for k, v in config.items() if k != "app_token"}
-    updated["app_token_enc"] = encrypt_token(config["app_token"])
+    updated = dict(config)
+    if updated.get("app_token"):
+        updated.pop("app_token")
+        updated["app_token_enc"] = encrypt_token(config["app_token"])
+    for key in SECRET_MAP_KEYS:
+        if isinstance(updated.get(key), dict):
+            updated[key] = {
+                name: _wrap_if_plain(value) for name, value in updated[key].items()
+            }
     return updated
+
+
+def _wrap_if_plain(value: Any) -> Any:
+    if isinstance(value, str) and value:
+        return wrap_secret(value)
+    return value
+
+
+def resolve_headers(config: Optional[dict]) -> dict:
+    """The effective request headers of a job config, envelopes decrypted.
+
+    Legacy plaintext values pass through (existing rows keep working until
+    the re-encrypt follow-up runs)."""
+    headers = (config or {}).get("headers") or {}
+    resolved = {}
+    for name, value in headers.items():
+        if isinstance(value, dict) and "__enc__" in value:
+            resolved[name] = decrypt_token(value["__enc__"])
+        else:
+            resolved[name] = value
+    return resolved
+
+
+def merge_masked_secrets(new_config: Optional[dict], existing: Optional[dict]) -> Optional[dict]:
+    """Replace ``***`` placeholders a client echoed back (it only ever sees
+    masked configs) with the stored value, so an edit never overwrites a
+    secret with the mask."""
+    if not new_config or not existing:
+        return new_config
+    merged = dict(new_config)
+    for key in SECRET_MAP_KEYS:
+        incoming, stored = merged.get(key), existing.get(key)
+        if isinstance(incoming, dict) and isinstance(stored, dict):
+            merged[key] = {
+                name: stored.get(name, value) if value == MASK else value
+                for name, value in incoming.items()
+            }
+    return merged
 
 
 def mask_job_config(config: Optional[dict]) -> Optional[dict]:
@@ -109,6 +157,8 @@ def mask_job_config(config: Optional[dict]) -> Optional[dict]:
     for key, value in config.items():
         if key in SECRET_CONFIG_KEYS and value:
             masked[key] = MASK
+        elif key in SECRET_MAP_KEYS and isinstance(value, dict):
+            masked[key] = {name: MASK for name in value}
         elif isinstance(value, dict) and "__enc__" in value:
             masked[key] = MASK
         elif isinstance(value, dict):

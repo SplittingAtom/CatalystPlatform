@@ -70,13 +70,15 @@ def convert_job_to_workload(job: Job) -> WorkloadCreate:
         )
 
     elif job.job_type == JobType.INGESTION:
+        from core.ingestion_secrets import resolve_headers
+
         # Ingestion jobs fetch from external sources
         source_type = config.get("source_type", "api")
         if source_type == "api":
             input_spec = WorkloadInput(
                 type="api",
                 source=config.get("source_url"),
-                data={"headers": config.get("headers", {}), "json_path": config.get("json_path")},
+                data={"headers": resolve_headers(config), "json_path": config.get("json_path")},
             )
         else:
             input_spec = WorkloadInput(

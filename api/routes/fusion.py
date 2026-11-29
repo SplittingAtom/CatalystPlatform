@@ -13,10 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from api.middleware.auth import get_current_user
+from api.middleware.permissions import require_access
 from config.settings import get_app_db_uri, get_catalog_db_uri, get_fusion_config
 from core.fusion_repository import FusionRepository
 from core.fusion_hot_tier import FusionHotTier
-from models.auth import CurrentUser
+from models.auth import AccessLevel, CurrentUser
 from models.fusion import (
     CompactionHistoryItem,
     CompactionResult,
@@ -354,7 +355,7 @@ def get_compaction_history(
 @router.post("/compaction/setup")
 def setup_auto_compaction(
     cron_expression: str = Query("*/5 * * * *", description="Cron schedule for auto-compaction"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_fusion_enabled),
 ):
     """Create (or return existing) the global auto-compaction scheduled job.

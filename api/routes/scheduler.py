@@ -590,8 +590,14 @@ def create_job(
     _: None = Depends(require_scheduler_enabled),
 ):
     """Create a new scheduled job."""
+    return create_job_checked(get_repository(), job, user)
+
+
+def create_job_checked(repo: SchedulerRepository, job: JobCreate, user: CurrentUser) -> Job:
+    """Every public route that creates a scheduler job goes through here
+    (POST /scheduler/jobs, /ingest/schedule*): cron, write-mode, python-admin
+    and owner lake-read checks, then token/header encryption (spec §3.2 D9)."""
     reject_internal_job_type(job.job_type)
-    repo = get_repository()
 
     valid, error = repo.validate_cron(job.cron_expression)
     if not valid:
@@ -601,14 +607,13 @@ def create_job(
     require_python_script_admin(job.job_type, job.config, user)
     require_owner_lake_read(job.job_type, job.config, user)
 
-    # spec §3.2 (D9): plaintext connector tokens never persist
     from core.ingestion_secrets import encrypt_config_tokens
 
-    job.config = encrypt_config_tokens(job.config)
+    stored = job.model_copy(update={"config": encrypt_config_tokens(job.config)})
 
     # Pass None for owner_id when auth is disabled (anonymous user doesn't exist in DB)
     owner_id = user.id if is_auth_enabled() else None
-    return repo.create_job(job, owner_id)
+    return repo.create_job(stored, owner_id=owner_id)
 
 
 @router.get("/jobs/{job_id}", response_model=Job)
@@ -624,7 +629,45 @@ def get_job(
     if not job:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
 
+    if _is_python_script(job.job_type, job.config) and not _can_see_job_internals(job, user):
+        # the script source may embed credentials
+        return job.model_copy(update={"config": {"language": "python", "redacted": True}})
     return job
+
+
+def _can_see_job_internals(job, user: CurrentUser) -> bool:
+    """Owner, scheduler admin or super admin may see a job's execution
+    output/logs (python-script jobs: super admin, or the owner only when
+    the owner is a super admin themselves)."""
+    if not is_auth_enabled() or getattr(user, "is_super_admin", False):
+        return True
+    if _is_python_script(job.job_type, job.config):
+        return False
+    if job.owner_id is None or str(job.owner_id) == str(user.id):
+        return True
+    return has_access(user, "scheduler", AccessLevel.ADMIN)
+
+
+def redact_execution(execution: JobExecution, job, user: CurrentUser) -> JobExecution:
+    """Strip output/logs/error_message of an execution the caller may not
+    read; status and timestamps stay visible to scheduler readers."""
+    if job is not None:
+        if _can_see_job_internals(job, user):
+            return execution
+    elif (not is_auth_enabled() or getattr(user, "is_super_admin", False)
+          or has_access(user, "scheduler", AccessLevel.ADMIN)):
+        return execution  # job deleted: admins only
+    return execution.model_copy(update={"output": {}, "logs": None, "error_message": None})
+
+
+def _redact_executions(repo, executions, user: CurrentUser) -> list:
+    jobs: dict = {}
+    result = []
+    for ex in executions:
+        if ex.job_id not in jobs:
+            jobs[ex.job_id] = repo.get_job(ex.job_id)
+        result.append(redact_execution(ex, jobs[ex.job_id], user))
+    return result
 
 
 def _is_python_script(job_type: JobType, config: Optional[dict]) -> bool:
@@ -700,12 +743,20 @@ def require_job_owner_or_admin(job: Job, user: CurrentUser) -> None:
     )
 
 
-def _get_job_for_mutation(repo: SchedulerRepository, job_id: UUID, user: CurrentUser) -> Job:
-    """Load a job (404 if missing) and enforce owner-or-admin before mutating."""
+def _get_job_for_mutation(
+    repo: SchedulerRepository, job_id: UUID, user: CurrentUser, *, allow_internal: bool = False
+) -> Job:
+    """Load a job (404 if missing) and enforce, before ANY mutation (update,
+    enable, pause, disable, delete, trigger): owner-or-admin, python-script
+    jobs super-admin only (ownerless included), and no public change to
+    platform-internal job types."""
     job = repo.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
     require_job_owner_or_admin(job, user)
+    require_python_script_admin(job.job_type, job.config, user)
+    if not allow_internal:
+        reject_internal_job_type(job.job_type)
     return job
 
 
@@ -742,16 +793,14 @@ def update_job(
 
     existing = _get_job_for_mutation(repo, job_id, user)
     if update.config is not None:
-        reject_internal_job_type(existing.job_type)
         _require_config_owner(existing, user)
-        require_python_script_admin(existing.job_type, existing.config, user)
         require_python_script_admin(existing.job_type, update.config, user)
         require_owner_lake_read(existing.job_type, update.config, user)
         require_explicit_write_mode(existing.job_type, update.config)
 
-        from core.ingestion_secrets import encrypt_config_tokens
+        from core.ingestion_secrets import encrypt_config_tokens, merge_masked_secrets
 
-        update.config = encrypt_config_tokens(update.config)
+        update.config = encrypt_config_tokens(merge_masked_secrets(update.config, existing.config))
 
     job = repo.update_job(job_id, update)
     if not job:
@@ -902,7 +951,7 @@ def get_job_executions(
     if not job:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
 
-    return repo.list_job_executions(job_id, limit)
+    return _redact_executions(repo, repo.list_job_executions(job_id, limit), user)
 
 
 @router.get("/executions", response_model=ExecutionListResponse)
@@ -926,7 +975,10 @@ def list_executions(
         limit=limit,
     )
 
-    return repo.list_executions(filters)
+    result = repo.list_executions(filters)
+    return result.model_copy(
+        update={"executions": _redact_executions(repo, result.executions, user)}
+    )
 
 
 @router.get("/executions/{execution_id}", response_model=JobExecution)
@@ -942,7 +994,7 @@ def get_execution(
     if not execution:
         raise HTTPException(status_code=404, detail=f"Execution not found: {execution_id}")
 
-    return execution
+    return redact_execution(execution, repo.get_job(execution.job_id), user)
 
 
 @router.post("/executions/{execution_id}/cancel", response_model=JobExecution)
@@ -955,7 +1007,7 @@ def cancel_execution(
     repo = get_repository()
     existing = repo.get_execution(execution_id)
     if existing is not None:
-        _get_job_for_mutation(repo, existing.job_id, user)
+        _get_job_for_mutation(repo, existing.job_id, user, allow_internal=True)
     execution = repo.cancel_execution(execution_id)
 
     if not execution:
