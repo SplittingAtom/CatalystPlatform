@@ -643,7 +643,7 @@ def _can_see_job_internals(job, user: CurrentUser) -> bool:
         return True
     if _is_python_script(job.job_type, job.config):
         return False
-    if job.owner_id is None or str(job.owner_id) == str(user.id):
+    if job.owner_id is not None and str(job.owner_id) == str(user.id):
         return True
     return has_access(user, "scheduler", AccessLevel.ADMIN)
 
@@ -765,11 +765,12 @@ def _require_config_owner(job: Job, user: CurrentUser) -> None:
 
     Query/script jobs read the lake with the OWNER's Shield policies, so
     letting anyone else rewrite the SQL would run it with the owner's access.
-    Ownerless jobs (created with auth disabled) stay editable.
+    Ownerless jobs (created with auth disabled) need a super admin: their
+    stored secrets would otherwise follow a rewritten source URL (wave5 N2).
     """
-    if not is_auth_enabled() or job.owner_id is None or user.is_super_admin:
+    if not is_auth_enabled() or user.is_super_admin:
         return
-    if str(job.owner_id) != str(user.id):
+    if job.owner_id is None or str(job.owner_id) != str(user.id):
         raise HTTPException(
             status_code=403,
             detail="Only the job owner can change its configuration.",
