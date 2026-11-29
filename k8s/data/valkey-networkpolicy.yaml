@@ -1,0 +1,49 @@
+# CAT-286 (M1): restrict who can open valkey:6379. Valkey has no auth
+# (`user default on nopass ~* +@all`); flight-rust's per-principal limiter keys
+# (flightqrl:*, DB2) are trusted, so untrusted pods must not reach it.
+#
+# Client inventory (live CLIENT LIST 2026-11-29 + manifests): api, compute,
+# duckdb-query, scheduler-worker, serving, catalyst-serving-router, models
+# (adapter), workspaces-bff, workspaces-app, flight-rust (CAT-286), catalyst-models
+# (LiteLLM cache, opt-in). Foundry workloads / headless agents / Reactions do NOT
+# connect to Valkey: they reach the Event Hub over HTTP/SSE through the api
+# (docs/event-hub-agent-development.md), and core/compute injects no Valkey env.
+# So an L4 allow-list is sufficient; no ACL user is needed (residual risk: a
+# compromised pod among the allowed services).
+#
+# Same-namespace podSelectors only: workload namespaces, Kobe and other
+# namespaces are denied. Exec probes (localhost) are unaffected; kubelet exempt.
+#
+# Deploy: kubectl apply -f k8s/data/valkey-networkpolicy.yaml
+# Rollback: kubectl delete networkpolicy valkey -n catalyst   (instant)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: valkey
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: valkey
+    app.kubernetes.io/component: cache
+    app.kubernetes.io/part-of: catalyst
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: valkey
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app.kubernetes.io/name: api}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: compute}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: duckdb-query}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: scheduler-worker}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: flight-rust}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: serving}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: catalyst-serving-router}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: models}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: catalyst-models}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: workspaces-app}}
+    - podSelector: {matchLabels: {app: workspaces-bff}}
+    ports:
+    - protocol: TCP
+      port: 6379
