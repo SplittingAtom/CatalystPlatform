@@ -216,6 +216,26 @@ def may_receive_storage_credentials(request: Request, table_id: Optional[str] = 
     return user_may_receive_credentials(user, table_id)
 
 
+def table_load_access_mode(request: Request) -> AccessMode:
+    """Credential scope for loadTable / loadCredentials (CAT-287 M4).
+
+    Appenders (pyiceberg, Java) load the table, write data files, then
+    commit, so they need write scope BEFORE the commit. Callers holding
+    ``catalog:write`` may commit this table anyway (the commit route requires
+    exactly that and answers with write scope), so vending write scope on load
+    grants nothing new; everyone else stays read-only. The
+    X-Iceberg-Access-Delegation header only selects vended-credentials vs
+    remote-signing; it carries no read/write intent to honor. With auth
+    disabled every caller may commit, so they get write scope too.
+    """
+    if not is_auth_enabled():
+        return AccessMode.WRITE
+    user = getattr(request.state, "user", None)
+    if user is not None and authorize(user, "catalog:write"):
+        return AccessMode.WRITE
+    return AccessMode.READ
+
+
 def _strip_storage_credentials(payload: dict) -> dict:
     """``payload`` without any credential material (new dict)."""
     scrubbed = {k: v for k, v in payload.items() if k != "storage-credentials"}
@@ -271,6 +291,13 @@ def vend_storage_credentials(
                            "answering without credentials: %s", table_id, exc)
             return _strip_storage_credentials(payload)
         raise _sts_unavailable(f"Storage credentials unavailable: {exc}")
+
+
+def _stored_location(
+    adapter: IcebergRestAdapter, namespace_list: list[str], table: str,
+) -> LocationResolver:
+    """Resolver for the catalog's stored location (STS scope source, CAT-287 H1)."""
+    return lambda: adapter.table_location(namespace_list, table)
 
 
 async def _table_response(
@@ -609,6 +636,7 @@ async def create_table(
         response_dict = adapter.create_table(namespace_list, request)
         return await _table_response(
             http_request, response_dict, namespace_list, request.name, AccessMode.WRITE,
+            _stored_location(adapter, namespace_list, request.name),
         )
     except ValueError as e:
         msg = str(e)
@@ -669,6 +697,7 @@ async def register_table(
         response_dict = adapter.register_table(namespace_list, request)
         return await _table_response(
             http_request, response_dict, namespace_list, request.name, AccessMode.WRITE,
+            _stored_location(adapter, namespace_list, request.name),
         )
     except ValueError as e:
         msg = str(e)
@@ -741,7 +770,10 @@ async def load_table(
         cached_dict["config"] = adapter.resolve_s3_credentials(
             namespace_str, cached_dict["metadata"].get("location", "")
         )
-        return await _table_response(request, cached_dict, namespace_list, table)
+        return await _table_response(
+            request, cached_dict, namespace_list, table, table_load_access_mode(request),
+            _stored_location(adapter, namespace_list, table),
+        )
 
     # Cache miss: build response as dict (skips Pydantic construction)
     try:
@@ -765,7 +797,10 @@ async def load_table(
     }
     _cache_table(cache_key, json.dumps(cache_dict, separators=(",", ":")))
 
-    return await _table_response(request, response_dict, namespace_list, table)
+    return await _table_response(
+        request, response_dict, namespace_list, table, table_load_access_mode(request),
+        _stored_location(adapter, namespace_list, table),
+    )
 
 
 @router.head(
@@ -980,6 +1015,7 @@ async def commit_table_update(
         _invalidate_table_cache(namespace_str, table)
         return await _table_response(
             http_request, response_dict, namespace_list, table, AccessMode.WRITE,
+            _stored_location(adapter, namespace_list, table),
         )
     except ValueError as e:
         msg = str(e)
@@ -1121,7 +1157,7 @@ def _credentials_body(request: Request, namespace_list: list[str], table: str) -
     base = adapter.resolve_s3_credentials(".".join(namespace_list), location)
     payload = {"metadata": {"location": location}, "config": base}
     try:
-        out = apply_scoped_credentials(request, payload, AccessMode.READ)
+        out = apply_scoped_credentials(request, payload, table_load_access_mode(request))
     except StsUnavailable as exc:
         raise _sts_unavailable(f"Storage credentials unavailable: {exc}")
     if "storage-credentials" in out:
@@ -1141,8 +1177,8 @@ async def load_table_credentials(
 
     Available only with ICEBERG_STS_ENABLED: without STS there is nothing
     short-lived to refresh, so the endpoint answers 501 and clients keep
-    using loadTable. Read-scoped; writers get write-scoped credentials from
-    the commit/create responses. Same caller gate as loadTable.
+    using loadTable. Same caller gate and scope as loadTable: write scope for
+    callers holding catalog:write (M4), read scope otherwise.
     """
     if not sts_enabled():
         raise HTTPException(

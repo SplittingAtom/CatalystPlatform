@@ -117,7 +117,9 @@ def _object_statement(actions: tuple[str, ...], prefixes: tuple[S3Prefix, ...]) 
 def _list_statements(actions: tuple[str, ...], prefixes: tuple[S3Prefix, ...]) -> list[dict]:
     by_bucket: dict[str, list[str]] = {}
     for p in prefixes:
-        by_bucket.setdefault(p.bucket, []).extend([p.prefix, f"{p.prefix}/*"])
+        # Only "<prefix>/" forms: the bare prefix would also match sibling
+        # keys such as "<prefix>_other/..." and leak their names (L1).
+        by_bucket.setdefault(p.bucket, []).extend([f"{p.prefix}/", f"{p.prefix}/*"])
     return [
         {
             "Effect": "Allow",

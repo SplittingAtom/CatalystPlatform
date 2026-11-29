@@ -7,14 +7,18 @@ untouched, so today's behaviour is unchanged.
 
 With the switch on:
 
-* service accounts named in ``ICEBERG_STS_STATIC_SERVICE_ACCOUNTS`` (Rust
-  Flight's ``flight-rust-catalog`` until its credential refresh is verified)
-  keep the static keys. Only a real service-account principal on an
-  auth-enabled deployment qualifies — a user with the same display name does
-  not, and with auth disabled nobody does;
-* everyone else gets credentials minted for the table's location prefix in
-  the route's access mode, in both ``config`` and the spec's
-  ``storage-credentials`` list, plus ``s3.session-token-expires-at-ms``;
+* service accounts whose id is in ``ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS``
+  (Rust Flight's ``flight-rust-catalog`` until its credential refresh is
+  verified) keep the static keys. Only a real service-account principal on an
+  auth-enabled deployment qualifies, matched by account id: display names are
+  editable by user admins, so they never exempt (L3). With auth disabled
+  nobody is exempt;
+* everyone else first loses every credential key in ``config`` and
+  ``storage-credentials`` (L2, fail closed), then gets credentials minted for
+  the table's location prefix in the route's access mode, in both ``config``
+  and the spec's ``storage-credentials`` list, plus
+  ``s3.session-token-expires-at-ms``. The scope must match the catalog's
+  stored location for the table when the route can resolve it (H1);
 * any failure raises :class:`core.sts_credentials.StsUnavailable` (never a
   static fallback); the route maps it to 503 or, for writes that already
   applied, a metadata-only answer.
@@ -57,7 +61,8 @@ def keeps_static_credentials(request: Any, settings: StsSettings) -> bool:
     user = getattr(request.state, "user", None)
     if not getattr(user, "is_service_account", False):
         return False
-    return getattr(user, "display_name", None) in settings.static_service_accounts
+    user_id = getattr(user, "id", None)
+    return user_id is not None and str(user_id).lower() in settings.static_service_account_ids
 
 
 def _base_config(payload: dict) -> Optional[dict]:
@@ -70,11 +75,33 @@ def _base_config(payload: dict) -> Optional[dict]:
     return None
 
 
-def _scope_for(payload: dict, resolver: Optional[LocationResolver]) -> TableScope:
+def _resolve_stored_location(resolver: Optional[LocationResolver]) -> Optional[str]:
+    if resolver is None:
+        return None
+    try:
+        return resolver()
+    except Exception as exc:  # noqa: BLE001 - unknown location fails closed
+        logger.error("Cannot resolve stored table location: %s", type(exc).__name__)
+        raise StsUnavailable("table location unknown; cannot scope storage credentials") from None
+
+
+def _scope_location(payload: dict, resolver: Optional[LocationResolver]) -> str:
+    """The location to scope to: the catalog's stored one wins (H1)."""
     metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
-    location = metadata.get("location") or (resolver() if resolver else None)
+    claimed = metadata.get("location")
+    stored = _resolve_stored_location(resolver)
+    if claimed and stored and claimed.rstrip("/") != stored.rstrip("/"):
+        logger.error("Refusing STS scope: response location %r != stored location %r",
+                     claimed, stored)
+        raise StsUnavailable("table location mismatch; cannot scope storage credentials")
+    location = stored or claimed
     if not location:
         raise StsUnavailable("table location unknown; cannot scope storage credentials")
+    return location
+
+
+def _scope_for(payload: dict, resolver: Optional[LocationResolver]) -> TableScope:
+    location = _scope_location(payload, resolver)
     try:
         return table_scope(location, payload.get("metadata-location"))
     except ValueError as exc:
@@ -117,8 +144,9 @@ def apply_scoped_credentials(
         record_vend("static_exempt", mode)
         return payload
     base = _base_config(payload)
+    stripped = strip_static_credentials(payload)
     if base is None or "s3.access-key-id" not in base:
-        return payload  # nothing vended, nothing to replace
+        return stripped  # nothing to replace; never pass static material on (L2)
     try:
         scope = _scope_for(payload, location_resolver)
         entry = mint_storage_credential(base, scope, mode)
@@ -126,9 +154,19 @@ def apply_scoped_credentials(
         record_vend("failed", mode)
         raise
     record_vend("sts", mode)
-    out = {**payload, "storage-credentials": [entry]}
+    out = {**stripped, "storage-credentials": [entry]}
     if isinstance(payload.get("config"), dict):
-        out["config"] = {**strip_credential_keys(payload["config"]), **entry["config"]}
+        out["config"] = {**stripped["config"], **entry["config"]}
+    return out
+
+
+def strip_static_credentials(payload: dict) -> dict:
+    """``payload`` without credential keys in ``config`` or ``storage-credentials``."""
+    out = {k: v for k, v in payload.items() if k != "storage-credentials"}
+    if isinstance(payload.get("config"), dict):
+        out["config"] = strip_credential_keys(payload["config"])
+    elif "config" in payload:
+        out["config"] = {}
     return out
 
 
