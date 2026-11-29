@@ -180,7 +180,7 @@ impl FlightServiceImpl {
 
     /// Per-principal query rate limit (CAT-256). Skipped when there is no
     /// introspected principal (auth disabled / deprecated local_jwt mode).
-    fn enforce_rate_limit<T>(
+    async fn enforce_rate_limit<T>(
         &self,
         request: &Request<T>,
         principal: Option<&crate::flight::introspection::Principal>,
@@ -189,7 +189,7 @@ impl FlightServiceImpl {
             return Ok(());
         };
         let admitted = request.metadata().get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
-        self.limiter.check(&principal.sub, admitted).map_err(rate_limited_status)
+        self.limiter.check(&principal.sub, admitted).await.map_err(rate_limited_status)
     }
 
     /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.
@@ -353,7 +353,7 @@ impl FlightService for FlightServiceImpl {
             )
             .await
             .map_err(|e| Status::permission_denied(e.to_string()))?;
-        self.enforce_rate_limit(&request, principal.as_ref())?;
+        self.enforce_rate_limit(&request, principal.as_ref()).await?;
 
         info!("Executing query: {}", sql);
 

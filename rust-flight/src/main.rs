@@ -36,6 +36,7 @@ mod lake_gate;
 mod policy;
 mod query;
 mod query_limits;
+mod query_limits_shared;
 mod storage;
 
 use catalog::RestCatalogClient;

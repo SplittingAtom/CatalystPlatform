@@ -69,6 +69,8 @@ thiserror = "2"
 
 # Hashing (for column masking)
 sha2 = "0.10"
+# Shared (Valkey) rate-limit counters (CAT-286)
+redis = { version = "0.32", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 # Constant-time comparison for admission tokens (CAT-256)
 subtle = "2"
 
