@@ -16,6 +16,7 @@
 #   - mcp, foundry-mcp (proxy base URL / introspection)
 #   - terminal (CATALYST_API_URL)
 #   - workspaces-app, workspaces-bff (CATALYST_API_URL default http://api:8000)
+#   - Reactions demo CronJobs (part-of=catalyst-demos)
 #   - api itself (self-calls via the Service)
 #   - Foundry workload namespaces (ns label app.kubernetes.io/component=workspace):
 #     !! LEGITIMATE LAKE ACCESS. core/compute/provisioner.py injects
@@ -81,10 +82,21 @@ spec:
     - podSelector:
         matchLabels:
           app: workspaces-bff
+    # Reactions demo CronJobs (deploy/demos/demo{1,2,3}/cronjob.yaml) call
+    # http://api:8000 from the catalyst namespace (pod label part-of=catalyst-demos).
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/part-of: catalyst-demos
     # BEGIN workload-lake-access (remove to fully close CAT-285; breaks Foundry lake access)
+    # Both labels are set by core/compute/names.py on every workload namespace
+    # (live 2026-11-29: all 34 catalyst-ws-* carry both). Requiring the pair means
+    # a namespace labelled component=workspace by someone else (Kobe sandboxes,
+    # operators) is not admitted. NOTE: anyone with `namespaces patch` can still
+    # set both labels; L4 cannot prevent that, restrict that RBAC instead.
     - namespaceSelector:
         matchLabels:
           app.kubernetes.io/component: workspace
+          app.kubernetes.io/managed-by: catalyst-compute
     # END workload-lake-access
     ports:
     - protocol: TCP

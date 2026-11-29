@@ -188,8 +188,8 @@ spec:
               value: "6d306325-7d24-4b53-ab92-da6020b64765=60000/1000000"
             # CAT-286: per-principal rate-limit counters shared across flight
             # replicas via Valkey. DB 2 is dedicated (DB0 = API cache/limiter,
-            # DB1 = Event Hub streams); keys are flightqrl:*. The live Valkey has
-            # no requirepass, so no secret ref. Unset/unreachable => per-replica
+            # DB1 = Event Hub streams); keys are flightqrl:*. Valkey has no
+            # requirepass; access is restricted by valkey-networkpolicy.yaml. Unset/unreachable => per-replica
             # in-process limiting (logged once/min, flight_query_rate_fallback_total).
             - name: VALKEY_URL
               value: redis://valkey:6379/2

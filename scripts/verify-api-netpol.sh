@@ -46,6 +46,7 @@ for app in prometheus flight-rust mcp foundry-mcp terminal workspaces-app api; d
   expect "$app" OK "$(probe "np-$app" $NS --labels="app.kubernetes.io/name=$app")"
 done
 expect "workspaces-bff" OK "$(probe np-bff $NS --labels=app=workspaces-bff)"
+expect "reactions-demo" OK "$(probe np-demo $NS --labels=app.kubernetes.io/part-of=catalyst-demos,catalyst.io/demo=1)"
 
 echo "== denied: unlabelled pod in catalyst namespace (e.g. compromised misc pod)"
 expect "catalyst/unlabelled" BLOCKED "$(probe np-stranger $NS)"
@@ -58,10 +59,30 @@ echo "== denied: spoofed caller label from OUTSIDE catalyst (selectors are ns-sc
 expect "$PROBE_NS/label-spoof(prometheus)" BLOCKED \
   "$(probe np-spoof "$PROBE_NS" --labels=app.kubernetes.io/name=prometheus)"
 
-echo "== Foundry workload namespace (label app.kubernetes.io/component=workspace)"
+echo "== namespace with ONLY component=workspace (M3: must be denied)"
 $K label ns "$PROBE_NS" app.kubernetes.io/component=workspace --overwrite >/dev/null
+expect "component-only-ns" BLOCKED "$(probe np-wl-half "$PROBE_NS")"
+
+echo "== Foundry workload namespace (component=workspace AND managed-by=catalyst-compute)"
+$K label ns "$PROBE_NS" app.kubernetes.io/managed-by=catalyst-compute --overwrite >/dev/null
 want=OK; [ "$WORKLOAD_EXPECT" = denied ] && want=BLOCKED
 expect "workload-ns (WORKLOAD_EXPECT=$WORKLOAD_EXPECT)" $want "$(probe np-wl "$PROBE_NS")"
+
+echo "== valkey:6379 (k8s/data/valkey-networkpolicy.yaml, M1)"
+vprobe() { # <name> <namespace> <label-args...> -> OK / BLOCKED
+  local name=$1 ns=$2; shift 2
+  [ "$ns" = "$NS" ] && PODS="$PODS $name"
+  $K run "$name" -n "$ns" --restart=Never --rm -i --quiet --image="$IMAGE" \
+    --image-pull-policy=IfNotPresent "$@" --command -- python -c \
+    "import socket
+try:
+    socket.create_connection(('valkey.catalyst.svc.cluster.local',6379),timeout=5).close(); print('OK')
+except Exception as e:
+    print('BLOCKED' if 'timed out' in str(e) else 'ERR '+str(e))" 2>/dev/null | tail -1
+}
+expect "valkey<-flight-rust" OK "$(vprobe np-v-flight $NS --labels=app.kubernetes.io/name=flight-rust)"
+expect "valkey<-catalyst/unlabelled" BLOCKED "$(vprobe np-v-stranger $NS)"
+expect "valkey<-workload-ns" BLOCKED "$(vprobe np-v-wl "$PROBE_NS")"
 
 echo "== end-to-end through Traefik"
 code=$(curl -s -o /dev/null -w '%{http_code}' https://catalyst-api.atom.splittingatom.io/health)
