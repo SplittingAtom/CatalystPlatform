@@ -21,12 +21,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tracing::error;
+use tracing::{error, warn};
+
+use crate::query_limits_shared::{Decision, SharedCounters, ValkeyShared};
 
 pub const ADMISSION_HEADER: &str = "x-catalyst-query-admitted";
 pub const SECRET_ENV: &str = "QUERY_ADMISSION_SECRET";
@@ -43,6 +45,11 @@ const ADMISSION_TTL_SECS: u64 = 60;
 const ADMISSION_SKEW_SECS: u64 = 5;
 /// Drop idle principals' windows every this many checks.
 const CLEANUP_EVERY: u64 = 1000;
+/// After a shared-store failure, skip it (count locally) for this long so an
+/// outage costs one timeout per interval, not one per request.
+const SHARED_RETRY_AFTER: Duration = Duration::from_secs(5);
+/// Log a shared-store failure at most once per this interval.
+const SHARED_LOG_EVERY: Duration = Duration::from_secs(60);
 
 pub const RATE_LIMITED_DETAIL: &str =
     "Query rate limit exceeded. Please wait before submitting more queries.";
@@ -130,6 +137,8 @@ pub struct LimiterStats {
     pub limited_total: u64,
     pub admitted_bypass_total: u64,
     pub tracked_principals: usize,
+    pub shared_total: u64,
+    pub fallback_total: u64,
 }
 
 /// Sliding-window limiter (same algorithm as the API's), one window pair per principal.
@@ -138,6 +147,15 @@ pub struct QueryRateLimiter {
     config: RateConfig,
     secret: Option<Vec<u8>>,
     windows: Mutex<HashMap<String, VecDeque<Instant>>>,
+    shared: Option<Arc<dyn SharedCounters>>,
+    /// Origin for the atomic millisecond timestamps below.
+    epoch: Instant,
+    /// Shared store is skipped until this many ms after `epoch` (0 = healthy).
+    shared_down_until_ms: AtomicU64,
+    /// Last shared-failure log, ms after `epoch` + 1 (0 = never logged).
+    last_shared_log_ms: AtomicU64,
+    shared_ok: AtomicU64,
+    fallbacks: AtomicU64,
     checks: AtomicU64,
     allowed: AtomicU64,
     limited: AtomicU64,
@@ -150,6 +168,12 @@ impl QueryRateLimiter {
             config,
             secret: secret.filter(|s| !s.is_empty()).map(String::into_bytes),
             windows: Mutex::new(HashMap::new()),
+            shared: None,
+            epoch: Instant::now(),
+            shared_down_until_ms: AtomicU64::new(0),
+            last_shared_log_ms: AtomicU64::new(0),
+            shared_ok: AtomicU64::new(0),
+            fallbacks: AtomicU64::new(0),
             checks: AtomicU64::new(0),
             allowed: AtomicU64::new(0),
             limited: AtomicU64::new(0),
@@ -157,15 +181,105 @@ impl QueryRateLimiter {
         }
     }
 
+    /// Count against counters shared by all replicas (CAT-286). The in-process
+    /// windows are used only while the shared store is unavailable.
+    pub fn with_shared(mut self, shared: Arc<dyn SharedCounters>) -> Self {
+        self.shared = Some(shared);
+        self
+    }
+
     pub fn from_env() -> Self {
-        Self::new(RateConfig::from_env(), std::env::var(SECRET_ENV).ok())
+        let limiter = Self::new(RateConfig::from_env(), std::env::var(SECRET_ENV).ok());
+        match ValkeyShared::from_lookup(|k| std::env::var(k).ok()) {
+            Some(v) => limiter.with_shared(Arc::new(v)),
+            None => {
+                warn!("VALKEY_URL not set: query rate limit is per replica");
+                limiter
+            }
+        }
     }
 
     /// Count one query for `principal` unless the API already admitted it.
-    pub fn check(&self, principal: &str, admitted_header: Option<&str>) -> Result<(), RateLimited> {
-        self.check_at(principal, admitted_header, Instant::now(), unix_now())
+    pub async fn check(&self, principal: &str, admitted_header: Option<&str>) -> Result<(), RateLimited> {
+        let (now, unix) = (Instant::now(), unix_now());
+        if self.admitted(principal, admitted_header, unix) {
+            return Ok(());
+        }
+        let limits = self.config.limits_for(principal);
+        let result = match self.try_shared(principal, limits, now).await {
+            Some(decision) => match decision {
+                Decision::Allowed => Ok(()),
+                Decision::Limited(r) => Err(r),
+            },
+            None => {
+                if self.shared.is_some() {
+                    self.fallbacks.fetch_add(1, Ordering::Relaxed);
+                }
+                self.count_local(principal, limits, now)
+            }
+        };
+        self.record(&result);
+        result
     }
 
+    /// Ask the shared store; `None` means "use local counting" (store absent,
+    /// in its back-off period, failed, or timed out).
+    async fn try_shared(&self, principal: &str, limits: Limits, now: Instant) -> Option<Decision> {
+        let shared = self.shared.as_ref()?;
+        let now_ms = now.saturating_duration_since(self.epoch).as_millis() as u64;
+        if now_ms < self.shared_down_until_ms.load(Ordering::Relaxed) {
+            return None;
+        }
+        match shared.hit(principal, limits).await {
+            Ok(decision) => {
+                self.shared_ok.fetch_add(1, Ordering::Relaxed);
+                Some(decision)
+            }
+            Err(e) => {
+                let down_until = now_ms + SHARED_RETRY_AFTER.as_millis() as u64;
+                self.shared_down_until_ms.store(down_until, Ordering::Relaxed);
+                self.log_shared_failure(&e.to_string(), now_ms);
+                None
+            }
+        }
+    }
+
+    fn log_shared_failure(&self, reason: &str, now_ms: u64) {
+        let last = self.last_shared_log_ms.load(Ordering::Relaxed);
+        let due = last == 0 || now_ms + 1 >= last + SHARED_LOG_EVERY.as_millis() as u64;
+        if due && self.last_shared_log_ms.compare_exchange(last, now_ms + 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            error!("{reason}; query rate limit falls back to per-replica counters");
+        }
+    }
+
+    fn admitted(&self, principal: &str, header: Option<&str>, unix: u64) -> bool {
+        let (Some(secret), Some(token)) = (&self.secret, header) else {
+            return false;
+        };
+        let ok = verify_admission(secret, principal, token, unix);
+        if ok {
+            self.bypassed.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    fn record(&self, result: &Result<(), RateLimited>) {
+        match result {
+            Ok(()) => self.allowed.fetch_add(1, Ordering::Relaxed),
+            Err(_) => self.limited.fetch_add(1, Ordering::Relaxed),
+        };
+    }
+
+    fn count_local(&self, principal: &str, limits: Limits, now: Instant) -> Result<(), RateLimited> {
+        let mut windows = self.windows.lock().expect("rate limiter mutex poisoned");
+        if self.checks.fetch_add(1, Ordering::Relaxed) % CLEANUP_EVERY == CLEANUP_EVERY - 1 {
+            prune_idle(&mut windows, now);
+        }
+        record_hit(windows.entry(principal.to_string()).or_default(), limits, now)
+    }
+
+    /// Local-only check (the pre-CAT-286 behaviour); used by tests and as the fallback.
+    #[cfg(test)]
     fn check_at(
         &self,
         principal: &str,
@@ -173,25 +287,11 @@ impl QueryRateLimiter {
         now: Instant,
         unix: u64,
     ) -> Result<(), RateLimited> {
-        if let (Some(secret), Some(token)) = (&self.secret, admitted_header) {
-            if verify_admission(secret, principal, token, unix) {
-                self.bypassed.fetch_add(1, Ordering::Relaxed);
-                return Ok(());
-            }
+        if self.admitted(principal, admitted_header, unix) {
+            return Ok(());
         }
-        let limits = self.config.limits_for(principal);
-        let result = {
-            let mut windows = self.windows.lock().expect("rate limiter mutex poisoned");
-            if self.checks.fetch_add(1, Ordering::Relaxed) % CLEANUP_EVERY == CLEANUP_EVERY - 1 {
-                prune_idle(&mut windows, now);
-            }
-            let hits = windows.entry(principal.to_string()).or_default();
-            record_hit(hits, limits, now)
-        };
-        match &result {
-            Ok(()) => self.allowed.fetch_add(1, Ordering::Relaxed),
-            Err(_) => self.limited.fetch_add(1, Ordering::Relaxed),
-        };
+        let result = self.count_local(principal, self.config.limits_for(principal), now);
+        self.record(&result);
         result
     }
 
@@ -201,6 +301,8 @@ impl QueryRateLimiter {
             limited_total: self.limited.load(Ordering::Relaxed),
             admitted_bypass_total: self.bypassed.load(Ordering::Relaxed),
             tracked_principals: self.windows.lock().expect("rate limiter mutex poisoned").len(),
+            shared_total: self.shared_ok.load(Ordering::Relaxed),
+            fallback_total: self.fallbacks.load(Ordering::Relaxed),
         }
     }
 
@@ -214,8 +316,15 @@ impl QueryRateLimiter {
              # HELP flight_query_rate_admitted_bypass_total Queries the API already rate-limited (valid admission token).\n\
              # TYPE flight_query_rate_admitted_bypass_total counter\nflight_query_rate_admitted_bypass_total {}\n\
              # HELP flight_query_rate_tracked_principals Principals with an active rate-limit window.\n\
-             # TYPE flight_query_rate_tracked_principals gauge\nflight_query_rate_tracked_principals {}\n",
-            s.allowed_total, s.limited_total, s.admitted_bypass_total, s.tracked_principals
+             # TYPE flight_query_rate_tracked_principals gauge\nflight_query_rate_tracked_principals {}\n\
+             # HELP flight_query_rate_shared_enabled 1 when rate-limit counters are shared via Valkey.\n\
+             # TYPE flight_query_rate_shared_enabled gauge\nflight_query_rate_shared_enabled {}\n\
+             # HELP flight_query_rate_shared_total Rate-limit checks answered by the shared Valkey counters.\n\
+             # TYPE flight_query_rate_shared_total counter\nflight_query_rate_shared_total {}\n\
+             # HELP flight_query_rate_fallback_total Rate-limit checks counted per replica because Valkey was unavailable.\n\
+             # TYPE flight_query_rate_fallback_total counter\nflight_query_rate_fallback_total {}\n",
+            s.allowed_total, s.limited_total, s.admitted_bypass_total, s.tracked_principals,
+            u8::from(self.shared.is_some()), s.shared_total, s.fallback_total
         )
     }
 }
@@ -473,5 +582,144 @@ mod tests {
         assert!(out.contains("flight_query_rate_allowed_total 1"));
         assert!(out.contains("flight_query_rate_limited_total 1"));
         assert!(out.contains("flight_query_rate_tracked_principals 1"));
+    }
+
+    // ---- CAT-286: shared (Valkey) counters ----
+
+    use crate::query_limits_shared::{InMemoryShared, StoreError, HOUR_MS};
+    use async_trait::async_trait;
+    use std::sync::atomic::AtomicUsize;
+
+    /// Store that always fails, counting how often it is called.
+    #[derive(Debug, Default)]
+    struct DownStore {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl SharedCounters for DownStore {
+        async fn hit(&self, _: &str, _: Limits) -> Result<Decision, StoreError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(StoreError("connection refused".into()))
+        }
+    }
+
+    fn shared_limiter(per_min: usize, store: Arc<dyn SharedCounters>) -> QueryRateLimiter {
+        limiter(per_min, 1000, None).with_shared(store)
+    }
+
+    #[tokio::test]
+    async fn replicas_share_one_budget() {
+        let store = Arc::new(InMemoryShared::default());
+        store.set_now_ms(5 * HOUR_MS);
+        let replicas: Vec<_> = (0..3).map(|_| shared_limiter(20, store.clone())).collect();
+        let mut allowed = 0;
+        for i in 0..60 {
+            if replicas[i % 3].check("u", None).await.is_ok() {
+                allowed += 1;
+            }
+        }
+        assert_eq!(allowed, 20, "3 replicas must not triple the limit");
+        let s = replicas[0].stats();
+        assert_eq!(s.fallback_total, 0);
+        assert!(s.shared_total > 0);
+    }
+
+    #[tokio::test]
+    async fn shared_limit_reports_retry_after() {
+        let store = Arc::new(InMemoryShared::default());
+        store.set_now_ms(5 * HOUR_MS + 10_000);
+        let l = shared_limiter(1, store);
+        assert!(l.check("u", None).await.is_ok());
+        let err = l.check("u", None).await.unwrap_err();
+        assert!((1..=121).contains(&err.retry_after_secs));
+    }
+
+    #[tokio::test]
+    async fn store_outage_falls_back_to_local_limits_and_backs_off() {
+        let down = Arc::new(DownStore::default());
+        let l = shared_limiter(2, down.clone());
+        assert!(l.check("u", None).await.is_ok());
+        assert!(l.check("u", None).await.is_ok());
+        assert!(l.check("u", None).await.is_err(), "local limit still enforced");
+        // Only the first request paid for the failing store; the rest were in back-off.
+        assert_eq!(down.calls.load(Ordering::SeqCst), 1);
+        let s = l.stats();
+        assert_eq!((s.fallback_total, s.shared_total), (3, 0));
+        let out = l.render_prometheus();
+        assert!(out.contains("flight_query_rate_fallback_total 3"));
+        assert!(out.contains("flight_query_rate_shared_enabled 1"));
+    }
+
+    #[tokio::test]
+    async fn store_is_retried_after_the_backoff_interval() {
+        let down = Arc::new(DownStore::default());
+        let l = shared_limiter(100, down.clone());
+        let t0 = Instant::now();
+        let _ = l.try_shared("u", l.config.default, t0).await;
+        let _ = l.try_shared("u", l.config.default, t0 + Duration::from_secs(1)).await;
+        assert_eq!(down.calls.load(Ordering::SeqCst), 1);
+        let _ = l.try_shared("u", l.config.default, t0 + Duration::from_secs(6)).await;
+        assert_eq!(down.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn shared_failure_is_logged_once_per_interval() {
+        let l = limiter(1, 1, None);
+        // Not due again within the interval; due again after it.
+        l.log_shared_failure("x", 1_000);
+        let first = l.last_shared_log_ms.load(Ordering::Relaxed);
+        l.log_shared_failure("x", 30_000);
+        assert_eq!(l.last_shared_log_ms.load(Ordering::Relaxed), first);
+        l.log_shared_failure("x", 62_000);
+        assert_ne!(l.last_shared_log_ms.load(Ordering::Relaxed), first);
+    }
+
+    #[tokio::test]
+    async fn overrides_and_admission_bypass_apply_with_shared_store() {
+        let store = Arc::new(InMemoryShared::default());
+        store.set_now_ms(5 * HOUR_MS);
+        let mut overrides = HashMap::new();
+        overrides.insert("bench".to_string(), Limits { per_minute: 50, per_hour: 500 });
+        let l = QueryRateLimiter::new(
+            RateConfig { default: Limits { per_minute: 1, per_hour: 10 }, overrides },
+            Some("s3cret".into()),
+        )
+        .with_shared(store);
+        for _ in 0..50 {
+            assert!(l.check("bench", None).await.is_ok());
+        }
+        assert!(l.check("bench", None).await.is_err());
+        assert!(l.check("u", None).await.is_ok());
+        assert!(l.check("u", None).await.is_err());
+        let token = sign_admission(b"s3cret", "u", unix_now());
+        assert!(l.check("u", Some(&token)).await.is_ok());
+        assert_eq!(l.stats().admitted_bypass_total, 1);
+        // A token for another principal does not bypass.
+        assert!(l.check("v", Some(&token)).await.is_ok());
+        assert!(l.check("v", Some(&token)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shared_check_adds_negligible_latency_with_a_fast_store() {
+        let store = Arc::new(InMemoryShared::default());
+        let l = shared_limiter(1_000_000, store);
+        let start = Instant::now();
+        for _ in 0..1000 {
+            let _ = l.check("u", None).await;
+        }
+        // The in-memory store bounds the limiter's own overhead: well under 50us per check.
+        assert!(start.elapsed() < Duration::from_millis(50), "{:?}", start.elapsed());
+    }
+
+    #[tokio::test]
+    async fn slow_store_cost_is_bounded_by_the_call_timeout() {
+        use crate::query_limits_shared::ValkeyShared;
+        // Unroutable address: connect must give up within the 50ms budget (+ slack).
+        let v = ValkeyShared::new("redis://10.255.255.1:6379/2", "t:".into(), Duration::from_millis(50)).unwrap();
+        let start = Instant::now();
+        let r = v.hit("u", Limits { per_minute: 1, per_hour: 1 }).await;
+        assert!(r.is_err());
+        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
     }
 }

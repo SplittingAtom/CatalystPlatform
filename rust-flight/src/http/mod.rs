@@ -150,7 +150,7 @@ impl axum::response::IntoResponse for HttpError {
 
 /// Count this query against the caller's rate limit (CAT-256). Skipped when
 /// there is no introspected principal (auth disabled / deprecated local_jwt).
-fn enforce_rate_limit(
+async fn enforce_rate_limit(
     limiter: &QueryRateLimiter,
     headers: &HeaderMap,
     principal: Option<&crate::flight::introspection::Principal>,
@@ -161,6 +161,7 @@ fn enforce_rate_limit(
     let admitted = headers.get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
     limiter
         .check(&principal.sub, admitted)
+        .await
         .map_err(HttpError::RateLimited)
 }
 
@@ -745,7 +746,7 @@ async fn execute_sql(
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
     enforce_lake_gate(state.lake_gate.as_ref(), principal.as_ref(), sql).await?;
-    enforce_rate_limit(&state.limiter, &headers, principal.as_ref())?;
+    enforce_rate_limit(&state.limiter, &headers, principal.as_ref()).await?;
 
     info!("HTTP query: {}", sql);
     let start = std::time::Instant::now();
@@ -874,7 +875,7 @@ async fn explain_sql(
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
     enforce_lake_gate(state.lake_gate.as_ref(), principal.as_ref(), sql).await?;
-    enforce_rate_limit(&state.limiter, &headers, principal.as_ref())?;
+    enforce_rate_limit(&state.limiter, &headers, principal.as_ref()).await?;
 
     // Build EXPLAIN query
     let explain_prefix = if request.analyze {
@@ -1168,8 +1169,8 @@ mod rate_limit_http_tests {
         let l = limiter(None);
         let p = principal("u-1");
         let h = HeaderMap::new();
-        assert!(enforce_rate_limit(&l, &h, Some(&p)).is_ok());
-        let err = enforce_rate_limit(&l, &h, Some(&p)).unwrap_err();
+        assert!(enforce_rate_limit(&l, &h, Some(&p)).await.is_ok());
+        let err = enforce_rate_limit(&l, &h, Some(&p)).await.unwrap_err();
         assert!(matches!(err, HttpError::RateLimited(_)));
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -1181,16 +1182,16 @@ mod rate_limit_http_tests {
         assert!(json["detail"].as_str().unwrap().contains("rate limit"));
     }
 
-    #[test]
-    fn no_principal_is_not_limited() {
+    #[tokio::test]
+    async fn no_principal_is_not_limited() {
         let l = limiter(None);
         for _ in 0..5 {
-            assert!(enforce_rate_limit(&l, &HeaderMap::new(), None).is_ok());
+            assert!(enforce_rate_limit(&l, &HeaderMap::new(), None).await.is_ok());
         }
     }
 
-    #[test]
-    fn admission_header_bypasses_only_with_secret_and_matching_principal() {
+    #[tokio::test]
+    async fn admission_header_bypasses_only_with_secret_and_matching_principal() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let token = sign_admission(b"s3cret", "u-1", now);
@@ -1199,17 +1200,17 @@ mod rate_limit_http_tests {
         let p = principal("u-1");
 
         let with_secret = limiter(Some("s3cret"));
-        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).is_ok());
-        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).is_err());
-        assert!(enforce_rate_limit(&with_secret, &h, Some(&p)).is_ok());
+        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).await.is_ok());
+        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).await.is_err());
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&p)).await.is_ok());
         // A token minted for another principal does not help.
-        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).is_ok()); // own first slot
-        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).is_err());
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).await.is_ok()); // own first slot
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).await.is_err());
 
         // Without a configured secret the header is ignored.
         let no_secret = limiter(None);
-        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).is_ok());
-        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).is_err());
+        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).await.is_ok());
+        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).await.is_err());
     }
 }
 
