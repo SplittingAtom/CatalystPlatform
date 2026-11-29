@@ -205,3 +205,21 @@ Live verification:
 Fix made during deploy: `scripts/verify-api-netpol.sh` probes retry for 25 s. k3s's policy
 controller only admits a new pod a few seconds after start, and it rejects denied traffic
 (connection refused) rather than dropping it, so the first run reported every probe as ERR.
+
+## CAT-253 switched to enforce (2026-11-29 ~23:35Z)
+Owner decision: enforce after the full 24h audit if nothing would have been denied.
+
+Audit result (24h): flight `sum(increase(flight_lake_read_gbac_would_deny_total[24h]))` = 0 (3 series);
+DuckDB `catalyst_lake_read_gbac_would_deny_total` never created in 25h (it is created on the first
+would-deny; api and duckdb-query are scraped); "Lake read would be denied" log lines = 0 on the
+pre-deploy api pod (24h) and on every current api/duckdb-query/scheduler-worker pod.
+
+Switch: no `LAKE_READ_GBAC` / `LAKE_READ_GBAC_DEFAULT` pins on api, duckdb-query, scheduler-worker or
+compute (incl. catalyst-compute-config) → flag `query_engine_gbac_enforced` enabled (PUT, admin) →
+`kubectl set env deploy/flight-rust FLIGHT_LAKE_READ_GBAC=enforce` (all 3 pods log mode Enforce);
+`k8s/data/flight-rust.yaml` now carries `FLIGHT_LAKE_READ_GBAC=enforce`.
+
+Verification: claude@ (Viewer, query:reader) and admin both get 200 / 128598 rows from
+mlb.lahman.batting on DuckDB, DataFusion and direct flight; flight without a token 401; no errors
+or denials in api/duckdb-query/flight-rust logs after the switch.
+Rollback: disable the flag and `kubectl set env deploy/flight-rust FLIGHT_LAKE_READ_GBAC=audit`.

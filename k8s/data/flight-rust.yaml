@@ -193,6 +193,11 @@ spec:
             # in-process limiting (logged once/min, flight_query_rate_fallback_total).
             - name: VALKEY_URL
               value: redis://valkey:6379/2
+            # CAT-253: lake reads require query:reader (or super admin).
+            # off|audit|enforce (unset = audit). Switched to enforce 2026-11-29
+            # after a 24h audit with zero would-deny on flight and DuckDB.
+            - name: FLIGHT_LAKE_READ_GBAC
+              value: enforce
             # CAT-256: shared secret proving the API already rate-limited a
             # routed query (HMAC admission header); absent => flight always limits.
             - name: QUERY_ADMISSION_SECRET
