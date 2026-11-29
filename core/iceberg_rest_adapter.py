@@ -361,6 +361,18 @@ class IcebergRestAdapter:
         logger.debug(f"Using default S3 credentials for {namespace}")
         return config
 
+    def table_location(self, namespace: list[str], table: str) -> str:
+        """The table's base location (CAT-287 credential scoping).
+
+        Raises:
+            ValueError: table not found
+        """
+        identifier = ".".join([*namespace, table])
+        try:
+            return self.catalog.get_table(identifier, use_cache=True).location()
+        except Exception as e:
+            raise ValueError(f"Table not found: {identifier}") from e
+
     # =========================================================================
     # Config Endpoint
     # =========================================================================

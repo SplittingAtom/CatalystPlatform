@@ -601,3 +601,10 @@ class TestErrorEnvelope:
 
         with pytest.raises(NoSuchTableError):
             client_catalog.load_table((*NS, "definitely_missing"))
+
+    def test_501_credential_refresh_without_sts(self, server_url):
+        """CAT-287: loadCredentials exists but needs STS vending (off by default)."""
+        resp = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/any/credentials"
+        )
+        _assert_spec_error(resp, 501, "UnsupportedOperationException")

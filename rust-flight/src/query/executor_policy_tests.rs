@@ -91,7 +91,12 @@ async fn executor(salt: Option<&'static str>) -> super::QueryExecutor {
     ex.ctx.register_table("gate0_demo_customers", handle.clone()).unwrap();
     ex.registered_tables.lock().unwrap().insert(
         TABLE.to_string(),
-        TableEntry { metadata_location: "m1".into(), checked_at: Instant::now(), handle: Some(handle) },
+        TableEntry {
+            metadata_location: "m1".into(),
+            checked_at: Instant::now(),
+            handle: Some(handle),
+            credentials_expire_at_ms: None,
+        },
     );
     ex
 }
