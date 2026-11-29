@@ -734,7 +734,9 @@ def _ingest_from_api(config: dict[str, Any]):
     # Security: Validate URL to prevent SSRF
     source_url = validate_source_url(source_url)
 
-    headers = config.get("headers", {})
+    from core.ingestion_secrets import resolve_headers
+
+    headers = resolve_headers(config)
     json_path = config.get("json_path")
     timeout = config.get("timeout", 30)
 
