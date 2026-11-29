@@ -28,6 +28,14 @@ from core.iceberg_identifiers import identifier_error
 from core.permissions import authorize, parse_permission
 from core import iceberg_rest_cache as rest_cache
 from core.iceberg_rest_adapter import IcebergRestAdapter
+from core.sts_credentials import StsUnavailable
+from core.sts_session_policy import AccessMode
+from api.iceberg_sts_vending import (
+    LocationResolver,
+    apply_scoped_credentials,
+    strip_credential_keys,
+    sts_enabled,
+)
 from core.valkey_client import get_valkey_client
 from models.iceberg_rest import (
     CatalogConfigResponse,
@@ -208,11 +216,12 @@ def may_receive_storage_credentials(request: Request, table_id: Optional[str] = 
     return user_may_receive_credentials(user, table_id)
 
 
-# Iceberg REST response fields that carry storage credentials. config also
-# holds harmless keys (s3.endpoint, s3.region), which stay.
-_CREDENTIAL_CONFIG_KEYS = frozenset(
-    {"s3.access-key-id", "s3.secret-access-key", "s3.session-token", "token"}
-)
+def _strip_storage_credentials(payload: dict) -> dict:
+    """``payload`` without any credential material (new dict)."""
+    scrubbed = {k: v for k, v in payload.items() if k != "storage-credentials"}
+    if isinstance(payload.get("config"), dict):
+        scrubbed["config"] = strip_credential_keys(payload["config"])
+    return scrubbed
 
 
 def scrub_storage_credentials(
@@ -220,32 +229,67 @@ def scrub_storage_credentials(
 ) -> dict:
     """``payload`` without storage credentials unless the caller may have them.
 
-    Every route that answers with table data uses this (loadTable, create,
-    register, commit, scan planning), so no path vends what loadTable would
-    withhold (CAT-217). Returns a new dict; the input is not modified.
+    Every route that answers with table data goes through this decision
+    (loadTable, create, register, commit, scan planning), so no path vends
+    what loadTable would withhold (CAT-217). Returns a new dict; the input is
+    not modified.
     """
     if may_receive_storage_credentials(request, table_id):
         return payload
-    scrubbed = {k: v for k, v in payload.items() if k != "storage-credentials"}
-    if isinstance(payload.get("config"), dict):
-        scrubbed["config"] = {
-            k: v
-            for k, v in payload["config"].items()
-            if k not in _CREDENTIAL_CONFIG_KEYS and "secret" not in k
-        }
-    return scrubbed
+    return _strip_storage_credentials(payload)
+
+
+def _sts_unavailable(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail=_error_response(503, "ServiceUnavailableException", detail),
+    )
+
+
+def vend_storage_credentials(
+    request: Request,
+    payload: dict,
+    table_id: Optional[str],
+    mode: AccessMode,
+    location_resolver: Optional[LocationResolver] = None,
+) -> dict:
+    """The credential part of a table response (CAT-217 gate, then CAT-287 STS).
+
+    Callers that may not receive credentials get metadata only. With
+    ICEBERG_STS_ENABLED the static bucket keys are replaced by table-scoped
+    STS credentials; a mint failure never falls back to static keys: reads
+    answer 503, writes (already applied) answer metadata only so the client
+    does not retry a successful commit.
+    """
+    if not may_receive_storage_credentials(request, table_id):
+        return _strip_storage_credentials(payload)
+    try:
+        return apply_scoped_credentials(request, payload, mode, location_resolver)
+    except StsUnavailable as exc:
+        if mode is AccessMode.WRITE:
+            logger.warning("STS credentials unavailable after write on %s; "
+                           "answering without credentials: %s", table_id, exc)
+            return _strip_storage_credentials(payload)
+        raise _sts_unavailable(f"Storage credentials unavailable: {exc}")
 
 
 async def _table_response(
-    request: Request, payload: dict, namespace_list: list[str], table: str,
+    request: Request,
+    payload: dict,
+    namespace_list: list[str],
+    table: str,
+    mode: AccessMode = AccessMode.READ,
+    location_resolver: Optional[LocationResolver] = None,
 ) -> Response:
-    """JSON response for a table-returning route, credentials scrubbed.
+    """JSON response for a table-returning route, credentials vended per caller.
 
-    The vending decision may consult Shield and the flag store (blocking
-    I/O), so it runs off the event loop.
+    The vending decision may consult Shield, the flag store and MinIO STS
+    (blocking I/O), so it runs off the event loop.
     """
     table_id = ".".join([*namespace_list, table])
-    body = await asyncio.to_thread(scrub_storage_credentials, request, payload, table_id)
+    body = await asyncio.to_thread(
+        vend_storage_credentials, request, payload, table_id, mode, location_resolver,
+    )
     return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/json")
 
 
@@ -563,7 +607,9 @@ async def create_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.create_table(namespace_list, request)
-        return await _table_response(http_request, response_dict, namespace_list, request.name)
+        return await _table_response(
+            http_request, response_dict, namespace_list, request.name, AccessMode.WRITE,
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -621,7 +667,9 @@ async def register_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.register_table(namespace_list, request)
-        return await _table_response(http_request, response_dict, namespace_list, request.name)
+        return await _table_response(
+            http_request, response_dict, namespace_list, request.name, AccessMode.WRITE,
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -930,7 +978,9 @@ async def commit_table_update(
             namespace_list, table, request.model_dump(by_alias=True)
         )
         _invalidate_table_cache(namespace_str, table)
-        return await _table_response(http_request, response_dict, namespace_list, table)
+        return await _table_response(
+            http_request, response_dict, namespace_list, table, AccessMode.WRITE,
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -1013,7 +1063,10 @@ async def plan_table_scan(
 
     try:
         result = adapter.plan_table_scan(namespace_list, table, body)
-        return await _table_response(http_request, result, namespace_list, table)
+        return await _table_response(
+            http_request, result, namespace_list, table,
+            location_resolver=lambda: adapter.table_location(namespace_list, table),
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -1051,6 +1104,57 @@ async def fetch_scan_tasks(
             "Use POST .../plan which returns results inline.",
         ),
     )
+
+
+def _credentials_body(request: Request, namespace_list: list[str], table: str) -> dict:
+    """Body of loadCredentials (blocking: catalog, Shield, STS)."""
+    table_id = ".".join([*namespace_list, table])
+    if not may_receive_storage_credentials(request, table_id):
+        return {"storage-credentials": []}
+    adapter = get_adapter()
+    try:
+        location = adapter.table_location(namespace_list, table)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=404, detail=_error_response(404, "NoSuchTableException", str(e)),
+        )
+    base = adapter.resolve_s3_credentials(".".join(namespace_list), location)
+    payload = {"metadata": {"location": location}, "config": base}
+    try:
+        out = apply_scoped_credentials(request, payload, AccessMode.READ)
+    except StsUnavailable as exc:
+        raise _sts_unavailable(f"Storage credentials unavailable: {exc}")
+    if "storage-credentials" in out:
+        return {"storage-credentials": out["storage-credentials"]}
+    return {"storage-credentials": [{"prefix": location, "config": out["config"]}]}
+
+
+@router.get("/{prefix}/namespaces/{namespace}/tables/{table}/credentials")
+async def load_table_credentials(
+    request: Request,
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    table: str = Path(..., description="Table name"),
+    _auth: None = Depends(CATALOG_READ),
+) -> Response:
+    """Refresh vended storage credentials for a table (spec loadCredentials, CAT-287).
+
+    Available only with ICEBERG_STS_ENABLED: without STS there is nothing
+    short-lived to refresh, so the endpoint answers 501 and clients keep
+    using loadTable. Read-scoped; writers get write-scoped credentials from
+    the commit/create responses. Same caller gate as loadTable.
+    """
+    if not sts_enabled():
+        raise HTTPException(
+            status_code=501,
+            detail=_error_response(
+                501, "UnsupportedOperationException",
+                "Credential refresh requires STS credential vending",
+            ),
+        )
+    namespace_list = _parse_namespace(namespace)
+    body = await asyncio.to_thread(_credentials_body, request, namespace_list, table)
+    return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/json")
 
 
 # ============================================================================

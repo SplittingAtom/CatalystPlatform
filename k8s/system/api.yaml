@@ -167,6 +167,30 @@ spec:
                   key: salt
                   optional: true
 
+            # CAT-287: Iceberg REST vends table-scoped MinIO STS credentials
+            # instead of the static bucket keys. OFF until the owner-gated MinIO
+            # setup is done — see docs/security-wave/sts-runbook.md. With it on
+            # and the secret missing, external credential vending fails closed
+            # (503); flight-rust-catalog keeps static keys while listed below.
+            - name: ICEBERG_STS_ENABLED
+              value: "false"
+            - name: ICEBERG_STS_DURATION_SECONDS
+              value: "3600"
+            - name: ICEBERG_STS_STATIC_SERVICE_ACCOUNTS
+              value: "flight-rust-catalog"
+            - name: ICEBERG_STS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-sts-minio
+                  key: access-key
+                  optional: true
+            - name: ICEBERG_STS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-sts-minio
+                  key: secret-key
+                  optional: true
+
             # Auth
             - name: SUPABASE_URL
               value: "http://supabase-auth:9999"

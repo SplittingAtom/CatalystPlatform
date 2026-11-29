@@ -27,7 +27,10 @@ use std::time::Instant;
 
 use datafusion::catalog::TableProvider;
 
-use crate::query::refreshing_table::{needs_check, refresh_interval, RefreshingTable, TableEntry};
+use crate::query::refreshing_table::{
+    credentials_expire_at_ms, credentials_need_renewal, needs_check, now_unix_ms, refresh_interval,
+    RefreshingTable, TableEntry, CREDENTIAL_RENEWAL_MARGIN,
+};
 use std::sync::{Arc, Mutex};
 use tracing::{debug, info, warn};
 use url::Url;
@@ -700,6 +703,7 @@ impl QueryExecutor {
                     metadata_location: metadata_location.to_string(),
                     checked_at: Instant::now(),
                     handle,
+                    credentials_expire_at_ms: credentials_expire_at_ms(&table_response.config),
                 },
             );
         info!("Registered table: {}", table_id);
@@ -743,7 +747,8 @@ impl QueryExecutor {
     }
 
     /// Reload `table_id` from the catalog and swap in a new provider if its
-    /// metadata-location moved on.
+    /// metadata-location moved on, or if the vended STS credentials the
+    /// current provider holds are about to expire (CAT-287).
     async fn refresh_table(
         &self,
         table_id: &str,
@@ -761,7 +766,14 @@ impl QueryExecutor {
             .await
             .context("Failed to load table from catalog")?;
         let latest = table_response.metadata_location;
-        if latest == entry.metadata_location {
+        let latest_expiry = credentials_expire_at_ms(&table_response.config);
+        let renew = credentials_need_renewal(
+            entry.credentials_expire_at_ms,
+            latest_expiry,
+            now_unix_ms(),
+            CREDENTIAL_RENEWAL_MARGIN,
+        );
+        if latest == entry.metadata_location && !renew {
             return Ok(());
         }
         let provider = self
@@ -775,8 +787,9 @@ impl QueryExecutor {
             .get_mut(table_id)
         {
             current.metadata_location = latest.clone();
+            current.credentials_expire_at_ms = latest_expiry;
         }
-        info!("Refreshed table {} to {}", table_id, latest);
+        info!("Refreshed table {} to {} (credential renewal: {})", table_id, latest, renew);
         Ok(())
     }
 
