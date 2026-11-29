@@ -1186,6 +1186,25 @@ class Catalog:
             )
             raise
 
+    def list_table_metadata_locations(self) -> list[tuple[str, str]]:
+        """``(identifier, metadata_location)`` for every table in the catalog DB.
+
+        One query, no S3 reads. All tier catalogs share this database, so the
+        default catalog's engine sees every table (CAT-287 H1 overlap checks).
+        """
+        from pyiceberg.catalog.sql import IcebergTables
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+
+        stmt = select(
+            IcebergTables.table_namespace,
+            IcebergTables.table_name,
+            IcebergTables.metadata_location,
+        )
+        with Session(self.catalog.engine) as session:
+            rows = session.execute(stmt).all()
+        return [(f"{ns}.{name}", location) for ns, name, location in rows if location]
+
     def table_exists(self, table_identifier: str) -> bool:
         """Check if a table exists."""
         try:
