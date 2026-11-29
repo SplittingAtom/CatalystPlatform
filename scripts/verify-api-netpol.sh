@@ -21,17 +21,33 @@ cleanup() { $K delete ns "$PROBE_NS" --wait=false >/dev/null 2>&1;
 PODS=""
 trap cleanup EXIT
 
+# k3s's network-policy controller only adds a NEW pod to its rules a few
+# seconds after start, and it REJECTS denied traffic (connection refused)
+# rather than dropping it. So each probe retries for PROBE_WINDOW seconds:
+# any success = OK; refused/timeout for the whole window = BLOCKED.
+PROBE_WINDOW="${PROBE_WINDOW:-25}"
+PY_RETRY="def classify(attempt):
+    end = time.time() + $PROBE_WINDOW
+    last = ''
+    while time.time() < end:
+        try:
+            attempt(); return 'OK'
+        except Exception as e:
+            last = str(e)
+        time.sleep(2)
+    low = last.lower()
+    return 'BLOCKED' if ('refused' in low or 'timed out' in low or 'timeout' in low) else 'ERR ' + last"
+
 # probe <name> <namespace> <label-args...>  -> prints OK / BLOCKED
 probe() {
   local name=$1 ns=$2; shift 2
   [ "$ns" = "$NS" ] && PODS="$PODS $name"
   $K run "$name" -n "$ns" --restart=Never --rm -i --quiet --image="$IMAGE" \
     --image-pull-policy=IfNotPresent "$@" --command -- python -c \
-    "import urllib.request,sys
-try:
-    urllib.request.urlopen('$TARGET', timeout=5); print('OK')
-except Exception as e:
-    print('BLOCKED' if 'timed out' in str(e) or 'timeout' in str(e).lower() else 'ERR '+str(e))" \
+    "import urllib.request,time
+$PY_RETRY
+def attempt(): urllib.request.urlopen('$TARGET', timeout=5)
+print(classify(attempt))" \
     2>/dev/null | tail -1
 }
 
@@ -74,11 +90,10 @@ vprobe() { # <name> <namespace> <label-args...> -> OK / BLOCKED
   [ "$ns" = "$NS" ] && PODS="$PODS $name"
   $K run "$name" -n "$ns" --restart=Never --rm -i --quiet --image="$IMAGE" \
     --image-pull-policy=IfNotPresent "$@" --command -- python -c \
-    "import socket
-try:
-    socket.create_connection(('valkey.catalyst.svc.cluster.local',6379),timeout=5).close(); print('OK')
-except Exception as e:
-    print('BLOCKED' if 'timed out' in str(e) else 'ERR '+str(e))" 2>/dev/null | tail -1
+    "import socket,time
+$PY_RETRY
+def attempt(): socket.create_connection(('valkey.catalyst.svc.cluster.local',6379),timeout=5).close()
+print(classify(attempt))" 2>/dev/null | tail -1
 }
 expect "valkey<-flight-rust" OK "$(vprobe np-v-flight $NS --labels=app.kubernetes.io/name=flight-rust)"
 expect "valkey<-catalyst/unlabelled" BLOCKED "$(vprobe np-v-stranger $NS)"

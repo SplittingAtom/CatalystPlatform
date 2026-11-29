@@ -170,3 +170,38 @@ Rollback: `kubectl set image` to the recorded digests; `kubectl delete networkpo
 - REVIEW-wave5 lows: job errors on the events:scheduler stream; client-supplied pre-encrypted header
   values accepted; one unreadable catalog row would fail every REST create; commits may reference data
   files outside the table location.
+
+## Deployment record — final waves (2026-11-29)
+Owner decision: "approve the deployment" (2026-11-29). Built from 9df4699.
+
+| Deployment | New digest | Rollback digest |
+|---|---|---|
+| api, compute, scheduler-worker, duckdb-query | api `1637bbaa` | api `c75f13c1` |
+| flight-rust (manifest applied: + `VALKEY_URL`) | `ae30c21d` | `4bf33733` |
+
+Order used: api image `set image` on duckdb-query, api, scheduler-worker, compute (together) →
+`k8s/data/flight-rust.yaml` with the digest pinned → `valkey-networkpolicy.yaml` →
+`api-networkpolicy.yaml` → `scripts/verify-api-netpol.sh`. STS stays OFF
+(`ICEBERG_STS_ENABLED` defaults false; `catalyst-sts-minio` not created).
+
+Live verification:
+- Scheduler/ingest/Iceberg/Views/Logs over HTTP against catalyst-api: 12/12 (claude@ cannot
+  pause/update/delete another user's job; other users' executions without logs/output;
+  /ingest/schedule* need ingestion access; loadTable unchanged with STS off).
+- Flight: 4 queries 200, no token 401; limiter windows written to Valkey DB 2
+  (`flightqrl:{<user>}:m|h:*`); `flight_query_rate_fallback_total` 0. Lake-read mode still Audit.
+- NetworkPolicies: verify script 18/18 PASS (allowed callers OK, unlabelled / foreign-namespace /
+  label-spoof / component-only namespaces BLOCKED, Foundry workload namespace OK, Valkey allows
+  flight-rust and blocks unlabelled pods and workloads). Real callers re-checked: workspaces-bff,
+  workspaces-app, flight-rust, terminal and a live Foundry workload reach api:8000; compute and
+  serving are (correctly) denied — neither calls the api. Live Valkey clients after the policy:
+  api, compute, flight-rust, serving, catalyst-serving-router.
+- DuckDB suite 31/32: the one FAIL (CAT-95 "broken row-filter policy → POLICY_ERROR") is expected —
+  the orders policy it relied on was rewritten to deny-all on 2026-11-29, so it now returns 0 rows.
+- MCP tools/list, query_sql_readonly, file reads refused; Iceberg namespaces + loadTable 200;
+  BFF 200 with JWT / 401 without. No error lines in any rolled service except the suite's
+  deliberate refusals; all pods Ready.
+
+Fix made during deploy: `scripts/verify-api-netpol.sh` probes retry for 25 s. k3s's policy
+controller only admits a new pod a few seconds after start, and it rejects denied traffic
+(connection refused) rather than dropping it, so the first run reported every probe as ERR.
