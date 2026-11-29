@@ -104,3 +104,69 @@ Note: GET /views is 404 because `views_enabled` is off on live (pre-existing).
 
 Next: after ~24h of audit, check the would-deny counters, then flip
 `query_engine_gbac_enforced` + `FLIGHT_LAKE_READ_GBAC=enforce`.
+
+---
+
+# Final waves (2026-11-29) — gate report
+
+Owner decisions (2026-11-29): CAT-253 → enforce after the full 24h audit; orders policy →
+deny-all; all four follow-ups in scope; gate3 jobs deleted; foundry-mcp 8 MiB limit applied;
+Views turned on; api NetworkPolicy ships with Foundry workloads allowed; claude@ gets scheduler
+contributor; push + PR (owner merges); one approval gate before live/MinIO.
+
+## Already applied live (no gate, owner-approved)
+- `row-filter-region` filter → `false`: non-admins get 0 rows from sales.*.orders (no error) on both engines.
+- gate3-ledger, gate3-watermark, gate3-hawin job definitions deleted.
+- Flag `views_enabled` created (it never existed) and enabled; GET/POST /views verified as claude@.
+- foundry-mcp `MCP_MAX_REQUEST_BODY_BYTES=8388608`.
+- Group "AI Test Automation" (claude@, scheduler:contributor) — inert until CAT-284 deploys.
+
+## Code (branch head after merges of fix/sec-{i,j,k,l,m,n,o}-*)
+| Ticket | Change |
+|---|---|
+| CAT-284 | Every /scheduler route needs scheduler reader/contributor/admin; contributors mutate only their own jobs; python-script, internal-job-type and ownerless-job checks on every mutation; /ingest/schedule* and fusion compaction setup go through the same checked create; source-API `headers` stored in the encrypted envelope and masked in responses; other users' execution output/logs/errors hidden |
+| CAT-285 | NetworkPolicy `api`: only Traefik, Prometheus, platform services, demo CronJobs and Foundry workload namespaces (component=workspace AND managed-by=catalyst-compute); blocks Kobe and every other namespace |
+| CAT-285/M1 | NetworkPolicy `valkey`: only the catalyst services that use it (live client list) |
+| CAT-286 | rust-flight per-principal limit counted in Valkey (DB 2, `flightqrl:`), atomic Lua sliding window; 50 ms timeout → per-replica fallback + `flight_query_rate_fallback_total` |
+| CAT-287 | Iceberg REST STS credentials scoped to the table prefix behind `ICEBERG_STS_ENABLED` (default OFF = unchanged); always-on location rules: no warehouse-root or overlapping table locations, no `set-location` / out-of-location `write.*.path`, register checks the declared location; static-key exemption keyed on service-account id |
+
+## Evidence
+- Unit: Python 4680, conformance 37, Rust 209 (+1 ignored Valkey integration), Go ok.
+- Reviews: REVIEW-wave4 (0 critical, 2 high, 5 medium, 8 low) → all fixed; REVIEW-wave5 verified every
+  fix, no new high/critical; its new ownerless-job finding fixed (7da72b8); remaining lows below.
+- Canary (live auth + data, no Service): scheduler/ingest/Iceberg/views/logs 12/12 via in-pod TestClient
+  (no second cron poller); flight limit shared across 2 replicas (3 allowed, then 429 on both pods);
+  Valkey unreachable → queries keep working (~19 ms) on per-replica limits; masks still hold.
+- Live tables: 284 Iceberg tables all satisfy the new location rules (read-only check).
+- STS probe: MinIO STS answers, but the bucket keys cannot sign AssumeRole → needs the dedicated user (runbook).
+
+## Behaviour changes
+- Scheduler: only super admins, scheduler-role holders and claude@ (group) keep access; every Viewer loses
+  it (the UI already hides the tab). Contributors cannot touch others' jobs; readers no longer see others'
+  execution logs/output. Fusion compaction setup needs scheduler contributor.
+- Flight: 20/min, 200/h per user is now real across the 3 replicas (was ~3x).
+- Pods outside the allow-lists can no longer reach api:8000 or Valkey.
+- Iceberg REST: creating/registering a table at the warehouse root or overlapping another table, and
+  `set-location` commits, return 400 (re-using a renamed table's name at its old path too).
+- With STS switched on later: external callers get 15–60 min table-scoped keys; appends get write
+  creds on loadTable for catalog:write holders; flight-rust-catalog keeps static keys (phase 2).
+
+## Deploy runbook (after approval)
+1. Build api + flight-rust from the branch head; record rollback digests (current live: api `c75f13c1`,
+   flight-rust `4bf33733`).
+2. Roll api image: duckdb-query, api, scheduler-worker, compute together (worker must read header envelopes).
+3. Apply `k8s/data/flight-rust.yaml` with the digest (adds VALKEY_URL).
+4. Apply `k8s/data/valkey-networkpolicy.yaml`, then `k8s/system/api-networkpolicy.yaml`; run
+   `scripts/verify-api-netpol.sh`; watch api/valkey client errors for 15 min.
+5. Verify: in-pod scheduler canary, flight limit at 20/min across replicas, DuckDB suite, MCP/Iceberg/BFF smoke.
+6. STS stays OFF. Enabling = owner runs docs/security-wave/sts-runbook.md on MinIO, creates
+   `catalyst-sts-minio`, then flip `ICEBERG_STS_ENABLED` (separate approval).
+Rollback: `kubectl set image` to the recorded digests; `kubectl delete networkpolicy api valkey -n catalyst`.
+
+## Follow-ups (not in this wave)
+- Enable STS (MinIO setup) and phase 2 for flight-rust-catalog; rotate the static bucket key after.
+- Point Foundry runtimes at a Traefik-fronted api host, then drop the workload rule from the api policy.
+- Valkey auth/ACL (7.2 has only the passwordless default user); RBAC on namespace labels.
+- REVIEW-wave5 lows: job errors on the events:scheduler stream; client-supplied pre-encrypted header
+  values accepted; one unreadable catalog row would fail every REST create; commits may reference data
+  files outside the table location.
