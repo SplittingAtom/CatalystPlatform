@@ -171,13 +171,15 @@ spec:
             # instead of the static bucket keys. OFF until the owner-gated MinIO
             # setup is done — see docs/security-wave/sts-runbook.md. With it on
             # and the secret missing, external credential vending fails closed
-            # (503); flight-rust-catalog keeps static keys while listed below.
+            # (503); flight-rust-catalog keeps static keys while its service-account
+            # ID is listed below (ids, not names: names are user-admin editable).
+            # Duration minimum 1800 s (lower values are raised to 1800).
             - name: ICEBERG_STS_ENABLED
               value: "false"
             - name: ICEBERG_STS_DURATION_SECONDS
               value: "3600"
-            - name: ICEBERG_STS_STATIC_SERVICE_ACCOUNTS
-              value: "flight-rust-catalog"
+            - name: ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS
+              value: "a947cfa9-dc92-4148-9de4-89c8dcabbe61"  # flight-rust-catalog
             - name: ICEBERG_STS_ACCESS_KEY
               valueFrom:
                 secretKeyRef:

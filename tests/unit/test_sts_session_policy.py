@@ -68,7 +68,14 @@ class TestPolicy:
         lst = policy["Statement"][1]
         assert lst["Resource"] == ["arn:aws:s3:::catalyst"]
         assert lst["Condition"] == {"StringLike": {"s3:prefix": [
-            "warehouse/mlb/batting", "warehouse/mlb/batting/*"]}}
+            "warehouse/mlb/batting/", "warehouse/mlb/batting/*"]}}
+
+    def test_list_prefix_never_matches_sibling_tables(self):
+        """L1: the bare prefix (no slash) would list ``batting_other/`` keys."""
+        policy = build_session_policy(table_scope(LOC), AccessMode.READ)
+        values = policy["Statement"][1]["Condition"]["StringLike"]["s3:prefix"]
+        assert "warehouse/mlb/batting" not in values
+        assert all(v.startswith("warehouse/mlb/batting/") for v in values)
 
     def test_read_policy_never_writes(self):
         policy = build_session_policy(table_scope(LOC), AccessMode.READ)

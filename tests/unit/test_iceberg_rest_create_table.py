@@ -37,6 +37,9 @@ from models.iceberg_rest import (
 def adapter():
     """Create an IcebergRestAdapter with mocked catalog and storage repo."""
     mock_catalog = MagicMock()
+    # No tier bucket: the warehouse root comes from settings (CAT-287 H1
+    # location checks need a real root string).
+    mock_catalog.resolve_bucket_for_tier.return_value = None
     a = IcebergRestAdapter(catalog=mock_catalog)
 
     # Mock storage resolution

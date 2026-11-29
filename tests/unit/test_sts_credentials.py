@@ -6,6 +6,8 @@ import pytest
 
 from core.sts_credentials import (
     DEFAULT_DURATION_SECONDS,
+    FLIGHT_RENEWAL_MARGIN_SECONDS,
+    MIN_EFFECTIVE_DURATION_SECONDS,
     StsCredentials,
     StsCredentialVendor,
     StsSettings,
@@ -15,6 +17,8 @@ from core.sts_session_policy import AccessMode, table_scope
 
 LOC = "s3://catalyst/warehouse/mlb/batting"
 ENDPOINT = "http://minio:9000"
+SA_ID = "a947cfa9-dc92-4148-9de4-89c8dcabbe61"
+SA_ID2 = "11111111-2222-3333-4444-555555555555"
 
 
 class FakeSts:
@@ -48,7 +52,7 @@ class Clock:
 def _settings(**over):
     base = dict(enabled=True, access_key="sts-user", secret_key="sts-secret",
                 endpoint=None, region="us-east-1", duration_seconds=3600,
-                static_service_accounts=frozenset())
+                static_service_account_ids=frozenset())
     base.update(over)
     return StsSettings(**base)
 
@@ -72,18 +76,32 @@ class TestSettings:
     def test_enabled_parsing(self):
         s = StsSettings.from_env({
             "ICEBERG_STS_ENABLED": "true", "ICEBERG_STS_ACCESS_KEY": "a",
-            "ICEBERG_STS_SECRET_KEY": "b", "ICEBERG_STS_DURATION_SECONDS": "900",
-            "ICEBERG_STS_STATIC_SERVICE_ACCOUNTS": "flight-rust-catalog, other ,",
+            "ICEBERG_STS_SECRET_KEY": "b", "ICEBERG_STS_DURATION_SECONDS": "1800",
+            "ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS": f"{SA_ID.upper()}, {SA_ID2} ,",
             "ICEBERG_STS_ENDPOINT": "http://minio:9000/",
         })
-        assert s.enabled and s.duration_seconds == 900
-        assert s.static_service_accounts == frozenset({"flight-rust-catalog", "other"})
+        assert s.enabled and s.duration_seconds == 1800
+        assert s.static_service_account_ids == frozenset({SA_ID, SA_ID2})
         assert s.endpoint == "http://minio:9000"
+
+    def test_exemption_ignores_display_names(self):
+        """L3: names are user_management-editable; only account ids exempt."""
+        s = StsSettings.from_env({
+            "ICEBERG_STS_STATIC_SERVICE_ACCOUNTS": "flight-rust-catalog",
+            "ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS": "flight-rust-catalog,not-a-uuid",
+        })
+        assert s.static_service_account_ids == frozenset()
 
     @pytest.mark.parametrize("raw", ["abc", "100", "999999", "-5", ""])
     def test_bad_duration_falls_back_to_default(self, raw):
         s = StsSettings.from_env({"ICEBERG_STS_DURATION_SECONDS": raw})
         assert s.duration_seconds == DEFAULT_DURATION_SECONDS
+
+    @pytest.mark.parametrize("raw", ["900", "1200", "1799"])
+    def test_short_duration_raised_to_minimum(self, raw):
+        """L4: below 30 min, flight's 10 min renewal window could see stale creds."""
+        s = StsSettings.from_env({"ICEBERG_STS_DURATION_SECONDS": raw})
+        assert s.duration_seconds == MIN_EFFECTIVE_DURATION_SECONDS == 1800
 
     def test_repr_hides_secret(self):
         assert "sts-secret" not in repr(_settings())
@@ -163,8 +181,15 @@ class TestCache:
         assert len(fake.calls) == 1
 
     def test_margin_leaves_usable_lifetime(self):
-        vendor, _, _ = _vendor(_settings(duration_seconds=900))
-        assert 60 <= vendor.refresh_margin_seconds < 900
+        vendor, _, _ = _vendor(_settings(duration_seconds=1800))
+        assert vendor.refresh_margin_seconds < 1800
+
+    @pytest.mark.parametrize("duration", [1800, 3600, 43200])
+    def test_margin_covers_flight_renewal_window(self, duration):
+        """L4: every vended credential outlives flight's 600 s renewal margin
+        plus its catalog re-check interval, so a renewal always finds new creds."""
+        vendor, _, _ = _vendor(_settings(duration_seconds=duration))
+        assert vendor.refresh_margin_seconds >= FLIGHT_RENEWAL_MARGIN_SECONDS + 300
 
     def test_bounded_size(self):
         vendor, _, _ = _vendor(max_entries=2)

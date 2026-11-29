@@ -26,6 +26,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional, Protocol
 
@@ -36,7 +37,16 @@ logger = logging.getLogger(__name__)
 DEFAULT_DURATION_SECONDS = 3600
 MIN_DURATION_SECONDS = 900  # MinIO / AWS minimum for AssumeRole
 MAX_DURATION_SECONDS = 43200
-MIN_REFRESH_MARGIN_SECONDS = 60
+# Rust Flight renews a table's provider when its credentials have less than
+# this left (rust-flight/src/query/refreshing_table.rs CREDENTIAL_RENEWAL_MARGIN).
+FLIGHT_RENEWAL_MARGIN_SECONDS = 600
+# Never vend credentials with less than this left: flight's renewal window
+# plus slack for its catalog re-check interval (L4). A renewing flight then
+# always gets credentials newer than the ones it holds.
+MIN_REFRESH_MARGIN_SECONDS = FLIGHT_RENEWAL_MARGIN_SECONDS + 300
+# Shorter lifetimes leave too little between the refresh margin and expiry;
+# configured values in [MIN_DURATION_SECONDS, this) are raised to it (L4).
+MIN_EFFECTIVE_DURATION_SECONDS = 2 * MIN_REFRESH_MARGIN_SECONDS
 DEFAULT_MAX_ENTRIES = 1024
 _TRUE = frozenset({"1", "true", "yes", "on"})
 
@@ -58,13 +68,27 @@ def _parse_duration(raw: Optional[str]) -> int:
         value = int((raw or "").strip())
     except ValueError:
         return DEFAULT_DURATION_SECONDS
-    if MIN_DURATION_SECONDS <= value <= MAX_DURATION_SECONDS:
-        return value
-    return DEFAULT_DURATION_SECONDS
+    if not MIN_DURATION_SECONDS <= value <= MAX_DURATION_SECONDS:
+        return DEFAULT_DURATION_SECONDS
+    if value < MIN_EFFECTIVE_DURATION_SECONDS:
+        logger.warning("ICEBERG_STS_DURATION_SECONDS=%d is below the %d s minimum; using %d",
+                       value, MIN_EFFECTIVE_DURATION_SECONDS, MIN_EFFECTIVE_DURATION_SECONDS)
+        return MIN_EFFECTIVE_DURATION_SECONDS
+    return value
 
 
-def _parse_names(raw: Optional[str]) -> frozenset[str]:
-    return frozenset(n.strip() for n in (raw or "").split(",") if n.strip())
+def _parse_account_ids(raw: Optional[str]) -> frozenset[str]:
+    """Service-account ids (UUIDs, lower-cased); anything else is dropped (L3)."""
+    ids = set()
+    for item in (raw or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            ids.add(str(uuid.UUID(item)))
+        except ValueError:
+            logger.warning("Ignoring non-UUID entry in ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS")
+    return frozenset(ids)
 
 
 @dataclass(frozen=True)
@@ -75,11 +99,15 @@ class StsSettings:
     endpoint: Optional[str]
     region: str
     duration_seconds: int
-    static_service_accounts: frozenset[str]
+    # Service-account ids (not names: names are editable by user admins, L3).
+    static_service_account_ids: frozenset[str]
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "StsSettings":
         endpoint = (env.get("ICEBERG_STS_ENDPOINT") or "").strip().rstrip("/") or None
+        if (env.get("ICEBERG_STS_STATIC_SERVICE_ACCOUNTS") or "").strip():
+            logger.warning("ICEBERG_STS_STATIC_SERVICE_ACCOUNTS (names) is ignored; "
+                           "set ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS")
         return cls(
             enabled=(env.get("ICEBERG_STS_ENABLED") or "").strip().lower() in _TRUE,
             access_key=(env.get("ICEBERG_STS_ACCESS_KEY") or "").strip() or None,
@@ -87,7 +115,8 @@ class StsSettings:
             endpoint=endpoint,
             region=(env.get("ICEBERG_STS_REGION") or "").strip() or "us-east-1",
             duration_seconds=_parse_duration(env.get("ICEBERG_STS_DURATION_SECONDS")),
-            static_service_accounts=_parse_names(env.get("ICEBERG_STS_STATIC_SERVICE_ACCOUNTS")),
+            static_service_account_ids=_parse_account_ids(
+                env.get("ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS")),
         )
 
 
