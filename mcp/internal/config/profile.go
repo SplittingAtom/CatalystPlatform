@@ -8,11 +8,11 @@ const (
 	// catalystFlightBaseURL is rust-flight's HTTP API (DataFusion), the
 	// upstream of query_sql_datafusion.
 	catalystFlightBaseURL = "http://flight-rust:8817"
-	catalystPort         = 8819
-	catalystHealthPath   = "/health"
-	foundryProxyBaseURL  = "http://compute:8000"
-	foundryPort          = 8820
-	foundryHealthPath    = "/healthz"
+	catalystPort          = 8819
+	catalystHealthPath    = "/health"
+	foundryProxyBaseURL   = "http://compute:8000"
+	foundryPort           = 8820
+	foundryHealthPath     = "/healthz"
 	// foundryIntrospectURL is the API's: the compute service the foundry
 	// binary proxies does not serve /auth/introspect.
 	foundryIntrospectURL = "http://api:8000" + defaultIntrospectPath
