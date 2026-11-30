@@ -10,6 +10,7 @@ import httpx
 from config.settings import get_app_db_uri
 from core import event_types
 from core.event_publishers import publish_workload_event
+from core.reactor_endpoint import ReactorEndpointError, validate_reactor_endpoint
 from core.reactor_repository import ReactorRepository
 from models.reactor import (
     Reactor,
@@ -230,6 +231,11 @@ class WorkloadDispatcher:
             callback_url=f"{self._callback_base_url}/reactors/callback",
             api_token=reactor.api_token or "",
         )
+
+        try:
+            validate_reactor_endpoint(reactor.endpoint)
+        except ReactorEndpointError as e:
+            raise DispatchError(f"Reactor endpoint refused: {e}")
 
         # Send to reactor
         client = await self._get_http_client()

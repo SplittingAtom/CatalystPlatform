@@ -1,0 +1,81 @@
+{
+  "engine": "datafusion",
+  "mix": "light",
+  "step_seconds": 180,
+  "steps": [
+    1,
+    4,
+    8,
+    16,
+    32
+  ],
+  "started_at": "2026-11-27T07:42:15.136Z",
+  "finished_at": "2026-11-27T07:58:15.542Z",
+  "rows": [
+    {
+      "vus": 1,
+      "ok": 1996,
+      "req_per_s": 11.089,
+      "p50_ms": 89.0925,
+      "p95_ms": 125.24999999999999,
+      "p99_ms": 184.86994999999996,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 4,
+      "ok": 6611,
+      "req_per_s": 36.728,
+      "p50_ms": 108,
+      "p95_ms": 155.607,
+      "p99_ms": 221.4902,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 8,
+      "ok": 8629,
+      "req_per_s": 47.939,
+      "p50_ms": 165.432,
+      "p95_ms": 244.84919999999997,
+      "p99_ms": 307.33743999999996,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 16,
+      "ok": 8952,
+      "req_per_s": 49.733,
+      "p50_ms": 317.8845,
+      "p95_ms": 477.21315,
+      "p99_ms": 553.86396,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    },
+    {
+      "vus": 32,
+      "ok": 8806,
+      "req_per_s": 48.922,
+      "p50_ms": 648.6925,
+      "p95_ms": 974.54225,
+      "p99_ms": 1120.8848999999998,
+      "failed_rate": 0,
+      "err_429": 0,
+      "err_5xx": 0,
+      "err_timeout": 0,
+      "err_other": 0
+    }
+  ]
+}

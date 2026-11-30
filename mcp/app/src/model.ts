@@ -47,6 +47,7 @@ export const TOOLS = {
   preview: "preview_table",
   picker: "open_lakehouse_picker",
   query: "query_sql_readonly",
+  queryDataFusion: "query_sql_datafusion",
   lakeQuery: "open_lake_query",
 } as const;
 

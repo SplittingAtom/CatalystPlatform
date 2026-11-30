@@ -8,10 +8,14 @@ import logging
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from api.lake_read_gate import require_lake_read
 from api.middleware.auth import get_current_user
+from api.query_errors import query_http_error
 from config.settings import get_app_db_uri, get_catalog_db_uri
+from core.sql_guard import ForbiddenStatement
+from core.view_access import ViewNameConflict
 from core.views_repository import ViewsRepository
 from models.auth import CurrentUser
 from models.views import (
@@ -194,7 +198,6 @@ def list_views(
     return repo.list_views(filters, get_view_user_id(user))
 
 
-@router.post("", response_model=View, status_code=201)
 def _invalidate_view_metadata_cache() -> None:
     """Best-effort: drop the query hot path's cached view list so a create/update/
     delete is visible in this worker immediately (the short metadata-cache TTL
@@ -209,12 +212,21 @@ def _invalidate_view_metadata_cache() -> None:
         logger.debug(f"view metadata cache invalidation skipped: {cache_err}")
 
 
+@router.post("", response_model=View, status_code=201)
 def create_view(
     view: ViewCreate,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_views_enabled),
 ):
-    """Create a new view."""
+    """Create a new view.
+
+    Schema inference reads lake data, so it is gated like a query (CAT-253)
+    and runs with the caller's Shield policies applied (H2).
+    """
+    from core.data_policies.principal import resolver_for_user
+
+    require_lake_read(request)
     repo = get_repository()
 
     # Validate group visibility
@@ -226,9 +238,15 @@ def create_view(
             )
 
     try:
-        created = repo.create_view(view, get_view_user_id(user))
+        created = repo.create_view(
+            view, get_view_user_id(user), policy_resolver=resolver_for_user(user),
+        )
         _invalidate_view_metadata_cache()
         return created
+    except ViewNameConflict as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ForbiddenStatement as e:
+        raise query_http_error(e, "view create") from e
     except Exception as e:
         # Handle duplicate view name
         if "unique_view_identifier" in str(e).lower() or "duplicate" in str(e).lower():
@@ -259,11 +277,19 @@ def get_view(
 def update_view(
     view_id: UUID,
     update: ViewUpdate,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_views_enabled),
 ):
-    """Update a view (owner only). Creates a new version if SQL changed."""
+    """Update a view (owner only). Creates a new version if SQL changed.
+
+    Changed SQL is re-inferred as the caller, behind the lake gate (H2).
+    """
+    from core.data_policies.principal import resolver_for_user
+
     repo = get_repository()
+    if update.sql is not None:
+        require_lake_read(request)
 
     # Validate group visibility
     if update.visibility == ViewVisibility.GROUP:
@@ -273,7 +299,12 @@ def update_view(
                 detail="At least one group_id required when visibility is 'group'",
             )
 
-    view = repo.update_view(view_id, update, get_view_user_id(user))
+    try:
+        view = repo.update_view(
+            view_id, update, get_view_user_id(user), policy_resolver=resolver_for_user(user),
+        )
+    except ForbiddenStatement as e:
+        raise query_http_error(e, "view update") from e
     if not view:
         raise HTTPException(
             status_code=404,
@@ -375,19 +406,33 @@ def get_view_schema(
 @router.get("/{view_id}/data")
 def get_view_data(
     view_id: UUID,
+    request: Request,
     limit: int = Query(1000, ge=1, le=10000, description="Row limit for preview"),
     user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_views_enabled),
 ):
-    """Execute view and return data preview."""
+    """Execute view and return data preview.
+
+    Same enforcement as /query/sql (H2): the CAT-253 lake-read gate, then the
+    view SQL runs with the CALLER's Shield denials, row filters and masks
+    applied at table registration. Errors use the query error envelope.
+    """
+    from core.data_policies.principal import resolver_for_user
+
+    require_lake_read(request)
     repo = get_repository()
 
     try:
-        return repo.execute_view(view_id, get_view_user_id(user), limit)
+        return repo.execute_view(
+            view_id, get_view_user_id(user), limit,
+            policy_resolver=resolver_for_user(user),
+        )
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        if "not found or access denied" in str(e):
+            raise HTTPException(status_code=404, detail=str(e))
+        raise query_http_error(e, "view execution") from e
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to execute view: {e}")
+        raise query_http_error(e, "view execution") from e
 
 
 # ============================================================================

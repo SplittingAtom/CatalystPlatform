@@ -1,4 +1,9 @@
-"""Row-level filtering: inject WHERE clauses into SQL before execution."""
+"""Row-level filtering by SQL-text rewrite — NOT an enforcement mechanism.
+
+Deprecated (CAT-216): DuckDB queries apply Shield row filters at table
+registration (core.data_policies.enforcement). The regex rewrite below misses
+comma joins and other shapes; kept only for legacy callers/tests.
+"""
 
 import re
 from typing import Sequence

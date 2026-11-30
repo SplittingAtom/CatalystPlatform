@@ -112,10 +112,16 @@ class TestValidateToken:
     def test_token_without_audience_still_validates(self, provider):
         assert provider.validate_token(_token(aud=None)).active
 
-    def test_wrong_audience_is_accepted_like_legacy_client(self, provider):
-        # Legacy SupabaseClient behaviour: GoTrue may omit/alter aud, so the
-        # signature is what matters. Pinned so the refactor is behaviour-neutral.
-        assert provider.validate_token(_token(aud="other")).active
+    def test_wrong_audience_is_rejected(self, provider):
+        # CAT-202: aud present and != "authenticated" must not be accepted.
+        result = provider.validate_token(_token(aud="other"))
+        assert result.status is TokenStatus.INVALID and not result.active
+
+    @pytest.mark.parametrize("empty_aud", ["", [], None])
+    def test_present_but_empty_audience_is_rejected(self, provider, empty_aud):
+        # L1: only an ABSENT aud may fall back; "", [] and null are present.
+        result = provider.validate_token(_token(claims={"aud": empty_aud}))
+        assert result.status is TokenStatus.INVALID and not result.active
 
     def test_expired_token_reports_expired(self, provider):
         now = int(time.time())
@@ -333,3 +339,53 @@ def test_random_uuid_is_accepted_as_external_id(provider):
     assert _as_uuid(str(value)) == value
     assert _as_uuid(value) == value
     assert _as_uuid("nope") is None
+
+
+class TestEmailVerifiedMapping:
+    """CAT-203: only top-level provider claims count, never user_metadata."""
+
+    def test_default_token_is_not_asserted_verified(self, provider):
+        assert provider.validate_token(_token(email="a@b.c")).email_verified is False
+
+    def test_top_level_email_verified_claim(self, provider):
+        assert provider.validate_token(_token(email_verified=True)).email_verified is True
+
+    def test_email_confirmed_at_claim(self, provider):
+        assert provider.validate_token(_token(email_confirmed_at="2026-01-01T00:00:00Z")).email_verified
+
+    def test_user_metadata_email_verified_is_ignored(self, provider):
+        # user_metadata is user-writable in GoTrue -> must not be trusted.
+        token = _token(user_metadata={"email_verified": True})
+        assert provider.validate_token(token).email_verified is False
+
+    def test_admin_record_confirmation_maps_to_identity(self):
+        from core.identity.supabase_provider import _identity_from_record
+        rec = {"id": USER_ID, "email": "a@b.c", "email_confirmed_at": "2026-01-01T00:00:00Z"}
+        assert _identity_from_record(rec).email_verified is True
+        assert _identity_from_record({"id": USER_ID, "email": "a@b.c"}).email_verified is False
+
+
+class TestSignupPosture:
+    """L5: CAT-203 linking trusts email_confirmed_at, so autoconfirm must be visible."""
+
+    async def test_autoconfirm_on_is_reported_and_warned(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", json={"mailer_autoconfirm": True, "disable_signup": True})
+        posture = await provider.signup_posture()
+        assert posture["autoconfirm"] is True and posture["signup_disabled"] is True
+        assert any("CAT-203" in w for w in posture["warnings"])
+
+    async def test_open_signup_is_warned(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", json={"mailer_autoconfirm": False, "disable_signup": False})
+        posture = await provider.signup_posture()
+        assert posture["autoconfirm"] is False
+        assert any("signup" in w.lower() for w in posture["warnings"])
+
+    async def test_safe_posture_has_no_warnings(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", json={"mailer_autoconfirm": False, "disable_signup": True})
+        assert (await provider.signup_posture())["warnings"] == []
+
+    async def test_unreachable_or_odd_settings_are_unknown_not_safe(self, gotrue, provider):
+        gotrue.reply("GET", "/settings", status=500, json={})
+        posture = await provider.signup_posture()
+        assert posture["autoconfirm"] is None
+        assert posture["warnings"]  # unknown posture must be surfaced

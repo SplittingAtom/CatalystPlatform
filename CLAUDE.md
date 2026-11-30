@@ -341,6 +341,11 @@ sudo kubectl rollout status deployment/compute -n catalyst
 #   sudo docker build -f ui/Dockerfile <build-args...> -t localhost:30500/catalyst/ui:latest .
 sudo kubectl rollout restart deployment/ui -n catalyst
 
+# flight-rust is ALSO digest-pinned and runs 3–6 replicas under an HPA (CAT-258).
+# Build context is ./rust-flight; deploy with
+#   sudo kubectl set image deployment/flight-rust flight-rust=localhost:30500/catalyst/flight-rust@sha256:<digest> -n catalyst
+# Never `kubectl apply` k8s/data/flight-rust.yaml as-is: its image is :latest —
+# substitute the live digest first (sed) or the apply reverts the image.
 # Other images: shield (./shield), flight-rust (-f rust-flight/Dockerfile),
 # terminal (-f docker/terminal/Dockerfile)
 ```

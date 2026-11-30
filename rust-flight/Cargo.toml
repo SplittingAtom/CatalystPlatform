@@ -31,6 +31,9 @@ url = "2"
 # Async runtime
 tokio = { version = "1", features = ["full", "rt-multi-thread", "macros"] }
 tokio-stream = "0.1"
+async-trait = "0.1"
+moka = { version = "0.12", features = ["future"] }
+typetag = "0.2"
 futures = "0.3"
 async-stream = "0.3"
 
@@ -66,6 +69,10 @@ thiserror = "2"
 
 # Hashing (for column masking)
 sha2 = "0.10"
+# Shared (Valkey) rate-limit counters (CAT-286)
+redis = { version = "0.32", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
+# Constant-time comparison for admission tokens (CAT-256)
+subtle = "2"
 
 # SQL parsing (for table reference extraction; matches DataFusion 53's version
 # so the build carries a single sqlparser copy)

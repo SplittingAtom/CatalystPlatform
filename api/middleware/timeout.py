@@ -106,6 +106,14 @@ class TimeoutConfig:
         return self.default_timeout
 
 
+def _timeout_detail(path: str, timeout: float) -> str:
+    if path.startswith("/query"):
+        from api.query_errors import TIMEOUT_MESSAGE
+
+        return TIMEOUT_MESSAGE.format(seconds=timeout)
+    return f"Request timed out after {timeout} seconds"
+
+
 class TimeoutMiddleware(BaseHTTPMiddleware):
     """Middleware that enforces request timeouts.
 
@@ -165,7 +173,8 @@ class TimeoutMiddleware(BaseHTTPMiddleware):
             return JSONResponse(
                 status_code=504,
                 content={
-                    "detail": f"Request timed out after {timeout} seconds",
+                    "detail": _timeout_detail(request.url.path, timeout),
+                    "error_code": "TIMEOUT",  # query error envelope (CAT-97)
                     "error": "gateway_timeout",
                     "path": request.url.path,
                     "timeout_seconds": timeout,

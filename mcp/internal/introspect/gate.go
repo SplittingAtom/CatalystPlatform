@@ -2,10 +2,13 @@ package introspect
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/auth"
 )
@@ -114,7 +117,7 @@ func (g *Gate) introspect(r *http.Request, cred auth.Credential) (Principal, err
 	default:
 		return Principal{}, errBusy
 	}
-	res, err := g.client.Introspect(r.Context(), cred, forwardedFor(r))
+	res, err := g.client.Introspect(r.Context(), cred, forwardedFor(r, g.client.EdgeSecret()))
 	if err != nil {
 		return Principal{}, err
 	}
@@ -154,15 +157,34 @@ func unauthorized(w http.ResponseWriter) {
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
 }
 
-// forwardedFor appends this hop's peer to any inbound X-Forwarded-For, so
-// the API's first entry is the end client as Traefik reported it.
-func forwardedFor(r *http.Request) string {
+// EdgeHeader is set by Traefik (overwriting any client value) to the shared
+// edge secret on public routes.
+const EdgeHeader = "X-Catalyst-Edge"
+
+// forwardedFor resolves the end client's IP (CAT-204). The inbound
+// X-Forwarded-For is honoured only when X-Catalyst-Edge matches the configured
+// secret (constant-time); then the RIGHT-most hop is the client, since Traefik
+// appends the real peer and hops to its left are caller-supplied. Otherwise
+// (or when the chain is garbled) it is this hop's transport peer. A single IP
+// is returned, never a client-supplied chain.
+func forwardedFor(r *http.Request, edgeSecret string) string {
 	peer := r.RemoteAddr
 	if host, _, err := net.SplitHostPort(peer); err == nil {
 		peer = host
 	}
-	if inbound := r.Header.Get("X-Forwarded-For"); inbound != "" {
-		return inbound + ", " + peer
+	presented := r.Header.Get(EdgeHeader)
+	if edgeSecret == "" || presented == "" ||
+		subtle.ConstantTimeCompare([]byte(presented), []byte(edgeSecret)) != 1 {
+		return peer
+	}
+	inbound := r.Header.Get("X-Forwarded-For")
+	if inbound == "" {
+		return peer
+	}
+	hops := strings.Split(inbound, ",")
+	last := strings.TrimSpace(hops[len(hops)-1])
+	if ip, err := netip.ParseAddr(last); err == nil {
+		return ip.String()
 	}
 	return peer
 }

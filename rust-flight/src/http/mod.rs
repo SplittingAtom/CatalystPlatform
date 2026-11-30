@@ -18,17 +18,28 @@ use tower_http::cors::CorsLayer;
 use tracing::{debug, error, info, warn};
 
 use arrow::array::Array;
+use arrow::record_batch::RecordBatch;
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
-use crate::flight::introspection::{client_ip, Credential};
+use crate::flight::introspection::{Credential, EDGE_HEADER};
+use crate::admission::{GateError, QueryGate};
 use crate::query::executor::QueryExecutor;
+use crate::query::policy_view::PolicyError;
+use crate::lake_gate::LakeReadGate;
+use crate::query_limits::{
+    QueryRateLimiter, RateLimited, ADMISSION_HEADER, RATE_LIMITED_CODE, RATE_LIMITED_DETAIL,
+};
 
 /// Request body for SQL query execution.
 #[derive(Debug, Deserialize)]
 pub struct SqlRequest {
     /// SQL query to execute
     sql: String,
+    /// Optional cap on returned rows (clamped to the server maximum). Rows past
+    /// the cap are not produced; the response then sets `truncated`.
+    #[serde(default)]
+    max_rows: Option<usize>,
 }
 
 /// Request body for SQL EXPLAIN.
@@ -72,12 +83,98 @@ pub struct QueryResult {
     row_count: usize,
     /// Execution time in milliseconds
     execution_time_ms: u64,
+    /// True when more rows existed than the effective row cap allowed
+    truncated: bool,
 }
 
 /// Error response.
 #[derive(Debug, Serialize)]
-struct ErrorResponse {
+pub struct ErrorResponse {
     error: String,
+}
+
+/// Handler error: a plain status + body, or a rate-limit refusal that also
+/// carries `Retry-After`. `?` converts from the plain tuple form.
+#[derive(Debug)]
+pub enum HttpError {
+    Plain(StatusCode, Json<ErrorResponse>),
+    RateLimited(RateLimited),
+    /// The lake-read gate refused the referenced tables (403).
+    Denied(String),
+    /// A data policy cannot be applied (e.g. hash mask with the default salt, 400).
+    PolicyError(String),
+}
+
+impl From<(StatusCode, Json<ErrorResponse>)> for HttpError {
+    fn from((status, body): (StatusCode, Json<ErrorResponse>)) -> Self {
+        Self::Plain(status, body)
+    }
+}
+
+impl axum::response::IntoResponse for HttpError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            Self::Plain(status, body) => (status, body).into_response(),
+            Self::Denied(message) => (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "detail": message, "error": message, "error_code": "POLICY_DENIED",
+                })),
+            )
+                .into_response(),
+            Self::PolicyError(message) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "detail": message, "error": message, "error_code": "POLICY_ERROR",
+                })),
+            )
+                .into_response(),
+            Self::RateLimited(limited) => {
+                // `error` keeps older readers (the API's DataFusionClient) working;
+                // `detail` + `error_code` follow the query error envelope.
+                let body = serde_json::json!({
+                    "detail": RATE_LIMITED_DETAIL,
+                    "error": RATE_LIMITED_DETAIL,
+                    "error_code": RATE_LIMITED_CODE,
+                });
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [(axum::http::header::RETRY_AFTER, limited.retry_after_secs.to_string())],
+                    Json(body),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+/// Count this query against the caller's rate limit (CAT-256). Skipped when
+/// there is no introspected principal (auth disabled / deprecated local_jwt).
+async fn enforce_rate_limit(
+    limiter: &QueryRateLimiter,
+    headers: &HeaderMap,
+    principal: Option<&crate::flight::introspection::Principal>,
+) -> Result<(), HttpError> {
+    let Some(principal) = principal else {
+        return Ok(());
+    };
+    let admitted = headers.get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
+    limiter
+        .check(&principal.sub, admitted)
+        .await
+        .map_err(HttpError::RateLimited)
+}
+
+/// Ask the lake-read gate about the tables `sql` references (CAT-253).
+async fn enforce_lake_gate(
+    gate: &dyn LakeReadGate,
+    principal: Option<&crate::flight::introspection::Principal>,
+    sql: &str,
+) -> Result<(), HttpError> {
+    let tables = crate::query::sql_parser::extract_table_references(sql);
+    gate.check(principal, crate::lake_gate::ReadScope::Tables(&tables))
+        .await
+        .map_err(|denied| HttpError::Denied(denied.to_string()))
 }
 
 /// Shared application state.
@@ -85,16 +182,28 @@ struct ErrorResponse {
 pub struct AppState {
     executor: Arc<RwLock<QueryExecutor>>,
     authenticator: Option<Arc<Authenticator>>,
+    /// CAT-259: per-pod admission control + query deadline.
+    gate: Arc<QueryGate>,
+    /// CAT-256: per-principal query rate limit.
+    limiter: Arc<QueryRateLimiter>,
+    /// CAT-253: lake-read permission gate.
+    lake_gate: Arc<dyn LakeReadGate>,
 }
 
 /// Create the HTTP router for query execution.
 pub fn create_router(
     executor: Arc<RwLock<QueryExecutor>>,
     authenticator: Option<Arc<Authenticator>>,
+    gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
 ) -> Router {
     let state = AppState {
         executor,
         authenticator,
+        gate,
+        limiter,
+        lake_gate,
     };
 
     // Configure CORS with explicit allowed origins
@@ -106,6 +215,7 @@ pub fn create_router(
         .route("/cache/invalidate", post(invalidate_cache))
         .route("/cache/status", axum::routing::get(cache_status))
         .route("/health", axum::routing::get(health_check))
+        .layer(axum::middleware::map_response(add_retry_after))
         .layer(cors)
         .with_state(state)
 }
@@ -171,9 +281,11 @@ async fn authenticate(
     let Some(authenticator) = authenticator else {
         return Ok(unauthenticated_outcome(credential));
     };
-    // Behind Traefik the client address arrives in X-Forwarded-For.
+    // Behind Traefik the client address arrives in X-Forwarded-For, trusted
+    // only when the edge header proves the request crossed Traefik (CAT-204).
     let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let ip = client_ip(forwarded, None);
+    let edge = headers.get(EDGE_HEADER).and_then(|v| v.to_str().ok());
+    let ip = authenticator.resolve_client_ip(edge, forwarded, None);
     authenticator.authenticate(credential, ip).await.map_err(|failure| {
         let status = match failure {
             AuthFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -480,6 +592,45 @@ fn array_to_json_values(
 /// Maximum query length in bytes (100KB).
 const MAX_QUERY_LENGTH: usize = 100_000;
 
+/// Server-side ceiling on rows returned by POST /query (matches the Python
+/// API's DUCKDB_MAX_RESULT_ROWS default). Override: FLIGHT_HTTP_MAX_RESULT_ROWS.
+const DEFAULT_MAX_RESULT_ROWS: usize = 1_000_000;
+
+fn server_max_result_rows() -> usize {
+    env::var("FLIGHT_HTTP_MAX_RESULT_ROWS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &usize| *n > 0)
+        .unwrap_or(DEFAULT_MAX_RESULT_ROWS)
+}
+
+/// The row cap for one request: the caller's `max_rows`, never above the
+/// server maximum, never zero.
+fn effective_row_cap(requested: Option<usize>, server_max: usize) -> usize {
+    requested.map_or(server_max, |n| n.clamp(1, server_max))
+}
+
+/// Keep the first `cap` rows of `batches`. Returns (batches, truncated).
+fn truncate_batches(batches: Vec<RecordBatch>, cap: usize) -> (Vec<RecordBatch>, bool) {
+    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    if total <= cap {
+        return (batches, false);
+    }
+    let mut remaining = cap;
+    let kept = batches
+        .into_iter()
+        .filter_map(|b| {
+            if remaining == 0 {
+                return None;
+            }
+            let take = remaining.min(b.num_rows());
+            remaining -= take;
+            Some(b.slice(0, take))
+        })
+        .collect();
+    (kept, true)
+}
+
 /// SQL keywords that are blocked via HTTP endpoint (DDL/DML).
 /// Only SELECT queries are allowed.
 const BLOCKED_SQL_KEYWORDS: &[&str] = &[
@@ -540,50 +691,83 @@ fn sanitize_error(error: &str) -> String {
     }
 }
 
+/// Map an admission/deadline failure to an HTTP error (CAT-259).
+fn gate_error_response(e: GateError, sql: &str) -> (StatusCode, Json<ErrorResponse>) {
+    let status = match &e {
+        GateError::Busy => StatusCode::TOO_MANY_REQUESTS,
+        GateError::Timeout(_) => {
+            warn!("Query cancelled at server deadline (sql hash {:016x})", sql_hash(sql));
+            StatusCode::GATEWAY_TIMEOUT
+        }
+    };
+    (status, Json(ErrorResponse { error: e.to_string() }))
+}
+
+/// Stable short hash so logs can correlate a query without printing it twice.
+fn sql_hash(sql: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sql.hash(&mut h);
+    h.finish()
+}
+
+/// Tell clients when to retry a busy (429) response.
+async fn add_retry_after(mut response: axum::response::Response) -> axum::response::Response {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS
+        && !response.headers().contains_key(axum::http::header::RETRY_AFTER)
+    {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from(crate::admission::RETRY_AFTER_SECS),
+        );
+    }
+    response
+}
+
 /// Execute SQL query and return results as JSON.
 async fn execute_sql(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<SqlRequest>,
-) -> Result<Json<QueryResult>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<QueryResult>, HttpError> {
     // Validate authentication
     let AuthOutcome { token, principal } = authenticate(&headers, &state.authenticator).await?;
 
     let sql = request.sql.trim();
     if sql.is_empty() {
-        return Err((
+        return Err(HttpError::from((
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse {
                 error: "Empty SQL query".to_string(),
             }),
-        ));
+        )));
     }
 
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
+    enforce_lake_gate(state.lake_gate.as_ref(), principal.as_ref(), sql).await?;
+    enforce_rate_limit(&state.limiter, &headers, principal.as_ref()).await?;
 
     info!("HTTP query: {}", sql);
     let start = std::time::Instant::now();
 
-    // Execute the query
-    let batches = {
-        let executor = state.executor.read().await;
-        let (raw_batches, masking_directives) = executor
-            .execute_sql_as(sql, token.as_deref(), principal.as_ref())
-            .await
-            .map_err(|e| {
-                let error_str = e.to_string();
-                error!("Query execution failed: {}", error_str);
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorResponse {
-                        error: sanitize_error(&error_str),
-                    }),
-                )
-            })?;
-        // Apply column masking to result batches.
-        crate::policy::masking::apply_masking_to_batches(raw_batches, &masking_directives)
-    };
+    // Execute the query, asking the plan for one row past the cap so a
+    // truncated result is detectable without producing the rest.
+    let row_cap = effective_row_cap(request.max_rows, server_max_result_rows());
+    let (batches, truncated) = state
+        .gate
+        .run(async {
+            let executor = state.executor.read().await;
+            // Shield masks and row filters are applied inside the plan
+            // (CAT-283); the batches need no column-name post-processing.
+            let batches = executor
+                .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap.saturating_add(1)))
+                .await
+                .map_err(executor_error)?;
+            Ok::<_, HttpError>(truncate_batches(batches, row_cap))
+        })
+        .await
+        .map_err(|e| gate_error_response(e, sql))??;
 
     let execution_time_ms = start.elapsed().as_millis() as u64;
 
@@ -626,7 +810,47 @@ async fn execute_sql(
         data,
         row_count,
         execution_time_ms,
+        truncated,
     }))
+}
+
+/// Map an executor error: a data policy that cannot be applied is 400
+/// POLICY_ERROR (fail closed); everything else via [`query_error_response`].
+fn executor_error(e: anyhow::Error) -> HttpError {
+    match e.downcast_ref::<PolicyError>() {
+        Some(p) => HttpError::PolicyError(p.0.clone()),
+        None => query_error_response(e).into(),
+    }
+}
+
+/// Map an executor error to an HTTP response: read-only refusals are the
+/// caller's fault (400, with a clear message); anything else is a sanitized 500.
+fn query_error_response(e: anyhow::Error) -> (StatusCode, Json<ErrorResponse>) {
+    let full = format!("{:#}", e);
+    if crate::query::executor::is_read_only_violation(&full) {
+        warn!("Refused non-read-only statement: {}", full);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "Only read-only queries (SELECT, WITH, EXPLAIN) are permitted".to_string(),
+            }),
+        );
+    }
+    if crate::query::executor::is_table_reference_violation(&full) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: crate::query::executor::TABLE_REFERENCE_REFUSAL.to_string(),
+            }),
+        );
+    }
+    error!("Query execution failed: {}", full);
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(ErrorResponse {
+            error: sanitize_error(&full),
+        }),
+    )
 }
 
 /// Get execution plan for SQL query.
@@ -634,22 +858,24 @@ async fn explain_sql(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(request): Json<ExplainRequest>,
-) -> Result<Json<ExplainResult>, (StatusCode, Json<ErrorResponse>)> {
+) -> Result<Json<ExplainResult>, HttpError> {
     // Validate authentication
     let AuthOutcome { token, principal } = authenticate(&headers, &state.authenticator).await?;
 
     let sql = request.sql.trim();
     if sql.is_empty() {
-        return Err((
+        return Err(HttpError::from((
             StatusCode::BAD_REQUEST,
             Json(ErrorResponse {
                 error: "Empty SQL query".to_string(),
             }),
-        ));
+        )));
     }
 
     // Validate SQL for safety (block DDL/DML, check length)
     validate_sql(sql)?;
+    enforce_lake_gate(state.lake_gate.as_ref(), principal.as_ref(), sql).await?;
+    enforce_rate_limit(&state.limiter, &headers, principal.as_ref()).await?;
 
     // Build EXPLAIN query
     let explain_prefix = if request.analyze {
@@ -662,24 +888,31 @@ async fn explain_sql(
     info!("HTTP explain: {}", explain_sql);
     let start = std::time::Instant::now();
 
-    // Execute the EXPLAIN query (masking not applicable to EXPLAIN output)
-    let batches = {
+    // Execute the EXPLAIN query. The plan is built over the same policy views
+    // as the query itself, so EXPLAIN ANALYZE output is masked/filtered too.
+    // EXPLAIN ANALYZE runs the query, so it goes through the gate too (CAT-259).
+    let batches = state.gate.run(async {
         let executor = state.executor.read().await;
-        let (batches, _masking_directives) = executor
+        let batches = executor
             .execute_sql_as(&explain_sql, token.as_deref(), principal.as_ref())
             .await
             .map_err(|e| {
+                if let Some(p) = e.downcast_ref::<PolicyError>() {
+                    return HttpError::PolicyError(p.0.clone());
+                }
                 let error_str = e.to_string();
                 error!("Explain execution failed: {}", error_str);
-                (
+                HttpError::from((
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(ErrorResponse {
                         error: sanitize_error(&error_str),
                     }),
-                )
+                ))
             })?;
-        batches
-    };
+        Ok::<_, HttpError>(batches)
+    })
+    .await
+    .map_err(|e| gate_error_response(e, &explain_sql))??;
 
     let execution_time_ms = start.elapsed().as_millis() as u64;
 
@@ -773,6 +1006,8 @@ pub struct CacheStatusResponse {
     cached_table_count: usize,
     /// List of cached table IDs
     cached_tables: Vec<String>,
+    /// CAT-266: shared Iceberg byte-range cache counters.
+    read_cache: crate::storage::read_cache::ReadCacheStats,
 }
 
 /// Invalidate table cache (all or specific table).
@@ -781,8 +1016,17 @@ async fn invalidate_cache(
     headers: HeaderMap,
     Json(request): Json<InvalidateCacheRequest>,
 ) -> Result<Json<InvalidateCacheResponse>, (StatusCode, Json<ErrorResponse>)> {
-    // Validate authentication
-    authenticate(&headers, &state.authenticator).await?;
+    // The table cache is shared by every caller: clearing it is an admin
+    // action (security review). Fail closed without an introspected principal.
+    let AuthOutcome { principal, .. } = authenticate(&headers, &state.authenticator).await?;
+    if state.authenticator.is_some() && !principal.as_ref().is_some_and(|p| p.is_super_admin) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: "Access denied".to_string(),
+            }),
+        ));
+    }
 
     let mut executor = state.executor.write().await;
 
@@ -827,5 +1071,192 @@ async fn cache_status(
     Ok(Json(CacheStatusResponse {
         cached_table_count: cached.len(),
         cached_tables: cached,
+        read_cache: crate::storage::read_cache::global_stats().await,
     }))
+}
+
+#[cfg(test)]
+mod row_cap_tests {
+    use super::{effective_row_cap, truncate_batches};
+    use arrow::array::Int64Array;
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use std::sync::Arc;
+
+    fn batch(n: i64) -> RecordBatch {
+        let schema = Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, false)]));
+        RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from_iter_values(0..n))]).unwrap()
+    }
+
+    #[test]
+    fn cap_defaults_to_server_max_and_clamps() {
+        assert_eq!(effective_row_cap(None, 1000), 1000);
+        assert_eq!(effective_row_cap(Some(50), 1000), 50);
+        assert_eq!(effective_row_cap(Some(5000), 1000), 1000);
+        assert_eq!(effective_row_cap(Some(0), 1000), 1);
+    }
+
+    #[test]
+    fn truncate_keeps_first_rows_across_batches() {
+        let (kept, truncated) = truncate_batches(vec![batch(3), batch(3), batch(3)], 5);
+        assert!(truncated);
+        assert_eq!(kept.iter().map(|b| b.num_rows()).sum::<usize>(), 5);
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn truncate_is_noop_at_or_under_cap() {
+        let (kept, truncated) = truncate_batches(vec![batch(2), batch(3)], 5);
+        assert!(!truncated);
+        assert_eq!(kept.iter().map(|b| b.num_rows()).sum::<usize>(), 5);
+    }
+}
+
+#[cfg(test)]
+mod gate_http_tests {
+    use super::{add_retry_after, gate_error_response};
+    use crate::admission::GateError;
+    use axum::http::{header::RETRY_AFTER, StatusCode};
+    use axum::response::IntoResponse;
+    use std::time::Duration;
+
+    #[test]
+    fn busy_maps_to_429_and_timeout_to_504() {
+        let (status, body) = gate_error_response(GateError::Busy, "SELECT 1");
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(body.0.error.contains("busy"));
+        let (status, body) = gate_error_response(GateError::Timeout(Duration::from_secs(110)), "SELECT 1");
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(body.0.error.contains("110s"));
+    }
+
+    #[tokio::test]
+    async fn retry_after_added_only_to_429() {
+        let busy = add_retry_after((StatusCode::TOO_MANY_REQUESTS, "busy").into_response()).await;
+        assert_eq!(busy.headers().get(RETRY_AFTER).unwrap(), "1");
+        let ok = add_retry_after((StatusCode::OK, "ok").into_response()).await;
+        assert!(ok.headers().get(RETRY_AFTER).is_none());
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_http_tests {
+    use super::{enforce_rate_limit, HttpError};
+    use crate::flight::introspection::Principal;
+    use crate::query_limits::{
+        sign_admission, Limits, QueryRateLimiter, RateConfig, ADMISSION_HEADER,
+    };
+    use axum::http::{header::RETRY_AFTER, HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use std::collections::HashMap;
+
+    fn principal(sub: &str) -> Principal {
+        Principal {
+            sub: sub.into(), principal_type: "user".into(), email: String::new(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
+        }
+    }
+
+    fn limiter(secret: Option<&str>) -> QueryRateLimiter {
+        QueryRateLimiter::new(
+            RateConfig { default: Limits { per_minute: 1, per_hour: 10 }, overrides: HashMap::new() },
+            secret.map(String::from),
+        )
+    }
+
+    #[tokio::test]
+    async fn second_query_is_429_with_retry_after_and_envelope() {
+        let l = limiter(None);
+        let p = principal("u-1");
+        let h = HeaderMap::new();
+        assert!(enforce_rate_limit(&l, &h, Some(&p)).await.is_ok());
+        let err = enforce_rate_limit(&l, &h, Some(&p)).await.unwrap_err();
+        assert!(matches!(err, HttpError::RateLimited(_)));
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry: u64 = resp.headers().get(RETRY_AFTER).unwrap().to_str().unwrap().parse().unwrap();
+        assert!((1..=61).contains(&retry));
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "RATE_LIMITED");
+        assert!(json["detail"].as_str().unwrap().contains("rate limit"));
+    }
+
+    #[tokio::test]
+    async fn no_principal_is_not_limited() {
+        let l = limiter(None);
+        for _ in 0..5 {
+            assert!(enforce_rate_limit(&l, &HeaderMap::new(), None).await.is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn admission_header_bypasses_only_with_secret_and_matching_principal() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let token = sign_admission(b"s3cret", "u-1", now);
+        let mut h = HeaderMap::new();
+        h.insert(ADMISSION_HEADER, HeaderValue::from_str(&token).unwrap());
+        let p = principal("u-1");
+
+        let with_secret = limiter(Some("s3cret"));
+        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).await.is_ok());
+        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).await.is_err());
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&p)).await.is_ok());
+        // A token minted for another principal does not help.
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).await.is_ok()); // own first slot
+        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).await.is_err());
+
+        // Without a configured secret the header is ignored.
+        let no_secret = limiter(None);
+        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).await.is_ok());
+        assert!(enforce_rate_limit(&no_secret, &h, Some(&p)).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod lake_gate_http_tests {
+    use super::{enforce_lake_gate, HttpError};
+    use crate::lake_gate::testing::RecordingGate;
+    use crate::lake_gate::AllowAllGate;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn gate_sees_every_referenced_table() {
+        let gate = RecordingGate::default();
+        enforce_lake_gate(&gate, None, "SELECT * FROM c.n.a JOIN c.n.b USING (id)").await.unwrap();
+        let calls = gate.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let mut tables = calls[0].1.clone();
+        tables.sort();
+        assert_eq!(tables, vec!["c.n.a", "c.n.b"]);
+    }
+
+    #[tokio::test]
+    async fn gate_denial_is_403_policy_denied() {
+        let gate = RecordingGate { denied: vec!["c.n.secret".into()], ..Default::default() };
+        let err = enforce_lake_gate(&gate, None, "SELECT * FROM c.n.secret").await.unwrap_err();
+        assert!(matches!(err, HttpError::Denied(_)));
+        let resp = err.into_response();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "POLICY_DENIED");
+    }
+
+    #[tokio::test]
+    async fn policy_error_is_400_policy_error() {
+        let resp = HttpError::PolicyError("Hash masking is disabled".into()).into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error_code"], "POLICY_ERROR");
+        assert_eq!(json["detail"], "Hash masking is disabled");
+    }
+
+    #[tokio::test]
+    async fn default_gate_allows() {
+        assert!(enforce_lake_gate(&AllowAllGate, None, "SELECT * FROM c.n.t").await.is_ok());
+    }
 }

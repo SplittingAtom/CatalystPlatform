@@ -54,6 +54,14 @@ def validate_source_path(source_path: str) -> str:
     """
     resolved = Path(source_path).resolve()
 
+    # CAT-282: the DuckDB spill root holds other users' policy-filtered
+    # blocks; never ingestible, even when an allowed path contains it.
+    spill_root = Path(
+        os.getenv("DUCKDB_TEMP_DIR") or "/tmp/duckdb"
+    ).resolve()
+    if resolved == spill_root or spill_root in resolved.parents:
+        raise JobExecutionError("Access denied: path is inside the query spill directory")
+
     for allowed_dir in ALLOWED_INGESTION_PATHS:
         allowed_resolved = Path(allowed_dir.strip()).resolve()
         try:
@@ -241,8 +249,13 @@ def execute_query_job(job: Job) -> JobExecutionResult:
 
     Returns:
         JobExecutionResult with row count and optional target table
+
+    Lake tables are read with the Shield policies of the job OWNER (the
+    job row's owner_id, resolved now — M5): denials, row filters, masks.
+    The owner must also pass the CAT-253 lake-read rule at run time (M1).
     """
     from core.catalog import Catalog
+    from core.data_policies import principal
     from core.query import query_sql
 
     config = job.config
@@ -255,7 +268,10 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     logger.debug(f"SQL: {sql[:200]}...")
 
     catalog = Catalog()
-    result_table = query_sql(catalog, sql)
+    result_table = query_sql(
+        catalog, sql,
+        policy_resolver=principal.resolver_for_owner(job.owner_id, lake_gate=True),
+    )
     row_count = result_table.num_rows
 
     output: dict[str, Any] = {
@@ -482,6 +498,22 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     return JobExecutionResult(success=True, output=output)
 
 
+def _owner_is_super_admin(owner_id: Any) -> bool:
+    """True only when the job owner currently is an active super admin.
+
+    Any lookup failure refuses (fail closed)."""
+    from core.data_policies import principal
+
+    try:
+        owner = principal._load_user(str(owner_id))
+    except Exception as exc:  # noqa: BLE001 - fail closed, logged
+        logger.error("Owner lookup failed for python script job owner %s: %s", owner_id, exc)
+        return False
+    if not principal.owner_is_active(owner) or getattr(owner, "is_service_account", False):
+        return False  # service accounts are never super admins
+    return bool(getattr(owner, "is_super_admin", False))
+
+
 def execute_script_job(job: Job) -> JobExecutionResult:
     """Execute a script job (SQL or Python).
 
@@ -494,8 +526,9 @@ def execute_script_job(job: Job) -> JobExecutionResult:
         JobExecutionResult with execution output
 
     Note:
-        Python scripts are executed in a sandboxed environment with limited
-        access to system resources.
+        Python scripts are NOT sandboxed (exec with full builtins): they run
+        with the worker's environment, so only super-admin-owned jobs run
+        (CAT-279).
     """
     config = job.config
     language = config.get("language", "sql")
@@ -507,8 +540,13 @@ def execute_script_job(job: Job) -> JobExecutionResult:
     logger.info(f"Executing script job {job.id}: {job.name} (language: {language})")
 
     if language == "sql":
-        return _execute_sql_script(code, config)
+        return _execute_sql_script(code, config, owner_id=job.owner_id)
     elif language == "python":
+        # CAT-279: arbitrary code on the worker -> super-admin owners only.
+        if job.owner_id is None or not _owner_is_super_admin(job.owner_id):
+            raise JobExecutionError(
+                "Python script jobs can only be run when owned by a super admin"
+            )
         return _execute_python_script(code, config)
     else:
         raise JobExecutionError(f"Unsupported script language: {language}")
@@ -577,9 +615,13 @@ def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
     The builder owns status transitions, events, and error persistence on
     the dataset row; the JobExecutionResult mirrors its summary for the
     scheduler execution history.
+
+    The build runs with the Shield policies of the job's owner (the dataset
+    owner), resolved now — never an id from the editable config (H3).
     """
     from config.settings import get_app_db_uri
     from core.catalog import Catalog
+    from core.data_policies import principal
     from core.feature_dataset_builder import execute_build
     from core.features_repository import FeaturesRepository
 
@@ -595,6 +637,7 @@ def execute_feature_dataset_build_job(job: Job) -> JobExecutionResult:
         repo=repository,
         timeout_seconds=job.config.get("build_timeout_seconds"),
         regenerate=bool(job.config.get("regenerate")),
+        policy_resolver=principal.resolver_for_owner(job.owner_id, lake_gate=True),
     )
     return JobExecutionResult(
         success=bool(summary.get("success")),
@@ -691,7 +734,9 @@ def _ingest_from_api(config: dict[str, Any]):
     # Security: Validate URL to prevent SSRF
     source_url = validate_source_url(source_url)
 
-    headers = config.get("headers", {})
+    from core.ingestion_secrets import resolve_headers
+
+    headers = resolve_headers(config)
     json_path = config.get("json_path")
     timeout = config.get("timeout", 30)
 
@@ -1185,20 +1230,27 @@ def _normalize_dataframe_columns(df):
     return df
 
 
-def _execute_sql_script(code: str, config: dict[str, Any]) -> JobExecutionResult:
+def _execute_sql_script(
+    code: str, config: dict[str, Any], owner_id: Optional[Any] = None,
+) -> JobExecutionResult:
     """Execute a SQL script.
 
     Args:
         code: SQL code to execute
         config: Job config with optional parameters
+        owner_id: The job owner; every statement reads the lake with the
+            owner's Shield policies (M5). No owner fails closed while
+            data_policies is on.
 
     Returns:
         JobExecutionResult with execution output
     """
     from core.catalog import Catalog
+    from core.data_policies import principal
     from core.query import query_sql
 
     catalog = Catalog()
+    resolver = principal.resolver_for_owner(owner_id, lake_gate=True)
 
     # Execute each statement
     statements = [s.strip() for s in code.split(";") if s.strip()]
@@ -1207,7 +1259,7 @@ def _execute_sql_script(code: str, config: dict[str, Any]) -> JobExecutionResult
 
     for stmt in statements:
         try:
-            result = query_sql(catalog, stmt)
+            result = query_sql(catalog, stmt, policy_resolver=resolver)
             total_rows += result.num_rows
             results.append({"sql": stmt[:100], "rows": result.num_rows})
         except Exception as e:

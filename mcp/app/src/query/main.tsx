@@ -5,9 +5,10 @@ import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiHostContext
 import { render } from "preact";
 import { appBridge } from "../bridge";
 import "../styles.css";
-import { openedOf, toolInputSql } from "./model";
+import { openedOf, toolInputOpened } from "./model";
 import { Query, type Incoming } from "./Query";
 import "./query.css";
+import { applyFrameSizing, frameSizing } from "./sizing";
 
 const app = new App({ name: "lake-query", version: "1.0.0" }, { availableDisplayModes: ["inline", "fullscreen"] });
 const bridge = appBridge(app);
@@ -23,21 +24,32 @@ function theme(ctx: Partial<McpUiHostContext> | undefined) {
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 }
 
+// The SDK merges each change into the full context, so size from that.
+function size() {
+  applyFrameSizing(document.documentElement, frameSizing(app.getHostContext()));
+}
+
 // Listeners go in before connect so the initial notifications are not missed.
 app.addEventListener("toolresult", (r) => {
   const opened = openedOf(r.structuredContent);
   if (opened) show({ seq: ++seq, opened });
 });
 app.addEventListener("toolinput", (p) => {
-  const sql = toolInputSql(p.arguments);
-  if (sql !== null) show({ seq: ++seq, opened: { sql } });
+  const opened = toolInputOpened(p.arguments);
+  if (opened) show({ seq: ++seq, opened });
 });
-app.addEventListener("hostcontextchanged", (ctx) => theme(ctx));
+app.addEventListener("hostcontextchanged", (ctx) => {
+  theme(ctx);
+  size();
+});
 
 show(null);
 app
   .connect()
-  .then(() => theme(app.getHostContext()))
+  .then(() => {
+    theme(app.getHostContext());
+    size();
+  })
   .catch(() => {
     if (root) render(<p class="error">Could not connect to the host.</p>, root);
   });

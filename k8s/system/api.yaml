@@ -102,15 +102,96 @@ spec:
                   name: catalyst-secrets
                   key: SUPABASE_DB_PASSWORD
 
-            # DuckDB
+            # DuckDB (CAT-84). Each query opens its own DuckDB database and the
+            # limit applies per database, so the pod ceiling is
+            #   API_WORKER_PROCESSES (2) x QUERY_THREAD_POOL_SIZE (2) x 2 databases
+            #   (query + Shield policy staging, CAT-278) x DUCKDB_MEMORY_LIMIT
+            #   = 2 x 2 x 2 x 512MB ~= 4.1 GB <= 75% of the 6Gi limit. The api only
+            #   runs DuckDB when duckdb_query_workers_enabled is off (fallback).
+            # (Was 2 x 4 x 4GB = 32 GB.) Threads = the pod CPU limit, not
+            # auto-detect (which counts the node's cores). Startup logs whether the
+            # ceiling fits (core/duckdb_budget.py).
+            - name: API_WORKER_PROCESSES
+              value: "2"
+            # CAT-260: /query/* is forwarded here when the
+            # duckdb_query_workers_enabled feature flag is on.
+            - name: DUCKDB_QUERY_URL
+              value: http://duckdb-query:8000
+            # CAT-272: the in-process event-log drain flushed catalyst.system.events
+            # every 1,000 events — at ~200 queries/s an Iceberg commit every ~5 s
+            # (api CPU + snapshot explosion). Time-based flush (60 s) now dominates.
+            - name: EVENT_LOG_FLUSH_BATCH_SIZE
+              value: "20000"
+            - name: QUERY_THREAD_POOL_SIZE
+              value: "2"
             - name: DUCKDB_MEMORY_LIMIT
-              value: "4GB"
+              value: "512MB"
             - name: DUCKDB_THREADS
-              value: "0"
+              value: "2"
             - name: DUCKDB_TEMP_DIR
               value: /mnt/duckdb-spillover
             - name: DUCKDB_MAX_RESULT_ROWS
               value: "1000000"
+
+            # Query rate limit (CAT-263). Defaults 20/min, 200/hour per user.
+            # Override = the benchmark principal claude@splittingatom.com (AI/automated
+            # testing account) so concurrency ladders aren't 429-bound. Auth still applies.
+            - name: QUERY_RATE_LIMIT_OVERRIDES
+              value: "6d306325-7d24-4b53-ab92-da6020b64765=60000/1000000"
+            # CAT-256: shared secret proving the API already rate-limited a
+            # routed query (HMAC admission header); absent => flight always limits.
+            - name: QUERY_ADMISSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-query-admission
+                  key: secret
+                  optional: true
+
+            # Edge attestation (CAT-204): X-Forwarded-For is trusted only when
+            # X-Catalyst-Edge (stamped by Traefik) equals this secret. Absent =>
+            # XFF never trusted. TRUSTED_PROXY_CIDRS is no longer set (optional
+            # extra peer check only). See scripts/ops/apply-edge-secret.sh.
+            - name: EDGE_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-edge-proxy
+                  key: secret
+                  optional: true
+
+            # Hash-mask salt (M3): secret, optional so the api still boots before
+            # it exists (a default-salt ERROR + gauge is raised instead).
+            - name: MASKING_HASH_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-masking-salt
+                  key: salt
+                  optional: true
+
+            # CAT-287: Iceberg REST vends table-scoped MinIO STS credentials
+            # instead of the static bucket keys. OFF until the owner-gated MinIO
+            # setup is done — see docs/security-wave/sts-runbook.md. With it on
+            # and the secret missing, external credential vending fails closed
+            # (503); flight-rust-catalog keeps static keys while its service-account
+            # ID is listed below (ids, not names: names are user-admin editable).
+            # Duration minimum 1800 s (lower values are raised to 1800).
+            - name: ICEBERG_STS_ENABLED
+              value: "false"
+            - name: ICEBERG_STS_DURATION_SECONDS
+              value: "3600"
+            - name: ICEBERG_STS_STATIC_SERVICE_ACCOUNT_IDS
+              value: "a947cfa9-dc92-4148-9de4-89c8dcabbe61"  # flight-rust-catalog
+            - name: ICEBERG_STS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-sts-minio
+                  key: access-key
+                  optional: true
+            - name: ICEBERG_STS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-sts-minio
+                  key: secret-key
+                  optional: true
 
             # Auth
             - name: SUPABASE_URL

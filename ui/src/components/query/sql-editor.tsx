@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "sonner";
-import { executeSql, executeSqlViaRust, executeSqlPaginated, QueryResult, PaginatedQueryResult, logWorkload, getFullTableInfo } from "@/lib/api";
+import { executeSql, executeSqlViaRust, RUST_BUSY_MAX_ATTEMPTS, executeSqlPaginated, QueryResult, PaginatedQueryResult, logWorkload, getFullTableInfo } from "@/lib/api";
 import { SQL_EDITOR } from "@/lib/constants";
 import { useAuth } from "@/components/auth/auth-provider";
 import { useCatalogData } from "@/hooks/use-catalog-data";
@@ -565,7 +565,10 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
     // Execute via selected backend
     // DuckDB uses paginated API; Rust uses existing non-paginated API
     const response = queryBackend === "rust"
-      ? await executeSqlViaRust(sqlToExecute)
+      ? await executeSqlViaRust(sqlToExecute, {
+          onBusyRetry: (attempt) =>
+            toast.info(`DataFusion engine is busy, retrying (${attempt}/${RUST_BUSY_MAX_ATTEMPTS - 1})…`),
+        })
       : await executeSqlPaginated(sqlToExecute, 100, 0);
     const endTime = Date.now();
     const durationMs = endTime - startTime;

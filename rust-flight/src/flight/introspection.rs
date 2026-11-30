@@ -10,13 +10,14 @@
 //! credential's own `exp`. Inactive results and errors are never cached.
 //! Revocation latency is therefore the TTL. Every failure is fail-closed.
 //!
-//! The end client's IP is forwarded as `X-Forwarded-For` so the endpoint's
+//! The resolved end client's IP is forwarded as `X-Forwarded-For` (with the edge secret) so the endpoint's
 //! per-IP rate limit applies per client, not to this server's pod IP (which
 //! would let one heavy client spend every Flight user's budget).
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::net::IpAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
@@ -100,6 +101,22 @@ pub struct Principal {
     pub group_names: Vec<String>,
     /// `jwt`, `service_key` or `personal_key`
     pub token_type: String,
+    /// Effective access level per module (`reader`, `contributor`, `admin`);
+    /// a module the principal has no access to is absent. Super admins may
+    /// have an empty map: check `is_super_admin` first.
+    pub permissions: HashMap<String, String>,
+}
+
+impl Principal {
+    /// Whether the principal may read lake data: super admin, or `query`
+    /// module access of reader or above (CAT-253).
+    pub fn can_read_lake(&self) -> bool {
+        self.is_super_admin
+            || matches!(
+                self.permissions.get("query").map(String::as_str),
+                Some("reader" | "contributor" | "admin")
+            )
+    }
 }
 
 /// Why introspection could not produce an answer (always fail-closed).
@@ -139,6 +156,8 @@ struct IntrospectionResponse {
     #[serde(default)]
     token_type: Option<String>,
     #[serde(default)]
+    permissions: HashMap<String, String>,
+    #[serde(default)]
     exp: Option<i64>,
 }
 
@@ -160,6 +179,7 @@ impl IntrospectionResponse {
             group_ids: self.groups.iter().map(|g| g.id.clone()).collect(),
             group_names: self.groups.into_iter().map(|g| g.name).collect(),
             token_type: self.token_type.ok_or(IntrospectionError::Malformed)?,
+            permissions: self.permissions,
         };
         Ok(Some((principal, self.exp)))
     }
@@ -226,13 +246,34 @@ impl IntrospectionCache {
     }
 }
 
-/// The end client's IP from an `X-Forwarded-For` value (first entry) or the
-/// transport peer. Only well-formed IP addresses are returned, so nothing a
-/// client sends is forwarded verbatim.
-pub fn client_ip(forwarded_for: Option<&str>, peer: Option<IpAddr>) -> Option<IpAddr> {
+/// Header Traefik overwrites with the shared edge secret on public routes.
+pub const EDGE_HEADER: &str = "x-catalyst-edge";
+
+/// The end client's IP (CAT-204). `X-Forwarded-For` is honoured only when the
+/// edge header matches the configured secret (constant-time); then the
+/// RIGHT-most hop is used, because Traefik appends the real peer and anything
+/// to its left was supplied by the caller. Otherwise (no secret configured,
+/// header missing or wrong, garbled chain) the transport peer is returned.
+/// Only well-formed IP addresses are ever returned.
+pub fn client_ip(
+    edge_header: Option<&str>,
+    forwarded_for: Option<&str>,
+    peer: Option<IpAddr>,
+    edge_secret: Option<&str>,
+) -> Option<IpAddr> {
+    let attested = match (edge_header, edge_secret) {
+        (Some(presented), Some(secret)) if !secret.is_empty() => {
+            use subtle::ConstantTimeEq;
+            presented.as_bytes().ct_eq(secret.as_bytes()).into()
+        }
+        _ => false,
+    };
+    if !attested {
+        return peer;
+    }
     forwarded_for
-        .and_then(|v| v.split(',').next())
-        .and_then(|first| first.trim().parse::<IpAddr>().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|last| last.trim().parse::<IpAddr>().ok())
         .or(peer)
 }
 
@@ -243,26 +284,44 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Idle pooled connections are dropped well before the api's uvicorn keep-alive
+/// (5 s) closes them server-side; reusing a server-closed socket fails the
+/// request and, fail-closed, denies the caller (CAT-267).
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// HTTP client for `POST /auth/introspect` with a bounded local cache.
 pub struct IntrospectionClient {
     http: reqwest::Client,
     url: String,
+    /// Shared edge secret forwarded with the resolved client IP so the api
+    /// honours it (`EDGE_PROXY_SECRET`); never logged.
+    edge_secret: Option<String>,
     cache: IntrospectionCache,
+    /// Per-credential single-flight locks: concurrent cache misses for one
+    /// credential wait for a single upstream call instead of stampeding the api.
+    inflight: tokio::sync::Mutex<HashMap<[u8; 32], Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl IntrospectionClient {
     pub fn new(config: &AuthConfig) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_millis(config.introspection_timeout_ms))
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
             .build()?;
         Ok(Self {
             http,
             url: config.introspection_url.clone(),
+            edge_secret: config.edge_proxy_secret.clone().filter(|s| !s.is_empty()),
             cache: IntrospectionCache::new(
                 Duration::from_secs(config.introspection_cache_ttl_seconds),
                 config.introspection_cache_max_entries,
             ),
+            inflight: tokio::sync::Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn edge_secret(&self) -> Option<&str> {
+        self.edge_secret.as_deref()
     }
 
     /// Resolve a credential: `Ok(Some)` active, `Ok(None)` inactive, `Err` unavailable.
@@ -288,17 +347,73 @@ impl IntrospectionClient {
             return Ok(Some(principal));
         }
 
-        let mut request = match credential {
-            Credential::Bearer(t) => self.http.post(&self.url).bearer_auth(t),
-            Credential::ApiKey(k) => self.http.post(&self.url).header("X-API-Key", k),
+        // Single-flight: one upstream call per credential at a time; the others
+        // wait, then find the fresh entry in the cache.
+        let lock = {
+            let mut inflight = self.inflight.lock().await;
+            inflight.entry(key).or_default().clone()
         };
-        if let Some(ip) = client_ip {
-            request = request.header("X-Forwarded-For", ip.to_string());
+        let result = {
+            let _guard = lock.lock().await;
+            match self.cache.get(&key, now).await {
+                Some(principal) => Ok(Some(principal)),
+                None => self.fetch(credential, client_ip, key, now).await,
+            }
+        };
+        {
+            let mut inflight = self.inflight.lock().await;
+            // Only the map and this call still hold the lock: nobody is waiting.
+            if Arc::strong_count(&lock) == 2 {
+                inflight.remove(&key);
+            }
         }
-        let response = request.send().await.map_err(|e| {
-            warn!("Introspection request failed: {}", e.without_url());
-            IntrospectionError::Transport
-        })?;
+        result
+    }
+
+    /// Send the request, retrying once if the connection itself failed (e.g. a
+    /// pooled socket the server already closed). Still fail-closed afterwards.
+    async fn send_with_retry(
+        &self,
+        credential: &Credential,
+        client_ip: Option<IpAddr>,
+    ) -> Result<reqwest::Response, IntrospectionError> {
+        let build = || {
+            let request = match credential {
+                Credential::Bearer(t) => self.http.post(&self.url).bearer_auth(t),
+                Credential::ApiKey(k) => self.http.post(&self.url).header("X-API-Key", k),
+            };
+            match (client_ip, &self.edge_secret) {
+                (Some(ip), Some(secret)) => request
+                    .header("X-Forwarded-For", ip.to_string())
+                    .header("X-Catalyst-Edge", secret),
+                (Some(ip), None) => request.header("X-Forwarded-For", ip.to_string()),
+                (None, _) => request,
+            }
+        };
+        match build().send().await {
+            Ok(response) => Ok(response),
+            Err(e) if !e.is_timeout() && (e.is_connect() || e.is_request()) => {
+                debug!("Introspection connection failed ({}); retrying once", e.without_url());
+                build().send().await.map_err(|e| {
+                    warn!("Introspection request failed after retry: {}", e.without_url());
+                    IntrospectionError::Transport
+                })
+            }
+            Err(e) => {
+                warn!("Introspection request failed: {}", e.without_url());
+                Err(IntrospectionError::Transport)
+            }
+        }
+    }
+
+    async fn fetch(
+        &self,
+        credential: &Credential,
+        client_ip: Option<IpAddr>,
+        key: [u8; 32],
+        now: Instant,
+    ) -> Result<Option<Principal>, IntrospectionError> {
+        let response = self.send_with_retry(credential, client_ip).await?;
         let status = response.status();
         if !status.is_success() {
             warn!("Introspection endpoint returned HTTP {}", status.as_u16());
@@ -340,6 +455,8 @@ mod tests {
         status: Arc<std::sync::Mutex<u16>>,
         ver: Arc<std::sync::Mutex<String>>,
         forwarded_for: Arc<std::sync::Mutex<Option<String>>>,
+        edge: Arc<std::sync::Mutex<Option<String>>>,
+        delay_ms: Arc<std::sync::Mutex<u64>>,
     }
 
     fn active(token_type: &str, sub: &str, ver: &str) -> Value {
@@ -355,8 +472,16 @@ mod tests {
 
     async fn handler(State(m): State<Mock>, headers: HeaderMap) -> (axum::http::StatusCode, Json<Value>) {
         m.calls.fetch_add(1, Ordering::SeqCst);
+        let delay = *m.delay_ms.lock().unwrap();
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         *m.forwarded_for.lock().unwrap() = headers
             .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        *m.edge.lock().unwrap() = headers
+            .get("x-catalyst-edge")
             .and_then(|v| v.to_str().ok())
             .map(String::from);
         let status = *m.status.lock().unwrap();
@@ -434,6 +559,8 @@ mod tests {
         assert_eq!((jwt.sub.as_str(), jwt.token_type.as_str()), ("user-1", "jwt"));
         assert_eq!(jwt.group_ids, vec!["g1"]);
         assert_eq!(jwt.group_names, vec!["analysts"]);
+        assert_eq!(jwt.permissions.get("query").map(String::as_str), Some("reader"));
+        assert!(jwt.can_read_lake());
         let sk = c.introspect(&Credential::ApiKey(SK.into()), None).await.unwrap().unwrap();
         assert_eq!((sk.sub.as_str(), sk.principal_type.as_str()), ("svc-1", "service_account"));
         let pk = c.introspect(&Credential::ApiKey(PK.into()), None).await.unwrap().unwrap();
@@ -480,7 +607,7 @@ mod tests {
         let cache = IntrospectionCache::new(Duration::from_secs(60), 10);
         let p = Principal {
             sub: "u".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         };
         let now = Instant::now();
         cache.insert([1; 32], p.clone(), Some(unix_now() + 5), now).await;
@@ -496,7 +623,7 @@ mod tests {
         let cache = IntrospectionCache::new(Duration::from_secs(30), 2);
         let p = Principal {
             sub: "u".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(),
+            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
         };
         let now = Instant::now();
         for i in 0..5u8 {
@@ -545,14 +672,48 @@ mod tests {
         assert_eq!(mock.forwarded_for.lock().unwrap().as_deref(), Some("203.0.113.7"));
     }
 
+    const EDGE: &str = "edge-secret";
+
     #[test]
-    fn client_ip_prefers_first_forwarded_entry_and_rejects_junk() {
+    fn client_ip_trusts_xff_only_with_matching_edge_header() {
         let peer: IpAddr = "10.0.0.9".parse().unwrap();
-        assert_eq!(client_ip(Some("203.0.113.7, 10.0.0.1"), Some(peer)), "203.0.113.7".parse().ok());
-        assert_eq!(client_ip(Some("not-an-ip\r\nX-Evil: 1"), Some(peer)), Some(peer));
-        assert_eq!(client_ip(None, Some(peer)), Some(peer));
-        assert_eq!(client_ip(Some("2001:db8::1"), None), "2001:db8::1".parse().ok());
-        assert_eq!(client_ip(None, None), None);
+        let ip = |edge, xff, peer, secret| client_ip(edge, xff, peer, secret);
+        // Attested: right-most hop (Traefik appends), never the forgeable left-most.
+        assert_eq!(
+            ip(Some(EDGE), Some("198.51.100.1, 203.0.113.7"), Some(peer), Some(EDGE)),
+            "203.0.113.7".parse().ok()
+        );
+        // Missing / wrong header or no configured secret: peer.
+        assert_eq!(ip(None, Some("203.0.113.7"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some("nope"), Some("203.0.113.7"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some(EDGE), Some("203.0.113.7"), Some(peer), None), Some(peer));
+        assert_eq!(ip(Some(""), Some("203.0.113.7"), Some(peer), Some("")), Some(peer));
+        // Garbled chain falls back to the peer; no peer and nothing trusted is None.
+        assert_eq!(ip(Some(EDGE), Some("not-an-ip\r\nX-Evil: 1"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some(EDGE), Some("1.2.3.4, junk"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(None, None, Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(ip(Some(EDGE), Some("2001:db8::1"), None, Some(EDGE)), "2001:db8::1".parse().ok());
+        assert_eq!(ip(None, None, None, None), None);
+    }
+
+    #[tokio::test]
+    async fn edge_secret_is_forwarded_with_the_resolved_ip() {
+        let (url, mock) = mock_server().await;
+        let mut c = client(&url, 30, 100);
+        c.edge_secret = Some(EDGE.to_string());
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
+        assert_eq!(mock.edge.lock().unwrap().as_deref(), Some(EDGE));
+        assert_eq!(mock.forwarded_for.lock().unwrap().as_deref(), Some("203.0.113.7"));
+    }
+
+    #[tokio::test]
+    async fn no_edge_header_without_configured_secret() {
+        let (url, mock) = mock_server().await;
+        let c = client(&url, 30, 100);
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
+        assert_eq!(mock.edge.lock().unwrap().as_deref(), None);
     }
 
     #[test]
@@ -561,5 +722,70 @@ mod tests {
             serde_json::from_value(json!({"active": true, "ver": "1", "principal_type": "user", "token_type": "jwt"}))
                 .unwrap();
         assert!(matches!(r.into_principal(), Err(IntrospectionError::Malformed)));
+    }
+
+    /// CAT-267: concurrent misses for one credential make exactly one call.
+    #[tokio::test]
+    async fn concurrent_misses_are_single_flight() {
+        let (url, mock) = mock_server().await;
+        *mock.delay_ms.lock().unwrap() = 150;
+        let c = Arc::new(client(&url, 30, 100));
+        let tasks: Vec<_> = (0..20)
+            .map(|_| {
+                let c = c.clone();
+                tokio::spawn(async move { c.introspect(&Credential::Bearer(JWT.into()), None).await })
+            })
+            .collect();
+        for t in tasks {
+            assert_eq!(t.await.unwrap().unwrap().unwrap().sub, "user-1");
+        }
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+        assert!(c.inflight.lock().await.is_empty(), "single-flight locks are cleaned up");
+    }
+
+    /// Different credentials never wait on each other's single-flight lock.
+    #[tokio::test]
+    async fn different_credentials_resolve_independently() {
+        let (url, mock) = mock_server().await;
+        *mock.delay_ms.lock().unwrap() = 100;
+        let c = Arc::new(client(&url, 30, 100));
+        let (sk, pk) = (Credential::ApiKey(SK.into()), Credential::ApiKey(PK.into()));
+        let (a, b) = tokio::join!(c.introspect(&sk, None), c.introspect(&pk, None));
+        assert_eq!(a.unwrap().unwrap().sub, "svc-1");
+        assert_eq!(b.unwrap().unwrap().sub, "user-2");
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// A connection the server drops without answering (what a reused,
+    /// server-closed keep-alive socket looks like) is retried once.
+    #[tokio::test]
+    async fn dropped_connection_is_retried_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let counter = accepted.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 8192];
+                let _ = sock.read(&mut buf).await;
+                if n == 0 {
+                    drop(sock); // first connection: close without a response
+                    continue;
+                }
+                let body = active("jwt", "user-1", "1").to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let c = client(&format!("http://{addr}/auth/introspect"), 30, 100);
+        let principal = c.introspect(&Credential::Bearer(JWT.into()), None).await.unwrap().unwrap();
+        assert_eq!(principal.sub, "user-1");
+        assert_eq!(accepted.load(Ordering::SeqCst), 2, "one failed attempt + one retry");
     }
 }

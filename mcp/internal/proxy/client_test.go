@@ -7,10 +7,12 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -218,5 +220,49 @@ func assertProxyError(t *testing.T, err error, code int64, name string) {
 	}
 	if strings.Contains(pe.Error(), secretKey) {
 		t.Fatalf("error message leaks the credential")
+	}
+}
+
+// countConns serves 200 OK and records every distinct client connection.
+func countConns(t *testing.T) (*httptest.Server, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]bool{}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	srv.Config.ConnState = func(c net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			mu.Lock()
+			seen[c.RemoteAddr().String()] = true
+			mu.Unlock()
+		}
+	}
+	srv.Start()
+	return srv, func() int { mu.Lock(); defer mu.Unlock(); return len(seen) }
+}
+
+// CAT-258: with keep-alives off every request gets its own connection, so a
+// ClusterIP Service balances each request across rust-flight replicas.
+func TestDisableKeepAlivesOpensConnectionPerRequest(t *testing.T) {
+	for _, tc := range []struct {
+		disable bool
+		want    func(int) bool
+	}{
+		{disable: true, want: func(n int) bool { return n == 5 }},
+		{disable: false, want: func(n int) bool { return n == 1 }},
+	} {
+		srv, conns := countConns(t)
+		c := New(Options{BaseURL: srv.URL, Timeout: time.Second, MaxResponseBytes: 1 << 20,
+			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), DisableKeepAlives: tc.disable})
+		for i := 0; i < 5; i++ {
+			if _, err := c.Do(context.Background(), auth.Credential{}, Request{Method: http.MethodGet, Path: "/health"}); err != nil {
+				t.Fatalf("Do: %v", err)
+			}
+		}
+		if got := conns(); !tc.want(got) {
+			t.Errorf("DisableKeepAlives=%v: %d connections for 5 sequential requests", tc.disable, got)
+		}
+		srv.Close()
 	}
 }

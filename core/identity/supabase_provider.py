@@ -43,14 +43,22 @@ _UNAVAILABLE_MESSAGE = "identity service unavailable"
 def _decode_gotrue_jwt(token: str, secret: str) -> dict[str, Any]:
     """Verify a GoTrue HS256 JWT. Raises ``PyJWTError`` on any failure.
 
-    GoTrue may omit ``aud``, so an audience mismatch falls back to signature +
-    expiry verification only (unchanged legacy behaviour).
+    GoTrue may omit ``aud``, so a token with NO ``aud`` key falls back to signature +
+    expiry verification only. A token whose ``aud`` is present but is not
+    "authenticated" is rejected (CAT-202).
     """
     if not secret:
         raise jwt.InvalidKeyError("JWT secret is not configured")
     try:
         return jwt.decode(token, secret, algorithms=_JWT_ALGORITHMS, audience=_GOTRUE_AUDIENCE)
-    except (jwt.InvalidAudienceError, jwt.MissingRequiredClaimError):
+    except jwt.MissingRequiredClaimError as exc:
+        if getattr(exc, "claim", None) != "aud":
+            raise
+        # PyJWT also raises this for a present-but-empty aud ("", [], null):
+        # only a truly ABSENT key may fall back (L1). The second decode still
+        # verifies signature and expiry.
+        if "aud" in jwt.decode(token, options={"verify_signature": False}):
+            raise jwt.InvalidAudienceError("Invalid audience") from exc
         return jwt.decode(
             token, secret, algorithms=_JWT_ALGORITHMS, options={"verify_aud": False}
         )
@@ -457,6 +465,18 @@ def _optional_str(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
+def _claims_assert_verified_email(claims: Mapping[str, Any]) -> bool:
+    """True when the token itself asserts a verified email.
+
+    Only top-level claims count. ``user_metadata`` is deliberately ignored: a
+    GoTrue user can write their own user_metadata (it ends up in their JWT), so
+    a ``user_metadata.email_verified`` claim is attacker-controlled.
+    """
+    if claims.get("email_verified") is True:
+        return True
+    return bool(_optional_str(claims.get("email_confirmed_at")))
+
+
 def validation_from_gotrue_claims(claims: Any) -> TokenValidation:
     """Map verified GoTrue JWT claims onto the neutral ``TokenValidation``.
 
@@ -474,6 +494,7 @@ def validation_from_gotrue_claims(claims: Any) -> TokenValidation:
         email=_optional_str(claims.get("email")),
         display_name=_metadata_display_name(claims),
         expires_at=int(exp) if isinstance(exp, (int, float)) and not isinstance(exp, bool) else None,
+        email_verified=_claims_assert_verified_email(claims),
         claims=claims,
     )
 
@@ -485,6 +506,11 @@ def _identity_from_record(record: Any) -> Optional[ExternalIdentity]:
         external_id=str(record["id"]),
         email=_optional_str(record.get("email")),
         display_name=_metadata_display_name(record),
+        # Admin API records carry the authoritative confirmation timestamp.
+        email_verified=bool(
+            _optional_str(record.get("email_confirmed_at"))
+            or _optional_str(record.get("confirmed_at"))
+        ),
     )
 
 
@@ -649,3 +675,38 @@ class SupabaseIdentityProvider(IdentityProvider):
         except Exception:
             healthy = False
         return ProviderHealth(healthy=healthy, endpoint=self.public_url)
+
+    # -- signup posture (L5) ---------------------------------------------------
+    async def signup_posture(self) -> dict[str, Any]:
+        """Read GoTrue's public ``/settings`` and flag settings that weaken CAT-203.
+
+        Account linking trusts ``email_confirmed_at``; GoTrue sets that
+        automatically under autoconfirm, and open signup lets anyone create an
+        account for an arbitrary email. An unreadable answer is reported as
+        unknown (never as safe).
+        """
+        autoconfirm: Optional[bool] = None
+        signup_disabled: Optional[bool] = None
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(
+                    f"{self._client.url}/settings", headers={"apikey": self._client.anon_key}
+                )
+            body = response.json() if response.status_code == 200 else None
+            if isinstance(body, Mapping):
+                raw_auto, raw_dis = body.get("mailer_autoconfirm"), body.get("disable_signup")
+                autoconfirm = raw_auto if isinstance(raw_auto, bool) else None
+                signup_disabled = raw_dis if isinstance(raw_dis, bool) else None
+        except (httpx.RequestError, ValueError):
+            pass
+        warnings: list[str] = []
+        if autoconfirm is None or signup_disabled is None:
+            warnings.append("GoTrue signup settings could not be read; posture unknown")
+        if autoconfirm is True:
+            warnings.append(
+                "GoTrue autoconfirm is ON: email_confirmed_at is set without verification, "
+                "and CAT-203 account linking trusts it"
+            )
+        if signup_disabled is False:
+            warnings.append("GoTrue signup is OPEN: anyone can register an arbitrary email")
+        return {"autoconfirm": autoconfirm, "signup_disabled": signup_disabled, "warnings": warnings}

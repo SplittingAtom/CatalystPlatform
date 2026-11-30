@@ -16,6 +16,7 @@ from core.identity import (
     SessionResult,
     get_identity_provider,
 )
+from core.client_ip import get_client_ip as resolve_request_ip
 from models.auth import AuthStatus, ChangePasswordRequest, CurrentUser, PermissionMatrix
 
 logger = logging.getLogger(__name__)
@@ -34,11 +35,8 @@ _LOCKOUT_THRESHOLDS = [
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extract client IP from X-Forwarded-For or request.client."""
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    """Client IP; X-Forwarded-For only honoured from trusted proxies (CAT-204)."""
+    return resolve_request_ip(request)
 
 
 def _lockout_duration(failures: int) -> int:
@@ -570,10 +568,17 @@ async def check_identity_provider_health():
 
     health = await get_identity_provider().health_check()
 
-    return {
-        "healthy": health.healthy,
-        "url": health.endpoint,
-    }
+    response: dict = {"healthy": health.healthy, "url": health.endpoint}
+    # L5: expose autoconfirm/signup posture (CAT-203 linking trusts email_confirmed_at).
+    from core.identity.posture import posture_detail
+
+    try:
+        detail = await posture_detail(get_identity_provider())
+    except Exception:  # health must not fail because the posture probe did
+        detail = None
+    if detail is not None:
+        response["posture"] = detail
+    return response
 
 
 @router.post("/logout")

@@ -5,10 +5,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from api.middleware.auth import get_current_user
+from api.middleware.permissions import require_access
 from config.settings import get_app_db_uri, is_auth_enabled
 from core.scheduler_repository import SchedulerRepository
-from models.auth import CurrentUser
+from core.permissions import has_access
+from models.auth import AccessLevel, CurrentUser
 from models.scheduler import (
     CronNextRuns,
     CronValidation,
@@ -111,7 +112,7 @@ def require_explicit_write_mode(job_type: JobType, config: Optional[dict]) -> No
 
 
 @router.get("/health", response_model=SchedulerHealth)
-def scheduler_health():
+def scheduler_health(user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER))):
     """Check Scheduler module health."""
     repo = get_repository()
     db_ok = repo.health_check()
@@ -158,6 +159,7 @@ def scheduler_health():
 
 @router.get("/state", response_model=SchedulerState)
 def get_scheduler_state(
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get the global scheduler state."""
@@ -168,7 +170,7 @@ def get_scheduler_state(
 @router.post("/pause", response_model=SchedulerState)
 def pause_scheduler(
     reason: Optional[str] = Query(None, description="Reason for pausing"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.ADMIN)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Pause the global scheduler."""
@@ -178,7 +180,7 @@ def pause_scheduler(
 
 @router.post("/resume", response_model=SchedulerState)
 def resume_scheduler(
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.ADMIN)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Resume the global scheduler."""
@@ -193,6 +195,7 @@ def resume_scheduler(
 
 @router.get("/workers")
 def get_worker_status(
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get status of scheduler workers and queue."""
@@ -230,6 +233,7 @@ def get_worker_status(
 @router.get("/cron/validate", response_model=CronValidation)
 def validate_cron(
     expression: str = Query(..., description="Cron expression to validate"),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Validate a cron expression."""
@@ -254,6 +258,7 @@ def validate_cron(
 @router.get("/cron/describe")
 def describe_cron(
     expression: str = Query(..., description="Cron expression to describe"),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get a human-readable description of a cron expression."""
@@ -271,6 +276,7 @@ def get_cron_next_runs(
     expression: str = Query(..., description="Cron expression"),
     timezone: str = Query("UTC", description="Timezone"),
     count: int = Query(5, ge=1, le=20, description="Number of runs to return"),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get the next N scheduled run times for a cron expression."""
@@ -299,6 +305,7 @@ def get_cron_next_runs(
 @router.post("/jobs/ingestion/validate", response_model=IngestionConfigValidation)
 def validate_ingestion_config(
     config: dict,
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Validate an ingestion job configuration.
@@ -336,7 +343,7 @@ def validate_ingestion_config(
 async def test_ingestion_source(
     config: dict,
     limit: int = Query(10, ge=1, le=100, description="Number of rows to preview"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Test an ingestion source and preview data without saving.
@@ -556,7 +563,7 @@ def list_jobs(
     limit: int = Query(20, ge=1, le=100, description="Results per page"),
     sort_by: str = Query("updated", description="Sort by: updated, created, name, next_run"),
     sort_order: str = Query("desc", description="Sort order: asc, desc"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """List scheduled jobs with filters."""
@@ -579,32 +586,40 @@ def list_jobs(
 @router.post("/jobs", response_model=Job, status_code=201)
 def create_job(
     job: JobCreate,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Create a new scheduled job."""
-    repo = get_repository()
+    return create_job_checked(get_repository(), job, user)
+
+
+def create_job_checked(repo: SchedulerRepository, job: JobCreate, user: CurrentUser) -> Job:
+    """Every public route that creates a scheduler job goes through here
+    (POST /scheduler/jobs, /ingest/schedule*): cron, write-mode, python-admin
+    and owner lake-read checks, then token/header encryption (spec §3.2 D9)."""
+    reject_internal_job_type(job.job_type)
 
     valid, error = repo.validate_cron(job.cron_expression)
     if not valid:
         raise HTTPException(status_code=400, detail=f"Invalid cron expression: {error}")
 
     require_explicit_write_mode(job.job_type, job.config)
+    require_python_script_admin(job.job_type, job.config, user)
+    require_owner_lake_read(job.job_type, job.config, user)
 
-    # spec §3.2 (D9): plaintext connector tokens never persist
     from core.ingestion_secrets import encrypt_config_tokens
 
-    job.config = encrypt_config_tokens(job.config)
+    stored = job.model_copy(update={"config": encrypt_config_tokens(job.config)})
 
     # Pass None for owner_id when auth is disabled (anonymous user doesn't exist in DB)
     owner_id = user.id if is_auth_enabled() else None
-    return repo.create_job(job, owner_id)
+    return repo.create_job(stored, owner_id=owner_id)
 
 
 @router.get("/jobs/{job_id}", response_model=Job)
 def get_job(
     job_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get a scheduled job by ID."""
@@ -614,14 +629,159 @@ def get_job(
     if not job:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
 
+    if _is_python_script(job.job_type, job.config) and not _can_see_job_internals(job, user):
+        # the script source may embed credentials
+        return job.model_copy(update={"config": {"language": "python", "redacted": True}})
     return job
+
+
+def _can_see_job_internals(job, user: CurrentUser) -> bool:
+    """Owner, scheduler admin or super admin may see a job's execution
+    output/logs (python-script jobs: super admin, or the owner only when
+    the owner is a super admin themselves)."""
+    if not is_auth_enabled() or getattr(user, "is_super_admin", False):
+        return True
+    if _is_python_script(job.job_type, job.config):
+        return False
+    if job.owner_id is not None and str(job.owner_id) == str(user.id):
+        return True
+    return has_access(user, "scheduler", AccessLevel.ADMIN)
+
+
+def redact_execution(execution: JobExecution, job, user: CurrentUser) -> JobExecution:
+    """Strip output/logs/error_message of an execution the caller may not
+    read; status and timestamps stay visible to scheduler readers."""
+    if job is not None:
+        if _can_see_job_internals(job, user):
+            return execution
+    elif (not is_auth_enabled() or getattr(user, "is_super_admin", False)
+          or has_access(user, "scheduler", AccessLevel.ADMIN)):
+        return execution  # job deleted: admins only
+    return execution.model_copy(update={"output": {}, "logs": None, "error_message": None})
+
+
+def _redact_executions(repo, executions, user: CurrentUser) -> list:
+    jobs: dict = {}
+    result = []
+    for ex in executions:
+        if ex.job_id not in jobs:
+            jobs[ex.job_id] = repo.get_job(ex.job_id)
+        result.append(redact_execution(ex, jobs[ex.job_id], user))
+    return result
+
+
+def _is_python_script(job_type: JobType, config: Optional[dict]) -> bool:
+    language = str((config or {}).get("language", "sql")).strip().lower()
+    return job_type == JobType.SCRIPT and language == "python"
+
+
+def require_python_script_admin(
+    job_type: JobType, config: Optional[dict], user: CurrentUser
+) -> None:
+    """CAT-279: Python script jobs run arbitrary code with the worker's (or,
+    for synchronous triggers, the api's) environment and secrets, so only a
+    super admin may create, change or trigger one. Auth being disabled is no
+    exemption."""
+    if _is_python_script(job_type, config) and not getattr(user, "is_super_admin", False):
+        raise HTTPException(
+            status_code=403,
+            detail="Python script jobs can only be managed by a super admin.",
+        )
+
+
+# Created only by platform code through SchedulerRepository.create_job
+# (Feature Store builds: api.routes.feature_datasets._queue_scheduler_job).
+_INTERNAL_JOB_TYPES = frozenset({JobType.FEATURE_DATASET_BUILD})
+
+
+def reject_internal_job_type(job_type: JobType) -> None:
+    """L5: internal job types are never created or reconfigured through the
+    public routes (a crafted feature_dataset_build job could rebuild someone
+    else's dataset and overwrite its output)."""
+    if job_type in _INTERNAL_JOB_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{job_type.value} jobs are managed by the platform and cannot be "
+            "created or changed here.",
+        )
+
+
+_LAKE_READING_JOB_TYPES = frozenset({JobType.QUERY, JobType.SCRIPT, JobType.FEATURE_DATASET_BUILD})
+
+
+def require_owner_lake_read(
+    job_type: JobType, config: Optional[dict], user: CurrentUser
+) -> None:
+    """CAT-253 (M1): a job that reads the lake runs as its owner, so the
+    creator/editor must pass the lake-read gate now (the executor re-checks
+    the owner at run time). Follows the gate mode (off/audit/enforce)."""
+    from api.lake_read_gate import DENIED_MESSAGE
+    from api.query_errors import QueryHTTPException
+    from core.lake_read_gate import lake_read_allowed
+
+    if job_type not in _LAKE_READING_JOB_TYPES:
+        return
+    if not lake_read_allowed(user, context=f"scheduler {job_type.value} job"):
+        raise QueryHTTPException(403, "POLICY_DENIED", DENIED_MESSAGE)
+
+
+def require_job_owner_or_admin(job: Job, user: CurrentUser) -> None:
+    """CAT-284: a scheduler contributor may change only jobs they own.
+
+    Anyone else's job needs scheduler admin (or super admin). Ownerless jobs
+    (created with auth disabled, or platform-queued) stay open to contributors.
+    """
+    if not is_auth_enabled() or job.owner_id is None:
+        return
+    if str(job.owner_id) == str(user.id):
+        return
+    if has_access(user, "scheduler", AccessLevel.ADMIN):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail="Only the job owner or a scheduler admin can modify this job.",
+    )
+
+
+def _get_job_for_mutation(
+    repo: SchedulerRepository, job_id: UUID, user: CurrentUser, *, allow_internal: bool = False
+) -> Job:
+    """Load a job (404 if missing) and enforce, before ANY mutation (update,
+    enable, pause, disable, delete, trigger): owner-or-admin, python-script
+    jobs super-admin only (ownerless included), and no public change to
+    platform-internal job types."""
+    job = repo.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    require_job_owner_or_admin(job, user)
+    require_python_script_admin(job.job_type, job.config, user)
+    if not allow_internal:
+        reject_internal_job_type(job.job_type)
+    return job
+
+
+def _require_config_owner(job: Job, user: CurrentUser) -> None:
+    """Only the owner (or a super admin) may change a job's config (M5).
+
+    Query/script jobs read the lake with the OWNER's Shield policies, so
+    letting anyone else rewrite the SQL would run it with the owner's access.
+    Ownerless jobs (created with auth disabled) need a super admin: their
+    stored secrets would otherwise follow a rewritten source URL (wave5 N2).
+    """
+    if not is_auth_enabled() or user.is_super_admin:
+        return
+    if job.owner_id is None or str(job.owner_id) != str(user.id):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the job owner can change its configuration.",
+        )
 
 
 @router.put("/jobs/{job_id}", response_model=Job)
 def update_job(
     job_id: UUID,
     update: JobUpdate,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Update a scheduled job."""
@@ -632,15 +792,16 @@ def update_job(
         if not valid:
             raise HTTPException(status_code=400, detail=f"Invalid cron expression: {error}")
 
+    existing = _get_job_for_mutation(repo, job_id, user)
     if update.config is not None:
-        existing = repo.get_job(job_id)
-        if not existing:
-            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        _require_config_owner(existing, user)
+        require_python_script_admin(existing.job_type, update.config, user)
+        require_owner_lake_read(existing.job_type, update.config, user)
         require_explicit_write_mode(existing.job_type, update.config)
 
-        from core.ingestion_secrets import encrypt_config_tokens
+        from core.ingestion_secrets import encrypt_config_tokens, merge_masked_secrets
 
-        update.config = encrypt_config_tokens(update.config)
+        update.config = encrypt_config_tokens(merge_masked_secrets(update.config, existing.config))
 
     job = repo.update_job(job_id, update)
     if not job:
@@ -652,11 +813,12 @@ def update_job(
 @router.delete("/jobs/{job_id}")
 def delete_job(
     job_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Delete a scheduled job."""
     repo = get_repository()
+    _get_job_for_mutation(repo, job_id, user)
 
     if not repo.delete_job(job_id):
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -672,11 +834,12 @@ def delete_job(
 @router.post("/jobs/{job_id}/enable", response_model=Job)
 def enable_job(
     job_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Enable a scheduled job."""
     repo = get_repository()
+    _get_job_for_mutation(repo, job_id, user)
     job = repo.enable_job(job_id)
 
     if not job:
@@ -688,11 +851,12 @@ def enable_job(
 @router.post("/jobs/{job_id}/pause", response_model=Job)
 def pause_job(
     job_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Pause a scheduled job (can be resumed later)."""
     repo = get_repository()
+    _get_job_for_mutation(repo, job_id, user)
     job = repo.pause_job(job_id)
 
     if not job:
@@ -704,11 +868,12 @@ def pause_job(
 @router.post("/jobs/{job_id}/disable", response_model=Job)
 def disable_job(
     job_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Disable a scheduled job."""
     repo = get_repository()
+    _get_job_for_mutation(repo, job_id, user)
     job = repo.disable_job(job_id)
 
     if not job:
@@ -721,7 +886,7 @@ def disable_job(
 def trigger_job(
     job_id: UUID,
     background: bool = Query(True, description="Queue for background execution"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Manually trigger a job execution.
@@ -731,9 +896,8 @@ def trigger_job(
     """
     repo = get_repository()
 
-    job = repo.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    job = _get_job_for_mutation(repo, job_id, user)
+    require_python_script_admin(job.job_type, job.config, user)
 
     # Pass None for triggered_by when auth is disabled
     triggered_by = user.id if is_auth_enabled() else None
@@ -778,7 +942,7 @@ def trigger_job(
 def get_job_executions(
     job_id: UUID,
     limit: int = Query(50, ge=1, le=100, description="Maximum executions to return"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get execution history for a specific job."""
@@ -788,7 +952,7 @@ def get_job_executions(
     if not job:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
 
-    return repo.list_job_executions(job_id, limit)
+    return _redact_executions(repo, repo.list_job_executions(job_id, limit), user)
 
 
 @router.get("/executions", response_model=ExecutionListResponse)
@@ -798,7 +962,7 @@ def list_executions(
     trigger_type: Optional[str] = Query(None, description="Filter by trigger type"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(50, ge=1, le=100, description="Results per page"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """List all job executions with filters."""
@@ -812,13 +976,16 @@ def list_executions(
         limit=limit,
     )
 
-    return repo.list_executions(filters)
+    result = repo.list_executions(filters)
+    return result.model_copy(
+        update={"executions": _redact_executions(repo, result.executions, user)}
+    )
 
 
 @router.get("/executions/{execution_id}", response_model=JobExecution)
 def get_execution(
     execution_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get a specific execution by ID."""
@@ -828,17 +995,20 @@ def get_execution(
     if not execution:
         raise HTTPException(status_code=404, detail=f"Execution not found: {execution_id}")
 
-    return execution
+    return redact_execution(execution, repo.get_job(execution.job_id), user)
 
 
 @router.post("/executions/{execution_id}/cancel", response_model=JobExecution)
 def cancel_execution(
     execution_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Cancel a pending or running execution."""
     repo = get_repository()
+    existing = repo.get_execution(execution_id)
+    if existing is not None:
+        _get_job_for_mutation(repo, existing.job_id, user, allow_internal=True)
     execution = repo.cancel_execution(execution_id)
 
     if not execution:
@@ -858,6 +1028,7 @@ def cancel_execution(
 @router.get("/pools", response_model=list[WorkerPoolSummary])
 def list_worker_pools(
     include_inactive: bool = Query(False, description="Include inactive pools"),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """List all worker pools."""
@@ -868,7 +1039,7 @@ def list_worker_pools(
 @router.post("/pools", response_model=WorkerPool, status_code=201)
 def create_worker_pool(
     pool: WorkerPoolCreate,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.ADMIN)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Create a new worker pool."""
@@ -885,6 +1056,7 @@ def create_worker_pool(
 @router.get("/pools/{pool_id}", response_model=WorkerPool)
 def get_worker_pool(
     pool_id: UUID,
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get a worker pool by ID."""
@@ -901,7 +1073,7 @@ def get_worker_pool(
 def update_worker_pool(
     pool_id: UUID,
     update: WorkerPoolUpdate,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.ADMIN)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Update a worker pool."""
@@ -917,7 +1089,7 @@ def update_worker_pool(
 @router.delete("/pools/{pool_id}")
 def delete_worker_pool(
     pool_id: UUID,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.ADMIN)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Delete a worker pool (cannot delete default pool)."""
@@ -940,6 +1112,7 @@ def delete_worker_pool(
 def list_pool_workers(
     pool_id: UUID,
     include_stopped: bool = Query(False, description="Include stopped workers"),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """List all workers in a pool."""
@@ -962,6 +1135,7 @@ def list_all_workers(
     pool_id: Optional[UUID] = Query(None, description="Filter by pool ID"),
     status: Optional[str] = Query(None, description="Filter by status"),
     include_stopped: bool = Query(False, description="Include stopped workers"),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """List all workers across all pools."""
@@ -977,6 +1151,7 @@ def list_all_workers(
 @router.get("/workers/{worker_id}", response_model=Worker)
 def get_worker(
     worker_id: UUID,
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Get a worker by database ID."""
@@ -992,7 +1167,7 @@ def get_worker(
 @router.post("/workers/cleanup")
 def cleanup_stale_workers(
     stale_minutes: int = Query(5, ge=1, le=60, description="Minutes without heartbeat to consider stale"),
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.ADMIN)),
     _: None = Depends(require_scheduler_enabled),
 ):
     """Mark workers as unhealthy if they haven't sent a heartbeat recently."""

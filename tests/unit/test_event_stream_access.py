@@ -130,3 +130,21 @@ class TestFirehoseAccess:
 
     def test_firehose_absent_from_publish_map(self):
         assert "events:all" not in STREAM_PUBLISH_ACCESS
+
+
+class TestAuthStreamTier:
+    """CAT-213: events:auth carries identity changes; reader is not enough."""
+
+    def test_events_auth_read_requires_contributor(self):
+        assert STREAM_READ_ACCESS["events:auth"] == (
+            "user_management", AccessLevel.CONTRIBUTOR)
+
+    def test_reader_cannot_read_auth_stream(self):
+        user = _make_user(permissions={"user_management": AccessLevel.READER})
+        assert filter_accessible_streams(
+            ["events:auth"], user, STREAM_READ_ACCESS) == []
+
+    def test_contributor_can_read_auth_stream(self):
+        user = _make_user(permissions={"user_management": AccessLevel.CONTRIBUTOR})
+        assert filter_accessible_streams(
+            ["events:auth"], user, STREAM_READ_ACCESS) == ["events:auth"]

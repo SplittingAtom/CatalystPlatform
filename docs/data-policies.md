@@ -347,6 +347,24 @@ Filter expressions are validated on creation and update. The following are block
 - SQL comments (`--` or `/*`)
 - Dangerous SQL keywords: `DROP`, `CREATE`, `ALTER`, `DELETE`, `INSERT`, `UPDATE`, `EXEC`, `EXECUTE`, `GRANT`, `REVOKE`
 
+### Column Reference Validation (CAT-95)
+
+When an enabled `row_filter` or `masking` policy is created or updated through the
+Python API (`/data-policies`), every column it references (row-filter identifiers
+are extracted with DuckDB's SQL parser; `${user.*}` placeholders and subquery
+internals are ignored) must exist in the current Iceberg schema of **every table
+the policy's patterns match**. Otherwise the request fails with `400` naming the
+missing column(s) and table(s). A stale reference would make every keyed (non-admin)
+query on the table fail with `POLICY_ERROR`, while admin queries bypass policies and
+look healthy. Disabling a policy, or edits that do not touch patterns, columns or the
+expression, are never blocked. If the catalog cannot be read the call fails with `503`
+rather than skipping validation. Validation does not run for policies created directly
+against Shield (port 8818).
+
+`GET /data-policies/health` (read-only, `shield:reader`) re-checks all enabled policies
+against the current schemas (e.g. after a column drop or rename) and returns
+`{"healthy", "policies_checked", "stale_policies": [{"policy_id", "name", "problems": {"cat.ns.table": ["missing_col"]}}]}`.
+
 ### Example: Users See Only Their Own Data
 
 ```bash
@@ -525,6 +543,7 @@ All endpoints are accessible through the Python API proxy at `/data-policies`, w
 | `PUT` | `/data-policies/{id}` | Update a policy |
 | `DELETE` | `/data-policies/{id}` | Delete a policy |
 | `GET` | `/data-policies/audit` | Query audit log |
+| `GET` | `/data-policies/health` | List policies whose column references no longer match the table schema |
 | `POST` | `/data-policies/cache/invalidate` | Clear all Shield caches |
 
 Shield also exposes its own REST API directly on port 8818 (same endpoints without the `/data-policies` prefix).

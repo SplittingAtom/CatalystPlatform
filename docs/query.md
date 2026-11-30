@@ -469,6 +469,93 @@ The DataFusion backend has the following limitations:
 - DML statements (INSERT, UPDATE, DELETE) are blocked
 - Maximum query length: 100KB
 
+## Time Limits and Long-Running Queries (notebooks, workspaces, n8n)
+
+### Limits by layer
+
+| Layer | Limit | Setting | What the client sees |
+|-------|-------|---------|----------------------|
+| API request (`/query/sql`, `/query/...`) | **120 s** | `QUERY_TIMEOUT` (api timeout middleware); other routes default to 30 s (`REQUEST_TIMEOUT`) | HTTP 504, JSON, `error_code: "TIMEOUT"` |
+| API to DuckDB worker | 130 s | `DUCKDB_QUERY_TIMEOUT` | surfaced through the API limit above |
+| API to DataFusion (auto/explicit routing) | 125 s | `DATAFUSION_ROUTE_TIMEOUT` | HTTP 504, JSON, `error_code: "TIMEOUT"` |
+| Flight server (HTTP `:8817` and gRPC `:8816`) | **110 s** | `FLIGHT_QUERY_TIMEOUT_SECONDS` | HTTP 504, JSON `{"error": "..."}` (no `error_code`) |
+| Traefik ingress | no custom read/write timeout is configured (Traefik defaults apply); the server limits above fire first | n/a | n/a |
+
+Plan for **about 2 minutes at most** per query on any path. The Flight limit is
+deliberately below the API limit so the engine cancels the query before the
+caller's connection times out. Queue waits (HTTP 429 `Retry-After`) happen
+before execution starts and do not count toward these limits.
+
+### Timeout responses
+
+A query that hits an API-side limit returns structured JSON, never an empty body (the `detail` wording is illustrative; `error_code` is the stable field):
+
+```json
+{"detail": "Query exceeded the 120s time limit. Narrow the query, or use engine=datafusion / the Flight endpoint for large tables.",
+ "error_code": "TIMEOUT"}
+```
+
+`detail` is always a string; branch on `error_code` (other codes: `SYNTAX_ERROR`,
+`BINDER_ERROR`, `CATALOG_ERROR`, `POLICY_ERROR`, `POLICY_DENIED`, `FORBIDDEN_STATEMENT`,
+`RATE_LIMITED`, `ENGINE_BUSY`, `RESOURCE_LIMIT`, `INTERNAL_ERROR`). Retrying the same
+query on the same engine will time out again; change the query or the engine.
+
+### Large tables: engine routing
+
+`POST /query/sql` accepts `"engine": "duckdb" | "datafusion" | "auto"`.
+
+- `datafusion` runs the query on the Rust data plane (parallel Parquet scans,
+  tables only, SELECT only, Shield policies applied) and is the right choice for
+  scans and aggregates over tens of millions of rows.
+- `auto` routes to DataFusion when the referenced tables are large
+  (`QUERY_ROUTE_DATAFUSION_MIN_BYTES`, default 64 MiB, or `QUERY_ROUTE_DATAFUSION_MIN_ROWS`,
+  default 10M rows) and keeps small queries on DuckDB. When the
+  `query_auto_routing` flag is on, omitting `engine` behaves like `auto`.
+  The response reports the choice in `engine` and `routed_reason`.
+- Views are DuckDB-only.
+
+```bash
+curl -s -X POST "$CATALYST_API_URL/query/sql" \
+  -H "X-API-Key: $CATALYST_API_KEY" -H "Content-Type: application/json" \
+  -d '{"sql": "SELECT vendorid, COUNT(*) FROM nyc.taxi.yellowcab2022 GROUP BY 1", "engine": "datafusion"}'
+```
+
+### Direct DataFusion HTTP path with an API key
+
+For long or heavy queries you can bypass the API and call the Flight server's
+HTTP endpoint directly (`https://catalyst-flight.atom.splittingatom.io/query`).
+It accepts the same credentials as the API (`X-API-Key: pk_live_...` / `sk_live_...`,
+or `Authorization: Bearer <jwt|key>`), validated through the API's
+`/auth/introspect`. Shield row filters and masking are applied for the caller, and
+the per-request limit is the Flight 110 s deadline. This is a synchronous call
+(there is no async submit/poll endpoint); its response is the same columnar JSON
+envelope as `/query/sql`. A request may pass `max_rows` to cap the result; the
+response sets `truncated` when rows were dropped.
+
+```python
+import os
+import requests
+
+FLIGHT_URL = "https://catalyst-flight.atom.splittingatom.io"
+
+resp = requests.post(
+    f"{FLIGHT_URL}/query",
+    headers={"X-API-Key": os.environ["CATALYST_API_KEY"]},
+    json={
+        "sql": "SELECT vendorid, COUNT(*) AS n FROM nyc.taxi.yellowcab2022 GROUP BY 1",
+        "max_rows": 100_000,
+    },
+    timeout=130,  # slightly above the 110 s server deadline
+)
+if resp.status_code == 504:
+    raise TimeoutError(resp.json()["error"])   # server-side deadline; narrow the query
+resp.raise_for_status()
+body = resp.json()   # {"schema": [...], "data": {col: [...]}, "row_count": N, ...}
+```
+
+The gRPC Arrow Flight server (`:8816`, in-cluster) accepts the key as `x-api-key`
+call metadata for streaming large results; it is not exposed through the ingress.
+
 ## SQL Execution
 
 Only one statement is executed at a time. When the editor contains multiple statements separated by `;`, the editor determines which single statement to execute based on selection or cursor position (see Multi-Statement Execution above). The selected statement is sent to the backend:

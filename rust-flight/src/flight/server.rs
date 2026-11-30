@@ -3,6 +3,7 @@
 //! This module implements the Arrow Flight service that streams query results
 //! to clients using Apache Arrow's columnar format.
 
+use crate::admission::{GateConfig, GateError, QueryGate};
 use anyhow::{Context, Result};
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
@@ -24,14 +25,20 @@ use crate::config::Config;
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
-use crate::flight::introspection::{client_ip, Credential};
+use crate::flight::introspection::Credential;
 use crate::query::executor::QueryExecutor;
+use crate::flight::visibility;
+use crate::lake_gate::{self, LakeReadGate, ReadScope};
+use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
 /// Arrow Flight server for the Catalyst AI Datalake.
 pub struct FlightServer {
     config: Config,
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
+    gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
 }
 
@@ -40,7 +47,7 @@ impl FlightServer {
     pub fn new(config: Config) -> Result<Self> {
         // Create catalog client
         let catalog_client = Arc::new(
-            RestCatalogClient::new(&config.catalog)
+            RestCatalogClient::from_config_and_env(&config.catalog)
                 .context("Failed to create catalog client")?,
         );
 
@@ -57,6 +64,9 @@ impl FlightServer {
             config,
             catalog_client,
             query_executor,
+            gate: Arc::new(QueryGate::new(GateConfig::from_env())),
+            limiter: Arc::new(QueryRateLimiter::from_env()),
+            lake_gate: lake_gate::default_gate(),
             authenticator,
         })
     }
@@ -66,18 +76,29 @@ impl FlightServer {
         config: Config,
         catalog_client: Arc<RestCatalogClient>,
         query_executor: Arc<RwLock<QueryExecutor>>,
+        gate: Arc<QueryGate>,
+        limiter: Arc<QueryRateLimiter>,
+        lake_gate: Arc<dyn LakeReadGate>,
         authenticator: Option<Arc<Authenticator>>,
     ) -> Self {
         Self {
             config,
             catalog_client,
             query_executor,
+            gate,
+            limiter,
+            lake_gate,
             authenticator,
         }
     }
 
     /// Start the Flight server.
-    pub async fn serve(self, addr: &str) -> Result<()> {
+    /// Serve until `shutdown` resolves, then stop accepting and drain in-flight
+    /// streams (CAT-258: scale-down / rollouts must not abort running queries).
+    pub async fn serve_with_shutdown<F>(self, addr: &str, shutdown: F) -> Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send,
+    {
         let addr = addr.parse().context("Invalid server address")?;
 
         info!("Starting Flight server on {}", addr);
@@ -85,13 +106,16 @@ impl FlightServer {
         let service = FlightServiceImpl {
             catalog_client: self.catalog_client,
             query_executor: self.query_executor,
+            gate: self.gate,
+            limiter: self.limiter,
+            lake_gate: self.lake_gate,
             authenticator: self.authenticator,
             config: self.config,
         };
 
         Server::builder()
             .add_service(FlightServiceServer::new(service))
-            .serve(addr)
+            .serve_with_shutdown(addr, shutdown)
             .await
             .context("Flight server failed")?;
 
@@ -99,10 +123,36 @@ impl FlightServer {
     }
 }
 
+/// Map an admission/deadline failure to a gRPC status (CAT-259).
+fn gate_status(e: GateError) -> Status {
+    match e {
+        GateError::Busy => Status::resource_exhausted(e.to_string()),
+        GateError::Timeout(_) => {
+            tracing::warn!("Flight query cancelled at server deadline");
+            Status::deadline_exceeded(e.to_string())
+        }
+    }
+}
+
+/// gRPC status for a rate-limited query (RESOURCE_EXHAUSTED + retry-after).
+fn rate_limited_status(e: crate::query_limits::RateLimited) -> Status {
+    let mut status = Status::resource_exhausted(format!(
+        "{} [RATE_LIMITED] retry in {}s",
+        RATE_LIMITED_DETAIL, e.retry_after_secs
+    ));
+    if let Ok(v) = e.retry_after_secs.to_string().parse() {
+        status.metadata_mut().insert("retry-after", v);
+    }
+    status
+}
+
 /// Flight service implementation.
 struct FlightServiceImpl {
     catalog_client: Arc<RestCatalogClient>,
     query_executor: Arc<RwLock<QueryExecutor>>,
+    gate: Arc<QueryGate>,
+    limiter: Arc<QueryRateLimiter>,
+    lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
     config: Config,
 }
@@ -124,8 +174,22 @@ impl FlightServiceImpl {
         };
         // gRPC (:8816) has no proxy in front, so a client-sent x-forwarded-for
         // is untrusted: attribute rate limits to the real transport peer.
-        let ip = client_ip(None, request.remote_addr().map(|a| a.ip()));
+        let ip = request.remote_addr().map(|a| a.ip());
         authenticator.authenticate(credential, ip).await.map_err(auth_status)
+    }
+
+    /// Per-principal query rate limit (CAT-256). Skipped when there is no
+    /// introspected principal (auth disabled / deprecated local_jwt mode).
+    async fn enforce_rate_limit<T>(
+        &self,
+        request: &Request<T>,
+        principal: Option<&crate::flight::introspection::Principal>,
+    ) -> Result<(), Status> {
+        let Some(principal) = principal else {
+            return Ok(());
+        };
+        let admitted = request.metadata().get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
+        self.limiter.check(&principal.sub, admitted).await.map_err(rate_limited_status)
     }
 
     /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.
@@ -193,11 +257,18 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<Criteria>,
     ) -> Result<Response<Self::ListFlightsStream>, Status> {
-        let token = self.authenticate(&request).await?.token;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         debug!("Listing flights");
+        // The listing itself is a catalog read: gate it before touching the catalog.
+        self.lake_gate
+            .check(principal.as_ref(), ReadScope::Listing)
+            .await
+            .map_err(|e| Status::permission_denied(e.to_string()))?;
 
         let catalog_client = self.catalog_client.clone();
+        let executor = self.query_executor.clone();
+        let lake_gate = self.lake_gate.clone();
 
         let stream = async_stream::try_stream! {
             // List all namespaces and their tables (pass token for auth)
@@ -215,9 +286,15 @@ impl FlightService for FlightServiceImpl {
                     .await
                     .map_err(|e| Status::internal(format!("Failed to list tables in {}: {}", namespace, e)))?;
 
-                for table in tables {
-                    let table_id = format!("{}.{}", namespace, table);
+                // Only tables this caller could also query (Shield + lake gate).
+                let table_ids: Vec<String> =
+                    tables.iter().map(|t| format!("{}.{}", namespace, t)).collect();
+                let visible = visibility::filter_visible(
+                    &executor, lake_gate.as_ref(), principal.as_ref(), token_ref, table_ids,
+                )
+                .await?;
 
+                for table_id in visible {
                     let flight_info = FlightInfo::new()
                         .with_descriptor(FlightDescriptor::new_path(vec![table_id.clone()]))
                         .with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(table_id.into_bytes())));
@@ -235,10 +312,18 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<FlightInfo>, Status> {
-        self.authenticate(&request).await?;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let descriptor = request.into_inner();
         debug!("Getting flight info for: {:?}", descriptor);
+        visibility::ensure_visible(
+            &self.query_executor,
+            self.lake_gate.as_ref(),
+            principal.as_ref(),
+            token.as_deref(),
+            &visibility::descriptor_table_ids(&descriptor),
+        )
+        .await?;
 
         let flight_info = FlightInfo::new()
             .with_descriptor(descriptor.clone())
@@ -260,31 +345,35 @@ impl FlightService for FlightServiceImpl {
     ) -> Result<Response<Self::DoGetStream>, Status> {
         let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
-        let ticket = request.into_inner();
-        let sql = Self::parse_sql_ticket(&ticket)?;
+        let sql = Self::parse_sql_ticket(request.get_ref())?;
+        self.lake_gate
+            .check(
+                principal.as_ref(),
+                ReadScope::Tables(&crate::query::sql_parser::extract_table_references(&sql)),
+            )
+            .await
+            .map_err(|e| Status::permission_denied(e.to_string()))?;
+        self.enforce_rate_limit(&request, principal.as_ref()).await?;
 
         info!("Executing query: {}", sql);
 
         let executor = self.query_executor.clone();
+        let gate = self.gate.clone();
         let _batch_size = self.config.flight.batch_size;
 
-        // Execute the query and stream results
+        // Execute the query and stream results. The admission is held for the
+        // stream's whole life and released when it ends or the client drops it.
         let stream = async_stream::try_stream! {
+            let _admission = gate.admit().await.map_err(gate_status)?;
             let executor_guard = executor.read().await;
 
             // Execute the query (pass token for catalog API authentication)
-            let (batches, masking_directives) = executor_guard
-                .execute_sql_as(&sql, token.as_deref(), principal.as_ref())
+            // Shield masks and row filters are part of the plan (CAT-283).
+            let batches = gate
+                .with_deadline(executor_guard.execute_sql_as(&sql, token.as_deref(), principal.as_ref()))
                 .await
-                .map_err(|e| {
-                    error!("Query execution failed: {}", e);
-                    Status::internal(format!("Query execution failed: {}", e))
-                })?;
-
-            // Apply column masking to result batches.
-            let batches = crate::policy::masking::apply_masking_to_batches(
-                batches, &masking_directives,
-            );
+                .map_err(gate_status)?
+                .map_err(query_status)?;
 
             // Encode schema + dictionaries + batches to wire FlightData.
             // (arrow-flight 54+ removed flight_data_from_arrow_batch; the
@@ -391,7 +480,7 @@ impl FlightService for FlightServiceImpl {
         &self,
         request: Request<FlightDescriptor>,
     ) -> Result<Response<SchemaResult>, Status> {
-        let token = self.authenticate(&request).await?.token;
+        let AuthOutcome { token, principal } = self.authenticate(&request).await?;
 
         let descriptor = request.into_inner();
 
@@ -410,6 +499,14 @@ impl FlightService for FlightServiceImpl {
         }
 
         debug!("GetSchema for table: {}", table_id);
+        visibility::ensure_visible(
+            &self.query_executor,
+            self.lake_gate.as_ref(),
+            principal.as_ref(),
+            token.as_deref(),
+            std::slice::from_ref(&table_id),
+        )
+        .await?;
 
         // Parse table identifier into namespace + table
         let (namespace, table_name) =
@@ -443,6 +540,19 @@ impl FlightService for FlightServiceImpl {
             })
             .collect();
 
+        // Masked columns are typed as the policy view returns them (CAT-283).
+        let masks = self
+            .query_executor
+            .read()
+            .await
+            .shield_masks(token.as_deref(), principal.as_ref(), &table_id)
+            .await
+            .map_err(|e| match e.downcast_ref::<crate::query::policy_view::PolicyError>() {
+                Some(p) => Status::failed_precondition(p.0.clone()),
+                None => visibility::policy_status(&e),
+            })?;
+        let arrow_fields =
+            crate::query::policy_view::masked_fields(&table_id, &arrow_fields, &masks);
         let arrow_schema = arrow_schema::Schema::new(arrow_fields);
 
         // Encode schema as IPC bytes
@@ -473,6 +583,16 @@ impl FlightService for FlightServiceImpl {
 
 /// Convert an Iceberg type (from JSON metadata) to an Arrow DataType.
 /// Map an authentication failure to a gRPC status with a generic message.
+/// gRPC status for a failed query: a data policy that cannot be applied
+/// (e.g. hash mask under the default salt, L9) is FAILED_PRECONDITION.
+fn query_status(e: anyhow::Error) -> Status {
+    if let Some(p) = e.downcast_ref::<crate::query::policy_view::PolicyError>() {
+        return Status::failed_precondition(p.0.clone());
+    }
+    error!("Query execution failed: {}", e);
+    Status::internal(format!("Query execution failed: {}", e))
+}
+
 fn auth_status(failure: AuthFailure) -> Status {
     match failure {
         AuthFailure::Unavailable => Status::unavailable(failure.message()),
@@ -575,5 +695,19 @@ fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataTy
             }
         }
         _ => arrow_schema::DataType::Utf8,
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::rate_limited_status;
+    use crate::query_limits::RateLimited;
+
+    #[test]
+    fn rate_limit_maps_to_resource_exhausted_with_retry_after() {
+        let status = rate_limited_status(RateLimited { retry_after_secs: 42 });
+        assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+        assert!(status.message().contains("RATE_LIMITED"));
+        assert_eq!(status.metadata().get("retry-after").unwrap(), "42");
     }
 }

@@ -145,8 +145,19 @@ app.add_middleware(
 # Add timeout middleware (prevents slow requests from blocking workers indefinitely)
 app.add_middleware(TimeoutMiddleware)
 
+# Query error envelope {"detail", "error_code"} (CAT-94).
+from api.query_errors import QueryHTTPException, query_exception_handler  # noqa: E402
+
+app.add_exception_handler(QueryHTTPException, query_exception_handler)
+
 # Add authentication middleware
 app.add_middleware(AuthMiddleware)
+
+# CAT-260: forward /query/* to the DuckDB query workers when the
+# duckdb_query_workers_enabled flag is on. Outside Auth (the worker validates
+# the caller's own credential), inside CORS (browsers still get CORS headers).
+from api.middleware.query_offload import QueryOffloadMiddleware
+app.add_middleware(QueryOffloadMiddleware)
 
 # Add CORS middleware LAST so it's the outermost layer
 # This ensures CORS headers are added to ALL responses, including errors from other middleware
@@ -309,6 +320,21 @@ async def startup_event():
     import logging
     import os
     from config.settings import is_feature_enabled, get_settings
+
+    # CAT-84: log whether workers x pool x DUCKDB_MEMORY_LIMIT fits the pod.
+    from core.duckdb_budget import log_budget_at_startup
+    log_budget_at_startup()
+
+    # M3: loud signal (ERROR + gauge) while hash masks use the default salt.
+    from core.masking_salt_check import check_masking_salt
+    check_masking_salt()
+
+    # L5: warn when GoTrue autoconfirm/open signup weakens CAT-203 linking.
+    from config.settings import is_auth_enabled as _auth_on
+    if _auth_on():
+        from core.identity import get_identity_provider
+        from core.identity.posture import log_identity_posture_at_startup
+        await log_identity_posture_at_startup(get_identity_provider())
 
     logger = logging.getLogger(__name__)
 

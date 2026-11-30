@@ -51,7 +51,7 @@ func TestEveryTemplateIsServedAndHashed(t *testing.T) {
 // WS 79b07e43 / CAT-248: foundry-mcp's templates, each hashed from its own
 // bytes, kept out of catalyst-mcp's set and findable by Lookup.
 func TestFoundryTemplatesAreServedAndHashed(t *testing.T) {
-	want := map[string]string{WorkspacePickerURI: "workspace-picker", ClusterStatsURI: "cluster-stats", ContainersURI: "containers", RuntimesURI: "runtimes"}
+	want := map[string]string{WorkspacePickerURI: "workspace-picker", ClusterStatsURI: "cluster-stats", ContainersURI: "containers", RuntimesURI: "runtimes", ApplicationPickerURI: "application-picker"}
 	got := FoundryTemplates()
 	if len(got) != len(want) {
 		t.Fatalf("foundry templates = %+v", got)

@@ -167,8 +167,16 @@ class TestLifecycle:
         assert not client_catalog.table_exists((*NS, "rename_src"))
 
     def test_register_table(self, client_catalog):
-        """registerTable adopts an existing metadata file (CAT-74)."""
-        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        """registerTable adopts an existing metadata file (CAT-74).
+
+        The file belongs to a dropped (not purged) table: adopting a LIVE
+        table's metadata would give two tables one directory (CAT-287 H1).
+        """
+        table = client_catalog.create_table(
+            (*NS, "register_src"),
+            schema=Schema(NestedField(1, "id", LongType(), required=True)),
+        )
+        client_catalog.drop_table((*NS, "register_src"))
         registered = client_catalog.register_table(
             (*NS, "registered_tbl"), table.metadata_location
         )
@@ -178,6 +186,36 @@ class TestLifecycle:
         assert {f.name for f in loaded.schema().fields} == {
             f.name for f in table.schema().fields
         }
+
+    def test_register_live_tables_metadata_is_400(self, client_catalog, server_url):
+        """CAT-287 H1: a second table on a live table's directory is refused."""
+        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/register",
+            json={"name": "hijack_tbl", "metadata-location": table.metadata_location},
+        )
+        _assert_spec_error(resp, 400, "BadRequestException")
+
+    def test_create_inside_live_table_is_400(self, client_catalog, server_url):
+        table = client_catalog.load_table((*NS, "lifecycle_tbl"))
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables",
+            json={
+                "name": "nested_tbl",
+                "location": f"{table.location()}/nested",
+                "schema": {"type": "struct", "schema-id": 0, "fields": [
+                    {"id": 1, "name": "id", "required": True, "type": "long"}]},
+            },
+        )
+        _assert_spec_error(resp, 400, "BadRequestException")
+
+    def test_set_location_commit_is_400(self, server_url):
+        resp = httpx.post(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/lifecycle_tbl",
+            json={"requirements": [], "updates": [
+                {"action": "set-location", "location": "file:///tmp/elsewhere"}]},
+        )
+        _assert_spec_error(resp, 400, "BadRequestException")
 
     def test_register_metadata_outside_tier_bucket_is_400(self, server_url):
         resp = httpx.post(
@@ -601,3 +639,10 @@ class TestErrorEnvelope:
 
         with pytest.raises(NoSuchTableError):
             client_catalog.load_table((*NS, "definitely_missing"))
+
+    def test_501_credential_refresh_without_sts(self, server_url):
+        """CAT-287: loadCredentials exists but needs STS vending (off by default)."""
+        resp = httpx.get(
+            f"{server_url}/v1/catalyst/namespaces/{NS_PATH}/tables/any/credentials"
+        )
+        _assert_spec_error(resp, 501, "UnsupportedOperationException")

@@ -794,3 +794,57 @@ Data policies are only enforced on queries routed through the **Rust Flight** ba
 Super admins bypass all policy evaluation.
 
 See [Architecture - Shield Microservice](architecture.md#shield-microservice) for implementation details and configuration.
+
+## Edge attestation, query rate limits and masking salt (security hardening)
+
+### Client IP and `X-Catalyst-Edge` (CAT-204)
+
+Per-IP controls (login 5/min, introspection 600/min) key on the client IP.
+`X-Forwarded-For` is honoured **only** when the request carries
+`X-Catalyst-Edge: <secret>` equal to `EDGE_PROXY_SECRET`. Traefik stamps that
+header on every public route through the `catalyst-edge-attest` Middleware
+(`k8s/ingress/edge-attest-middleware.yaml.template`; `customRequestHeaders`
+overwrites any client-sent value). Pods inside the cluster cannot know the
+secret, so a Foundry workload cannot forge a client IP. With the secret unset,
+XFF is never trusted. The right-most hop is used (Traefik appends the real
+peer). rust-flight and mcp resolve the IP the same way and forward it to
+`/auth/introspect` as a single hop together with the secret.
+
+Provision with `scripts/ops/apply-edge-secret.sh` (owner, on compute1): creates
+Secret `catalyst-edge-proxy` once and renders the Middleware. Apply it before
+the Ingress objects, then restart api, duckdb-query, flight-rust, mcp and
+foundry-mcp. Rotation: delete the Secret, re-run, restart.
+
+### Query admission token and rate limiter: known limits (L3)
+
+- The limiter in rust-flight is per pod and in memory. With N flight replicas a
+  direct caller can reach N x the configured limit (20/min, 200/h). API-routed
+  traffic is exempt through the admission token, so the API limiter is the
+  effective cap for it. A shared (Valkey) limiter would remove the N factor.
+- The admission token (`X-Catalyst-Query-Admitted`, HMAC over principal id and
+  timestamp) is bound to neither a request nor a nonce. Anyone who captures one
+  can replay it for the 60 s validity window and skip the flight limiter for
+  that principal. It never leaves the cluster (the API does not forward a
+  client-supplied value), so treat it as an internal credential.
+- Requests without an introspected principal (auth disabled, deprecated
+  `local_jwt` mode) are not limited.
+- `QUERY_RATE_LIMIT_OVERRIDES` gives the benchmark principal a very high limit
+  on the public flight endpoint: keep that credential private.
+
+### Hash-mask salt (M3)
+
+Hash masks are `sha256(salt || value)`. Set Secret `catalyst-masking-salt`
+(`WITH_MASKING_SALT=1 scripts/ops/apply-edge-secret.sh`, then restart api,
+duckdb-query, scheduler-worker, flight-rust). Until then the public default salt
+is used and the api and flight log an ERROR and export
+`catalyst_masking_default_salt_in_use 1` (alert on it). Changing the salt later
+changes every hashed mask output, so joins and comparisons against earlier
+results break; create it once.
+
+### GoTrue posture (L5)
+
+CAT-203 links an external identity to an existing user only if the provider
+reports the email confirmed (`email_confirmed_at`). GoTrue sets that
+automatically when autoconfirm is on, so keep `GOTRUE_MAILER_AUTOCONFIRM=false`
+and signup disabled. The api warns at startup and `GET /auth/supabase/health`
+returns a `posture` object (`autoconfirm`, `signup_disabled`, `warnings`).

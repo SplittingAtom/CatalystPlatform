@@ -123,8 +123,14 @@ def conformance_app(catalyst_catalog, warehouse_root):
         return None
 
     app.dependency_overrides[iceberg_rest.verify_iceberg_auth] = _no_auth
+    # The per-route catalog permission guards (CAT-217) read the same flag.
+    auth_flag_patch = patch(
+        "api.routes.iceberg_rest.is_auth_enabled", return_value=False
+    )
+    auth_flag_patch.start()
 
     yield app
+    auth_flag_patch.stop()
     settings_patch.stop()
     oauth_cred_patch.stop()
     oauth_secret_patch.stop()

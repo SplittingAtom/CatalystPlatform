@@ -71,6 +71,7 @@ func run(logger *slog.Logger) error {
 			Logger:           logger,
 			UserAgent:        "catalyst-mcp/" + version,
 		}),
+		Flight:            flightProxy(cfg, logger),
 		CheckSelect:       sqlguard.RequireSingleSelect,
 		QuerySlots:        limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
 		OnNamespacesCache: observe.CacheObserver(metrics.NamespacesCache),
@@ -78,7 +79,7 @@ func run(logger *slog.Logger) error {
 	})
 	metrics.KnowTools(toolNames...)
 	gate := introspect.NewGate(
-		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout),
+		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout).WithEdgeSecret(cfg.EdgeProxySecret),
 		introspect.NewCache(cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries, time.Now),
 		logger,
 	).WithMaxInflight(cfg.IntrospectMaxInflight).WithCacheObserver(observe.CacheObserver(metrics.IntrospectCache))
@@ -124,4 +125,24 @@ func run(logger *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// flightProxy is the DataFusion engine's upstream (rust-flight HTTP), or nil
+// when MCP_FLIGHT_BASE_URL resolves to nothing; query_sql_datafusion then
+// refuses with a clear error instead of failing at call time.
+func flightProxy(cfg config.Config, logger *slog.Logger) *proxy.Client {
+	if cfg.FlightBaseURL == "" {
+		logger.Warn("DataFusion engine not configured: query_sql_datafusion will refuse")
+		return nil
+	}
+	return proxy.New(proxy.Options{
+		BaseURL:          cfg.FlightBaseURL,
+		Timeout:          cfg.ProxyTimeout,
+		MaxResponseBytes: cfg.MaxResponseBytes,
+		Logger:           logger,
+		UserAgent:        "catalyst-mcp/" + version,
+		// rust-flight runs as several replicas behind a ClusterIP Service:
+		// per-request connections spread queries across them (CAT-258).
+		DisableKeepAlives: true,
+	})
 }

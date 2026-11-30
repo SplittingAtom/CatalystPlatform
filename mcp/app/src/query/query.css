@@ -6,7 +6,16 @@
 .query textarea:focus-visible { box-shadow: inset 0 0 0 2px var(--ring); }
 .query .actions { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--bg-2); border-top: 1px solid var(--line); }
 .query .actions .hint { flex: 1; }
+.query .actions .engine { display: inline-flex; align-items: center; gap: 4px; }
+.query .actions .engine select { font: inherit; color: inherit; background: var(--bg-1, transparent); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
 .query .results { flex: 1; overflow: auto; padding: 8px 10px; min-height: 0; }
 .query .results .grid-wrap { max-height: none; }
 .query .primary:disabled, .query .ghost:disabled { opacity: 0.5; cursor: default; }
 .query .meta { display: flex; gap: 12px; margin: 0 0 6px; }
+
+/* Fit (sizing.ts): a frame that grows with the app up to the host's maxHeight
+   (Kobe's chat cards). Size to content between the 460px floor and that cap;
+   past the cap the results scroll and the editor keeps its size. */
+:root[data-sizing="fit"] .query:not(.is-fullscreen) { height: auto; max-height: var(--frame-max-height); }
+:root[data-sizing="fit"] .query:not(.is-fullscreen) .editor { flex: none; }
+:root[data-sizing="fit"] .query:not(.is-fullscreen) .results { flex: 1 1 auto; }

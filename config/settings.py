@@ -479,7 +479,7 @@ class FusionConfig:
 def _ingestion_allowed_paths() -> list[str]:
     """INGESTION_ALLOWED_PATHS, falling back to the legacy CATALYST_* var."""
     raw = os.getenv("INGESTION_ALLOWED_PATHS") or os.getenv(
-        "CATALYST_ALLOWED_INGESTION_PATHS", "/data,/var/catalyst/data,/tmp"
+        "CATALYST_ALLOWED_INGESTION_PATHS", "/data,/var/catalyst/data"
     )
     return [p.strip() for p in raw.split(",") if p.strip()]
 

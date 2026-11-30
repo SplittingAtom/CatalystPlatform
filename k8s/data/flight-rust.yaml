@@ -28,7 +28,14 @@ metadata:
     app.kubernetes.io/component: dataplane
     app.kubernetes.io/part-of: catalyst
 spec:
-  replicas: 1
+  # CAT-258: stateless (the Flight ticket carries the SQL), so it scales out.
+  # The HPA below owns the replica count; this is the floor it starts from.
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: flight-rust
@@ -39,6 +46,34 @@ spec:
         app.kubernetes.io/component: dataplane
         app.kubernetes.io/part-of: catalyst
     spec:
+      # Long enough to drain the slowest in-flight query (client timeout 120 s);
+      # the server stops accepting on SIGTERM and finishes running queries.
+      terminationGracePeriodSeconds: 150
+      # Spread replicas across nodes; prefer the 12-CPU nodes (compute5-7).
+      # Hard spread (CAT-258): with ScheduleAnyway the scheduler packed two
+      # replicas on one node during a rollout. matchLabelKeys limits the count
+      # to the current ReplicaSet so terminating old pods don't skew it.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: flight-rust
+          matchLabelKeys:
+            - pod-template-hash
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 50
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - compute5.atom.splittingatom.io
+                      - compute6.atom.splittingatom.io
+                      - compute7.atom.splittingatom.io
       containers:
         - name: flight-rust
           image: localhost:30500/catalyst/flight-rust:latest
@@ -47,6 +82,9 @@ spec:
               name: grpc
             - containerPort: 8817
               name: http
+            # CAT-259: Prometheus metrics (pod-IP only; not behind the ingress).
+            - containerPort: 9817
+              name: metrics
           env:
             - name: FLIGHT_RUST_HOST
               value: "0.0.0.0"
@@ -93,6 +131,19 @@ spec:
               value: "http://shield:8818"
             - name: PYTHON_API_URL
               value: "http://api:8000"
+            # CAT-217 (option b): load tables from /v1/catalyst as a dedicated
+            # service account (sk_live_, catalog:read) instead of forwarding the
+            # caller's credential; Shield still evaluates the caller. Required
+            # for API-key (MCP) DataFusion queries, since personal keys never
+            # receive S3 credentials. Optional: unset = forward the caller.
+            # Secret: kubectl create secret generic flight-rust-catalog \
+            #   --from-literal=ICEBERG_SERVICE_TOKEN=sk_live_... -n catalyst
+            - name: ICEBERG_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: flight-rust-catalog
+                  key: ICEBERG_SERVICE_TOKEN
+                  optional: true
             - name: SUPABASE_JWT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -106,12 +157,81 @@ spec:
             # heavy joins spill/back-pressure instead of OOM-killing the pod.
             - name: DATAFUSION_MEMORY_POOL_MB
               value: "3072"
+            # CAT-266: process-wide cache of immutable Iceberg file bytes (MiB);
+            # 0 disables. Lives outside the DataFusion pool — the 5Gi limit
+            # covers pool (3 GiB) + cache (1 GiB) + runtime overhead.
+            - name: FLIGHT_READ_CACHE_MB
+              value: "1024"
+            # CAT-265: max seconds a table's snapshot may lag the catalog.
+            - name: FLIGHT_TABLE_REFRESH_SECONDS
+              value: "10"
+            # CAT-259: per-pod admission control. 2 slots per CPU (limit 2), a
+            # queue 4x that deep with a 10 s wait, then 429 + Retry-After.
+            # Queries are cancelled at 110 s (below the 120 s client timeout).
+            - name: FLIGHT_MAX_CONCURRENT_QUERIES
+              value: "4"
+            - name: FLIGHT_QUEUE_MAX
+              value: "16"
+            - name: FLIGHT_QUEUE_TIMEOUT_MS
+              value: "10000"
+            - name: FLIGHT_QUERY_TIMEOUT_SECONDS
+              value: "110"
+            - name: FLIGHT_METRICS_PORT
+              value: "9817"
+            # CAT-256: per-principal query rate limit, same defaults and format
+            # as the API (20/min, 200/h; override = benchmark principal).
+            - name: QUERY_RATE_LIMIT_PER_MINUTE
+              value: "20"
+            - name: QUERY_RATE_LIMIT_PER_HOUR
+              value: "200"
+            - name: QUERY_RATE_LIMIT_OVERRIDES
+              value: "6d306325-7d24-4b53-ab92-da6020b64765=60000/1000000"
+            # CAT-286: per-principal rate-limit counters shared across flight
+            # replicas via Valkey. DB 2 is dedicated (DB0 = API cache/limiter,
+            # DB1 = Event Hub streams); keys are flightqrl:*. Valkey has no
+            # requirepass; access is restricted by valkey-networkpolicy.yaml. Unset/unreachable => per-replica
+            # in-process limiting (logged once/min, flight_query_rate_fallback_total).
+            - name: VALKEY_URL
+              value: redis://valkey:6379/2
+            # CAT-253: lake reads require query:reader (or super admin).
+            # off|audit|enforce (unset = audit). Switched to enforce 2026-11-29
+            # after a 24h audit with zero would-deny on flight and DuckDB.
+            - name: FLIGHT_LAKE_READ_GBAC
+              value: enforce
+            # CAT-256: shared secret proving the API already rate-limited a
+            # routed query (HMAC admission header); absent => flight always limits.
+            - name: QUERY_ADMISSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-query-admission
+                  key: secret
+                  optional: true
+            - name: EDGE_PROXY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-edge-proxy
+                  key: secret
+                  optional: true
+            - name: MASKING_HASH_SALT
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-masking-salt
+                  key: salt
+                  optional: true
+          lifecycle:
+            # Give Traefik / kube-proxy time to drop this endpoint before the
+            # server stops accepting connections.
+            preStop:
+              sleep:
+                seconds: 5
           resources:
             requests:
-              memory: 1Gi
-              cpu: 250m
+              memory: 2Gi
+              # CAT-258: the HPA measures utilization against this request; at
+              # 250m it would scale out at ~175m of real CPU.
+              cpu: "1"
             limits:
-              memory: 4Gi
+              memory: 5Gi
               # C2-L1 (CAT-116): raised 1->2. P2-B removed the executor write-lock
               # (concurrency 1.0->2.80x); the flight pod's single vCPU was then the
               # binding ceiling. tokio worker threads + DataFusion target_partitions
@@ -132,3 +252,56 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 30
             timeoutSeconds: 5
+---
+# CAT-258: keep at least 2 query pods during voluntary disruption (drains, upgrades).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: flight-rust
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: flight-rust
+    app.kubernetes.io/part-of: catalyst
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: flight-rust
+---
+# CAT-258: scale on CPU (metrics-server ships with k3s). Slow scale-down so
+# long queries aren't churned; pods drain on SIGTERM anyway.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: flight-rust
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: flight-rust
+    app.kubernetes.io/part-of: catalyst
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: flight-rust
+  minReplicas: 3
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 120

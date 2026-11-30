@@ -64,8 +64,13 @@ def _run(sql: str, streaming: bool, streaming_enabled: bool = True):
     iceberg_table = _mock_iceberg_table(arrow)
     catalog = _mock_catalog(iceberg_table)
 
+    # CAT-269: streaming now goes through core.sequential_scan; delegate to the
+    # mock scan's reader so these tests keep pinning *when* streaming engages.
     with patch("core.query._get_available_views", return_value={}), \
          patch("core.query._get_fusion_identifiers", return_value={}), \
+         patch("core.query.sequential_batch_reader",
+               side_effect=lambda scan: scan.to_arrow_batch_reader()), \
+         patch("core.query.count_only_projection", return_value=None), \
          patch("config.settings.get_duckdb_config",
                return_value=_duckdb_cfg(streaming_enabled)):
         con, _ = _setup_duckdb_with_tables(catalog, sql, streaming=streaming)

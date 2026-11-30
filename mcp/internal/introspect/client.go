@@ -54,7 +54,21 @@ type Client struct {
 	http    *http.Client
 	url     string
 	timeout time.Duration
+	// edgeSecret is EDGE_PROXY_SECRET: sent as X-Catalyst-Edge with the
+	// resolved client IP so the API honours it, and used by the gate to
+	// verify that an inbound request crossed the edge proxy (CAT-204).
+	edgeSecret string
 }
+
+// WithEdgeSecret returns a copy of the client that attests forwarded IPs.
+func (c *Client) WithEdgeSecret(secret string) *Client {
+	cp := *c
+	cp.edgeSecret = secret
+	return &cp
+}
+
+// EdgeSecret is the configured edge secret ("" = XFF is never trusted).
+func (c *Client) EdgeSecret() string { return c.edgeSecret }
 
 // NewClient builds a Client for the absolute introspect URL. It never
 // follows redirects: the credential must not travel to another host, and
@@ -88,6 +102,9 @@ func (c *Client) Introspect(ctx context.Context, cred auth.Credential, forwarded
 	req.Header.Set("Accept", "application/json")
 	if forwardedFor != "" {
 		req.Header.Set("X-Forwarded-For", forwardedFor)
+		if c.edgeSecret != "" {
+			req.Header.Set("X-Catalyst-Edge", c.edgeSecret)
+		}
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

@@ -5,11 +5,14 @@ import "time"
 // Profile defaults (the knob names are shared; see Load and LoadWith).
 const (
 	catalystProxyBaseURL = "http://api:8000"
-	catalystPort         = 8819
-	catalystHealthPath   = "/health"
-	foundryProxyBaseURL  = "http://compute:8000"
-	foundryPort          = 8820
-	foundryHealthPath    = "/healthz"
+	// catalystFlightBaseURL is rust-flight's HTTP API (DataFusion), the
+	// upstream of query_sql_datafusion.
+	catalystFlightBaseURL = "http://flight-rust:8817"
+	catalystPort          = 8819
+	catalystHealthPath    = "/health"
+	foundryProxyBaseURL   = "http://compute:8000"
+	foundryPort           = 8820
+	foundryHealthPath     = "/healthz"
 	// foundryIntrospectURL is the API's: the compute service the foundry
 	// binary proxies does not serve /auth/introspect.
 	foundryIntrospectURL = "http://api:8000" + defaultIntrospectPath
@@ -31,15 +34,19 @@ type Defaults struct {
 	HealthPath string
 	// Foundry enables the MCP_FOUNDRY_* knobs (Config.Foundry).
 	Foundry bool
+	// FlightBaseURL is the default MCP_FLIGHT_BASE_URL; empty means the
+	// DataFusion tools have no upstream unless the env var sets one.
+	FlightBaseURL string
 }
 
 // CatalystDefaults are catalyst-mcp's defaults: the REST API upstream.
 func CatalystDefaults() Defaults {
 	return Defaults{
-		ProxyBaseURL: catalystProxyBaseURL,
-		ProxyTimeout: sharedProxyTimeout,
-		Port:         catalystPort,
-		HealthPath:   catalystHealthPath,
+		ProxyBaseURL:  catalystProxyBaseURL,
+		ProxyTimeout:  sharedProxyTimeout,
+		Port:          catalystPort,
+		HealthPath:    catalystHealthPath,
+		FlightBaseURL: catalystFlightBaseURL,
 	}
 }
 

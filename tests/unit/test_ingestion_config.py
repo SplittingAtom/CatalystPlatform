@@ -11,7 +11,7 @@ class TestDefaults:
         assert cfg.max_upload_mb == 512
         assert cfg.max_request_mb == 2048
         assert cfg.batch_rows == 100_000
-        assert cfg.allowed_paths == ["/data", "/var/catalyst/data", "/tmp"]
+        assert cfg.allowed_paths == ["/data", "/var/catalyst/data"]
         assert cfg.rejects_enabled is True
         assert cfg.rejects_max_rows == 10_000
         assert cfg.dropzone_bucket == "catalyst-landing"

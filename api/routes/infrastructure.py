@@ -18,6 +18,7 @@ from api.middleware.rate_limit import get_rate_limiter
 from api.services.docker_service import DockerService, PROTECTED_CONTAINERS
 from config.settings import get_infrastructure_mode
 from core.infra_audit_repository import get_infra_audit_repository
+from core.client_ip import get_client_ip as resolve_request_ip
 from models.auth import CurrentUser
 
 logger = logging.getLogger(__name__)
@@ -370,13 +371,9 @@ def _get_request_metadata(request: Request) -> tuple[Optional[str], Optional[str
         Tuple of (ip_address, user_agent)
     """
     # Get IP address (check X-Forwarded-For for reverse proxy)
-    forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        ip_address = forwarded_for.split(",")[0].strip()
-    elif request.client:
-        ip_address = request.client.host
-    else:
-        ip_address = None
+    # (honoured only from trusted proxies, CAT-204)
+    resolved = resolve_request_ip(request)
+    ip_address = None if resolved == "unknown" else resolved
 
     user_agent = request.headers.get("User-Agent")
     return ip_address, user_agent

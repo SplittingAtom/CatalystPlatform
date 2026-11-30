@@ -15,7 +15,10 @@ import pyarrow.parquet as pq
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
+from api.middleware.permissions import require_access
+from api.routes.scheduler import create_job_checked, require_scheduler_enabled
 from config.settings import get_app_db_uri
+from models.auth import AccessLevel, CurrentUser
 from core.catalog import Catalog
 from core.scheduler_repository import SchedulerRepository
 from models.scheduler import (
@@ -1610,7 +1613,9 @@ def set_scheduler_repository(repo: Optional[SchedulerRepository]) -> None:
 @router.post("/schedule", response_model=Job)
 async def create_scheduled_ingestion(
     request: ScheduledIngestionCreate,
-    current_user: "OptionalUser" = Depends(get_optional_user) if get_optional_user else None,
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
+    _ingest: CurrentUser = Depends(require_access("ingestion", AccessLevel.CONTRIBUTOR)),
+    _enabled: None = Depends(require_scheduler_enabled),
 ):
     """Create a scheduled ingestion job.
 
@@ -1650,11 +1655,7 @@ async def create_scheduled_ingestion(
             raise HTTPException(status_code=400, detail=str(e))
 
     # Convert to JobCreate and create the job
-    job_create = request.to_job_create()
-    owner_id = current_user.id if current_user else None
-    job = repo.create_job(job_create, owner_id=owner_id)
-
-    return job
+    return create_job_checked(repo, request.to_job_create(), user)
 
 
 @router.get("/schedules", response_model=JobListResponse)
@@ -1669,6 +1670,9 @@ async def list_scheduled_ingestions(
     search: Optional[str] = Query(None, description="Search in name/description"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(20, ge=1, le=100, description="Results per page"),
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.READER)),
+    _ingest: CurrentUser = Depends(require_access("ingestion", AccessLevel.READER)),
+    _enabled: None = Depends(require_scheduler_enabled),
 ):
     """List scheduled ingestion jobs.
 
@@ -1768,7 +1772,9 @@ class QuickScheduleRequest(BaseModel):
 @router.post("/schedule/from-config", response_model=Job)
 async def schedule_from_config(
     request: QuickScheduleRequest,
-    current_user: "OptionalUser" = Depends(get_optional_user) if get_optional_user else None,
+    user: CurrentUser = Depends(require_access("scheduler", AccessLevel.CONTRIBUTOR)),
+    _ingest: CurrentUser = Depends(require_access("ingestion", AccessLevel.CONTRIBUTOR)),
+    _enabled: None = Depends(require_scheduler_enabled),
 ):
     """Create a scheduled ingestion from a server source configuration.
 
@@ -1825,8 +1831,4 @@ async def schedule_from_config(
             raise HTTPException(status_code=400, detail=str(e))
 
     # Create the job
-    job_create = scheduled_request.to_job_create()
-    owner_id = current_user.id if current_user else None
-    job = repo.create_job(job_create, owner_id=owner_id)
-
-    return job
+    return create_job_checked(repo, scheduled_request.to_job_create(), user)

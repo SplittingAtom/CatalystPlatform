@@ -19,6 +19,7 @@ import (
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/introspect"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/limits"
 	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/proxy"
+	"github.com/SplittingAtom/CatalystPlatform/mcp/internal/sqlguard"
 )
 
 // recorded is one upstream request as the stub API saw it.
@@ -194,11 +195,32 @@ func sessionWithDeps(t *testing.T, api *stubAPI, checkSelect func(string) error,
 // introspection gate does in production ("" = no stamp).
 func sessionWithDepsAndPrincipal(t *testing.T, api *stubAPI, checkSelect func(string) error, slots *limits.QuerySlots, principal string) *mcp.ClientSession {
 	t.Helper()
-	client := proxy.New(proxy.Options{BaseURL: api.server.URL, Timeout: 5 * time.Second,
+	return connectDeps(t, Deps{Proxy: stubClient(api), CheckSelect: checkSelect, QuerySlots: slots}, principal)
+}
+
+// stubClient is a proxy client whose upstream is the stub.
+func stubClient(api *stubAPI) *proxy.Client {
+	return proxy.New(proxy.Options{BaseURL: api.server.URL, Timeout: 5 * time.Second,
 		MaxResponseBytes: 1 << 20, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), UserAgent: "t"})
+}
+
+// sessionWithFlight adds a DataFusion upstream (nil = not configured).
+func sessionWithFlight(t *testing.T, api, flight *stubAPI) *mcp.ClientSession {
+	t.Helper()
+	deps := Deps{Proxy: stubClient(api), CheckSelect: sqlguard.RequireSingleSelect}
+	if flight != nil {
+		deps.Flight = stubClient(flight)
+	}
+	return connectDeps(t, deps, "test-principal")
+}
+
+// connectDeps serves Register(deps) over streamable HTTP and connects a
+// client carrying testKey (and the principal stamp, unless "").
+func connectDeps(t *testing.T, deps Deps, principal string) *mcp.ClientSession {
+	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "catalyst", Version: "test"}, nil)
 	guard.Install(server, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	Register(server, Deps{Proxy: client, CheckSelect: checkSelect, QuerySlots: slots})
+	Register(server, deps)
 	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true}))
 	t.Cleanup(ts.Close)

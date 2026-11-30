@@ -37,108 +37,66 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 
-def infer_view_schema(sql: str) -> list[ViewField]:
+def infer_view_schema(sql: str, *, policy_resolver: Any) -> list[ViewField]:
+    """Infer a view's output schema with DuckDB ``DESCRIBE`` (H2).
+
+    The SQL runs through the query engine's own setup
+    (core.query._setup_duckdb_with_tables): lake tables are registered with
+    ``policy_resolver``'s Shield row filters and masks already applied, the
+    statement is checked and the connection is sandboxed (CAT-215/216). So
+    ``PIVOT t ON <masked column>`` names columns after *masked* values, and a
+    denied table yields no schema. Callers pass the resolver of the user the
+    view is created/updated as.
+
+    Returns an empty schema when inference fails; the view can still be saved.
     """
-    Infer schema from SQL query using DuckDB DESCRIBE.
+    from core.query import _setup_duckdb_with_tables
+    from core.sql_guard import reject_pivot_without_in
 
-    Args:
-        sql: SQL query string
-
-    Returns:
-        List of ViewField objects representing the output schema
-    """
-    import duckdb
-    from core.catalog import Catalog
-    from config.settings import get_duckdb_config
-
-    duckdb_config = get_duckdb_config()
-    con = duckdb.connect()
-
+    reject_pivot_without_in(sql)  # raises ForbiddenStatement (L8)
+    con = None
     try:
-        # Configure DuckDB
-        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-        if duckdb_config.threads > 0:
-            con.execute(f"SET threads={duckdb_config.threads}")
-
-        # Check if SQL references tables (has FROM/JOIN/INTO keywords)
-        sql_upper = sql.upper()
-        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
-
-        if has_table_refs:
-            # We need to load referenced tables to infer schema
-            # Use the catalog to get table data
-            try:
-                from core.query import _extract_table_references
-
-                catalog = Catalog()
-                available_tables: set[str] = set()
-                for namespace in catalog.list_namespaces():
-                    for table_name in catalog.list_tables(namespace):
-                        available_tables.add(f"{namespace}.{table_name}".lower())
-
-                referenced_tables = _extract_table_references(sql, available_tables)
-
-                created_databases: set[str] = set()
-                created_schemas: set[str] = set()
-
-                for full_table_name in referenced_tables:
-                    parts = full_table_name.split(".")
-                    if len(parts) != 3:
-                        continue
-
-                    db_name, schema_name, table_name = parts
-
-                    if db_name not in created_databases:
-                        con.execute(f"ATTACH ':memory:' AS \"{db_name}\"")
-                        created_databases.add(db_name)
-
-                    schema_key = f"{db_name}.{schema_name}"
-                    if schema_key not in created_schemas:
-                        con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
-                        created_schemas.add(schema_key)
-
-                    iceberg_table = catalog.get_table(full_table_name)
-                    arrow_table = iceberg_table.scan().to_arrow()
-
-                    temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-                    con.register(temp_name, arrow_table)
-                    con.execute(
-                        f"CREATE TABLE \"{db_name}\".\"{schema_name}\".\"{table_name}\" "
-                        f"AS SELECT * FROM {temp_name}"
-                    )
-                    con.execute(f"DROP VIEW {temp_name}")
-
-            except Exception as e:
-                logger.warning(f"Error loading tables for schema inference: {e}")
-                # Continue with DESCRIBE anyway - might fail but let's try
-
-        # Use DESCRIBE to get schema
-        describe_sql = f"DESCRIBE ({sql})"
-        result = con.execute(describe_sql).fetchall()
-
-        schema = []
-        for i, row in enumerate(result):
-            # DuckDB DESCRIBE returns: column_name, column_type, null, key, default, extra
-            col_name = row[0]
-            col_type = row[1]
-            is_nullable = row[2] == "YES" if len(row) > 2 else True
-
-            schema.append(ViewField(
+        con, expanded_sql = _setup_duckdb_with_tables(
+            _catalog_or_none(), sql, policy_resolver=policy_resolver,
+        )
+        result = con.execute(f"DESCRIBE ({expanded_sql})").fetchall()
+        return [
+            ViewField(
                 id=i + 1,
-                name=col_name,
-                type=_map_duckdb_type(col_type),
-                required=not is_nullable,
-                doc=None
-            ))
-
-        return schema
-
+                name=row[0],
+                type=_map_duckdb_type(row[1]),
+                # DESCRIBE returns: column_name, column_type, null, key, default, extra
+                required=not (row[2] == "YES" if len(row) > 2 else True),
+                doc=None,
+            )
+            for i, row in enumerate(result)
+        ]
     except Exception as e:
         logger.error(f"Failed to infer schema: {e}")
-        # Return empty schema on failure - view can still be created
         return []
     finally:
-        con.close()
+        if con is not None:
+            con.close()
+
+
+def _catalog_or_none() -> Any:
+    """The lake catalog, or None when it is unavailable (table-less SQL still infers)."""
+    from core.catalog import Catalog
+
+    try:
+        return Catalog()
+    except Exception as e:
+        logger.warning(f"Catalog unavailable for schema inference: {e}")
+        return None
+
+
+def _resolver_for(user_id: UUID, policy_resolver: Any) -> Any:
+    """The given resolver, or one that evaluates Shield as ``user_id`` (fail closed)."""
+    if policy_resolver is not None:
+        return policy_resolver
+    from core.data_policies import principal
+
+    return principal.resolver_for_owner(user_id)
 
 
 def _map_duckdb_type(duckdb_type: str) -> str:
@@ -206,16 +164,22 @@ class ViewsRepository(BaseRepository):
         view: ViewCreate,
         owner_id: UUID,
         schema: Optional[list[ViewField]] = None,
+        policy_resolver: Any = None,
     ) -> View:
-        """Create a new view with initial version."""
+        """Create a new view with initial version.
+
+        A missing schema is inferred with Shield applied as the creating user
+        (``policy_resolver``, else resolved from ``owner_id``) — H2.
+        """
+        from core.view_access import ensure_not_lake_table
+
+        # A view must never shadow a real lake table (L10).
+        ensure_not_lake_table(view.catalog, view.namespace, view.name)
+        if schema is None:
+            schema = infer_view_schema(
+                view.sql, policy_resolver=_resolver_for(owner_id, policy_resolver),
+            )
         with self._get_cursor() as cursor:
-            # Infer schema if not provided
-            if schema is None:
-                try:
-                    schema = infer_view_schema(view.sql)
-                except Exception as e:
-                    logger.warning(f"Schema inference failed: {e}")
-                    schema = []
 
             # Create the view
             cursor.execute(
@@ -422,8 +386,12 @@ class ViewsRepository(BaseRepository):
         view_id: UUID,
         update: ViewUpdate,
         user_id: UUID,
+        policy_resolver: Any = None,
     ) -> Optional[View]:
-        """Update a view, creating a new version if SQL changed."""
+        """Update a view, creating a new version if SQL changed.
+
+        Changed SQL is re-inferred with Shield applied as ``user_id`` (H2).
+        """
         with self._get_cursor() as cursor:
             # Get current view and verify ownership
             cursor.execute(
@@ -468,7 +436,9 @@ class ViewsRepository(BaseRepository):
 
                 # Infer new schema
                 try:
-                    new_schema = infer_view_schema(new_sql)
+                    new_schema = infer_view_schema(
+                        new_sql, policy_resolver=_resolver_for(user_id, policy_resolver),
+                    )
                     # Check if schema changed
                     cursor.execute(
                         """
@@ -583,18 +553,17 @@ class ViewsRepository(BaseRepository):
             elif filters.scope == "public":
                 conditions.append("v.visibility = 'public'")
             else:
-                # "all" - show views user can access
-                # Note: For group visibility, we show views that have groups configured.
-                # Full group membership verification requires the App DB (user_groups table).
-                # Currently simplified to show all group-shared views.
+                # "all" - views the user may access: own, public, and group
+                # views shared with one of the user's real groups (L8).
                 conditions.append("""
                     (v.owner_id = %s OR v.visibility = 'public' OR
                      (v.visibility = 'group' AND EXISTS (
                          SELECT 1 FROM view_group_access vga
-                         WHERE vga.view_id = v.id
+                         WHERE vga.view_id = v.id AND vga.group_id::text = ANY(%s)
                      )))
                 """)
                 params.append(str(user_id))
+                params.append(sorted(self._viewer_for(user_id, "group").group_ids))
 
             # Catalog/namespace filters
             if filters.catalog:
@@ -749,7 +718,13 @@ class ViewsRepository(BaseRepository):
 
         Returns:
             True if renamed successfully, False if source not found or target exists
+
+        Raises:
+            ViewNameConflict: the target identifier is a lake table (L10).
         """
+        from core.view_access import ensure_not_lake_table
+
+        ensure_not_lake_table(new_catalog, new_namespace, new_name)
         with self._get_cursor() as cursor:
             # Check source exists
             cursor.execute(
@@ -949,8 +924,14 @@ class ViewsRepository(BaseRepository):
         view_id: UUID,
         user_id: UUID,
         limit: int = 1000,
+        policy_resolver: Any = None,
     ) -> dict[str, Any]:
-        """Execute view SQL and return results."""
+        """Execute view SQL as the caller and return results.
+
+        The caller's Shield denials, row filters and masks are applied at table
+        registration exactly as on /query/sql (H2). ``policy_resolver`` is the
+        caller's; without one, Shield is evaluated for ``user_id``.
+        """
         view = self.get_view(view_id, user_id)
         if not view:
             raise ValueError("View not found or access denied")
@@ -966,7 +947,9 @@ class ViewsRepository(BaseRepository):
         if "LIMIT" not in sql.upper():
             sql = f"{sql.rstrip().rstrip(';')} LIMIT {limit}"
 
-        arrow_table = query_sql(catalog, sql)
+        arrow_table = query_sql(
+            catalog, sql, policy_resolver=_resolver_for(user_id, policy_resolver),
+        )
 
         # Convert to columnar format
         data = {col: arrow_table.column(col).to_pylist() for col in arrow_table.column_names}
@@ -1055,38 +1038,38 @@ class ViewsRepository(BaseRepository):
         user_id: UUID,
         view_row: dict,
     ) -> bool:
-        """Check if user can view a view.
+        """Check if user can view a view (owner, public, or a shared group).
 
-        Note: Group membership checks are simplified since user_groups
-        is in Supabase App DB. For 'group' visibility, we check if ANY
-        groups have access. Full membership verification should be done
-        at the API layer if needed.
+        Group visibility needs real membership: the user's groups come from
+        the App DB (core.data_policies.principal), the view's groups from
+        view_group_access, and core.view_access.can_view decides. Any lookup
+        failure denies.
         """
-        # Owner can always view
-        if str(view_row["owner_id"]) == str(user_id):
-            return True
+        from core.view_access import ViewRecord, can_view
 
         visibility = view_row["visibility"]
-
-        if visibility == "public":
-            return True
-        elif visibility == "group":
-            # Check if view has any group access configured
-            # Note: We can't verify user's group membership here since
-            # user_groups table is in Supabase. Return True if groups
-            # are configured - caller should verify membership if strict
-            # access control is needed.
+        group_ids: frozenset[str] = frozenset()
+        if visibility == "group" and str(view_row["owner_id"]) != str(user_id):
             cursor.execute(
-                """
-                SELECT 1 FROM view_group_access vga
-                WHERE vga.view_id = %s
-                LIMIT 1
-                """,
+                "SELECT group_id FROM view_group_access WHERE view_id = %s",
                 (str(view_row["id"]),),
             )
-            return cursor.fetchone() is not None
-        else:
-            return False
+            group_ids = frozenset(str(r["group_id"]) for r in cursor.fetchall())
+        record = ViewRecord("", str(view_row["owner_id"]), visibility, group_ids)
+        return can_view(self._viewer_for(user_id, visibility), record)
+
+    @staticmethod
+    def _viewer_for(user_id: UUID, visibility: str) -> Any:
+        """The viewer (id + real group ids); group ids are only loaded when needed."""
+        from core.data_policies.principal import Viewer, _load_user
+
+        if visibility != "group":
+            return Viewer(str(user_id))
+        try:
+            return Viewer.of(_load_user(str(user_id)))
+        except Exception as exc:  # noqa: BLE001 - membership unknown -> no group access
+            logger.error("Could not load groups for user %s: %s", user_id, exc)
+            return Viewer(str(user_id))
 
     def _get_user_name(
         self,

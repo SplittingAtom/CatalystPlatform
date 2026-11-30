@@ -93,6 +93,25 @@ impl Authenticator {
         }
     }
 
+    /// The end client's IP for an HTTP request: X-Forwarded-For is trusted
+    /// only with a matching edge header (CAT-204); otherwise `peer`.
+    pub fn resolve_client_ip(
+        &self,
+        edge_header: Option<&str>,
+        forwarded_for: Option<&str>,
+        peer: Option<IpAddr>,
+    ) -> Option<IpAddr> {
+        match self {
+            Self::Introspection(client) => crate::flight::introspection::client_ip(
+                edge_header,
+                forwarded_for,
+                peer,
+                client.edge_secret(),
+            ),
+            Self::LocalJwt(_) => peer,
+        }
+    }
+
     /// Authenticate the credential a request carried. Fails closed.
     ///
     /// `client_ip` is the end client's address (forwarded to introspection

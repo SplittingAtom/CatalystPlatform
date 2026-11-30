@@ -48,6 +48,9 @@ type Deps struct {
 	// get_app_url builds https://<subdomain>.<AppsBaseDomain>
 	// (MCP_FOUNDRY_APPS_BASE_DOMAIN).
 	AppsBaseDomain string
+	// Icons fetches application favicons in-cluster for the Application
+	// Picker (CAT-250); nil means get_app_icons returns none (tests).
+	Icons *IconFetcher
 	// EnableMutations registers the mutating tool groups (kill switch,
 	// MCP_FOUNDRY_ENABLE_MUTATIONS).
 	EnableMutations bool
@@ -75,6 +78,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerQuota(r, d)
 	registerListDeploys(r, d)
 	registerAppURL(r, d)
+	registerApplicationPicker(r, d)
 	if d.EnableMutations {
 		registerLifecycle(r, d)
 		registerCreate(r, d)

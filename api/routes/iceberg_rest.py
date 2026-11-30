@@ -14,6 +14,7 @@ SECURITY: All endpoints except /v1/config require authentication when
 auth_enabled feature flag is true.
 """
 
+import asyncio
 import json
 import logging
 import threading
@@ -24,8 +25,17 @@ from fastapi.responses import Response
 
 from config.settings import is_auth_enabled
 from core.iceberg_identifiers import identifier_error
+from core.permissions import authorize, parse_permission
 from core import iceberg_rest_cache as rest_cache
 from core.iceberg_rest_adapter import IcebergRestAdapter
+from core.sts_credentials import StsUnavailable
+from core.sts_session_policy import AccessMode
+from api.iceberg_sts_vending import (
+    LocationResolver,
+    apply_scoped_credentials,
+    strip_credential_keys,
+    sts_enabled,
+)
 from core.valkey_client import get_valkey_client
 from models.iceberg_rest import (
     CatalogConfigResponse,
@@ -92,6 +102,14 @@ async def verify_iceberg_auth(request: Request) -> None:
     if not is_auth_enabled():
         return  # Auth disabled, allow all requests
 
+    # An API key (X-API-Key, or Bearer sk_live_/pk_live_ as Rust Flight
+    # forwards it) was already validated by AuthMiddleware, which 401s an
+    # invalid key before the route runs. Only that exact marker counts; the
+    # anonymous, dev-bypass and module-public paths never set it.
+    state = getattr(request, "state", None)
+    if getattr(state, "authenticated_via", None) == "api_key" and getattr(state, "user", None) is not None:
+        return
+
     # Check for Authorization header
     auth_header = request.headers.get("Authorization")
     if not auth_header:
@@ -127,6 +145,179 @@ async def verify_iceberg_auth(request: Request) -> None:
             status_code=401,
             detail=_error_response(401, "UnauthorizedException", "Invalid token"),
         )
+
+
+def _forbidden(required: str) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail=_error_response(
+            403, "ForbiddenException", f"Access denied: requires {required} permission"
+        ),
+    )
+
+
+def iceberg_permission(permission: str):
+    """Authenticate (verify_iceberg_auth) and then authorize ``permission``.
+
+    CAT-217: /v1/catalyst used to authenticate only, so any principal could
+    drop tables or vend storage credentials. Every route now declares the
+    catalog permission it needs (read for loads/lists, write for creates and
+    commits, manage for drops), checked with the same authorize() the rest of
+    the platform uses (super admins pass; unknown actions fail closed).
+    verify_iceberg_auth stays a sub-dependency so tests can override it.
+    """
+    parse_permission(permission)  # programming error if malformed
+
+    async def dependency(
+        request: Request, _auth: None = Depends(verify_iceberg_auth)
+    ) -> None:
+        if not is_auth_enabled():
+            return
+        user = getattr(request.state, "user", None)
+        if user is None or not authorize(user, permission):
+            logger.warning(
+                "Iceberg REST denied %s %s: requires %s",
+                request.method,
+                request.url.path,
+                permission,
+            )
+            raise _forbidden(permission)
+
+    return dependency
+
+
+CATALOG_READ = iceberg_permission("catalog:read")
+CATALOG_WRITE = iceberg_permission("catalog:write")
+CATALOG_MANAGE = iceberg_permission("catalog:manage")
+
+
+def may_receive_storage_credentials(request: Request, table_id: Optional[str] = None) -> bool:
+    """Whether a table route may vend bucket credentials to this caller (CAT-217, H1).
+
+    Personal API keys (pk_live_, including the instance keys injected into
+    workspace and agent pods) get table metadata only: bucket-wide
+    credentials would bypass GBAC and Shield. Service accounts are
+    admin-provisioned and receive them — by sk_live_ key (Rust Flight's
+    flight-rust-catalog loads tables with one) or by an Iceberg OAuth token
+    minted for the account (CAT-254). JWT users receive them for
+    ``table_id`` only when they pass the lake-read gate and Shield has no
+    deny/mask/row filter for them on it (api.iceberg_credential_policy);
+    narrowing further is credential vending v2 (CAT-81).
+    """
+    if not is_auth_enabled():
+        return True
+    user = getattr(request.state, "user", None)
+    is_service_account = bool(getattr(user, "is_service_account", False))
+    if getattr(request.state, "authenticated_via", None) == "api_key" or is_service_account:
+        return is_service_account
+
+    from api.iceberg_credential_policy import user_may_receive_credentials
+
+    return user_may_receive_credentials(user, table_id)
+
+
+def table_load_access_mode(request: Request) -> AccessMode:
+    """Credential scope for loadTable / loadCredentials (CAT-287 M4).
+
+    Appenders (pyiceberg, Java) load the table, write data files, then
+    commit, so they need write scope BEFORE the commit. Callers holding
+    ``catalog:write`` may commit this table anyway (the commit route requires
+    exactly that and answers with write scope), so vending write scope on load
+    grants nothing new; everyone else stays read-only. The
+    X-Iceberg-Access-Delegation header only selects vended-credentials vs
+    remote-signing; it carries no read/write intent to honor. With auth
+    disabled every caller may commit, so they get write scope too.
+    """
+    if not is_auth_enabled():
+        return AccessMode.WRITE
+    user = getattr(request.state, "user", None)
+    if user is not None and authorize(user, "catalog:write"):
+        return AccessMode.WRITE
+    return AccessMode.READ
+
+
+def _strip_storage_credentials(payload: dict) -> dict:
+    """``payload`` without any credential material (new dict)."""
+    scrubbed = {k: v for k, v in payload.items() if k != "storage-credentials"}
+    if isinstance(payload.get("config"), dict):
+        scrubbed["config"] = strip_credential_keys(payload["config"])
+    return scrubbed
+
+
+def scrub_storage_credentials(
+    request: Request, payload: dict, table_id: Optional[str] = None,
+) -> dict:
+    """``payload`` without storage credentials unless the caller may have them.
+
+    Every route that answers with table data goes through this decision
+    (loadTable, create, register, commit, scan planning), so no path vends
+    what loadTable would withhold (CAT-217). Returns a new dict; the input is
+    not modified.
+    """
+    if may_receive_storage_credentials(request, table_id):
+        return payload
+    return _strip_storage_credentials(payload)
+
+
+def _sts_unavailable(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail=_error_response(503, "ServiceUnavailableException", detail),
+    )
+
+
+def vend_storage_credentials(
+    request: Request,
+    payload: dict,
+    table_id: Optional[str],
+    mode: AccessMode,
+    location_resolver: Optional[LocationResolver] = None,
+) -> dict:
+    """The credential part of a table response (CAT-217 gate, then CAT-287 STS).
+
+    Callers that may not receive credentials get metadata only. With
+    ICEBERG_STS_ENABLED the static bucket keys are replaced by table-scoped
+    STS credentials; a mint failure never falls back to static keys: reads
+    answer 503, writes (already applied) answer metadata only so the client
+    does not retry a successful commit.
+    """
+    if not may_receive_storage_credentials(request, table_id):
+        return _strip_storage_credentials(payload)
+    try:
+        return apply_scoped_credentials(request, payload, mode, location_resolver)
+    except StsUnavailable as exc:
+        if mode is AccessMode.WRITE:
+            logger.warning("STS credentials unavailable after write on %s; "
+                           "answering without credentials: %s", table_id, exc)
+            return _strip_storage_credentials(payload)
+        raise _sts_unavailable(f"Storage credentials unavailable: {exc}")
+
+
+def _stored_location(
+    adapter: IcebergRestAdapter, namespace_list: list[str], table: str,
+) -> LocationResolver:
+    """Resolver for the catalog's stored location (STS scope source, CAT-287 H1)."""
+    return lambda: adapter.table_location(namespace_list, table)
+
+
+async def _table_response(
+    request: Request,
+    payload: dict,
+    namespace_list: list[str],
+    table: str,
+    mode: AccessMode = AccessMode.READ,
+    location_resolver: Optional[LocationResolver] = None,
+) -> Response:
+    """JSON response for a table-returning route, credentials vended per caller.
+
+    The vending decision may consult Shield, the flag store and MinIO STS
+    (blocking I/O), so it runs off the event loop.
+    """
+    table_id = ".".join([*namespace_list, table])
+    body = await asyncio.to_thread(
+        vend_storage_credentials, request, payload, table_id, mode, location_resolver,
+    )
+    return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/json")
 
 
 def _parse_namespace(namespace_str: str) -> list[str]:
@@ -204,7 +395,7 @@ async def list_namespaces(
     ),
     page_token: Optional[str] = Query(None, alias="pageToken"),
     page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> ListNamespacesResponse:
     """List namespaces in the catalog.
 
@@ -228,7 +419,7 @@ async def list_namespaces(
 async def create_namespace(
     request: CreateNamespaceRequest,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> NamespaceResponse:
     """Create a new namespace.
 
@@ -266,7 +457,7 @@ async def create_namespace(
 async def get_namespace(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> NamespaceResponse:
     """Get namespace properties.
 
@@ -295,7 +486,7 @@ async def get_namespace(
 async def namespace_exists(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Check if a namespace exists.
 
@@ -317,7 +508,7 @@ async def namespace_exists(
 async def drop_namespace(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_MANAGE),
 ) -> None:
     """Drop a namespace.
 
@@ -357,7 +548,7 @@ async def update_namespace_properties(
     request: UpdateNamespacePropertiesRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> UpdateNamespacePropertiesResponse:
     """Update namespace properties.
 
@@ -393,7 +584,7 @@ async def list_tables(
     namespace: str = Path(..., description="Namespace name"),
     page_token: Optional[str] = Query(None, alias="pageToken"),
     page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> ListTablesResponse:
     """List tables in a namespace.
 
@@ -418,10 +609,11 @@ async def list_tables(
     status_code=200,
 )
 async def create_table(
+    http_request: Request,
     request: CreateTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Create a new table in a namespace.
 
@@ -442,8 +634,10 @@ async def create_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.create_table(namespace_list, request)
-        json_str = json.dumps(response_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return await _table_response(
+            http_request, response_dict, namespace_list, request.name, AccessMode.WRITE,
+            _stored_location(adapter, namespace_list, request.name),
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -476,10 +670,11 @@ async def create_table(
     status_code=200,
 )
 async def register_table(
+    http_request: Request,
     request: RegisterTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Register an existing metadata file as a table (spec registerTable).
 
@@ -500,8 +695,10 @@ async def register_table(
     namespace_list = _parse_namespace(namespace)
     try:
         response_dict = adapter.register_table(namespace_list, request)
-        json_str = json.dumps(response_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return await _table_response(
+            http_request, response_dict, namespace_list, request.name, AccessMode.WRITE,
+            _stored_location(adapter, namespace_list, request.name),
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -525,11 +722,12 @@ async def register_table(
     response_model=LoadTableResponse,
 )
 async def load_table(
+    request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
     snapshots: str = Query("all", description="Snapshot mode: 'all' or 'refs'"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Load table metadata including S3 credentials.
 
@@ -572,8 +770,10 @@ async def load_table(
         cached_dict["config"] = adapter.resolve_s3_credentials(
             namespace_str, cached_dict["metadata"].get("location", "")
         )
-        json_str = json.dumps(cached_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return await _table_response(
+            request, cached_dict, namespace_list, table, table_load_access_mode(request),
+            _stored_location(adapter, namespace_list, table),
+        )
 
     # Cache miss: build response as dict (skips Pydantic construction)
     try:
@@ -597,8 +797,10 @@ async def load_table(
     }
     _cache_table(cache_key, json.dumps(cache_dict, separators=(",", ":")))
 
-    json_str = json.dumps(response_dict, separators=(",", ":"))
-    return Response(content=json_str, media_type="application/json")
+    return await _table_response(
+        request, response_dict, namespace_list, table, table_load_access_mode(request),
+        _stored_location(adapter, namespace_list, table),
+    )
 
 
 @router.head(
@@ -609,7 +811,7 @@ async def table_exists(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Check if a table exists.
 
@@ -637,7 +839,7 @@ async def drop_table(
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
     purge_requested: bool = Query(False, alias="purgeRequested"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_MANAGE),
 ) -> None:
     """Drop a table from the catalog.
 
@@ -666,7 +868,7 @@ async def drop_table(
 async def rename_table(
     request: RenameTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> None:
     """Rename a table.
 
@@ -710,7 +912,7 @@ async def rename_table(
 async def commit_transaction(
     request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> None:
     """Atomically commit updates across multiple tables (spec commitTransaction).
 
@@ -770,11 +972,12 @@ async def commit_transaction(
     status_code=200,
 )
 async def commit_table_update(
+    http_request: Request,
     request: UpdateTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Commit updates to a table (schema evolution, snapshot commit, etc).
 
@@ -810,8 +1013,10 @@ async def commit_table_update(
             namespace_list, table, request.model_dump(by_alias=True)
         )
         _invalidate_table_cache(namespace_str, table)
-        json_str = json.dumps(response_dict, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return await _table_response(
+            http_request, response_dict, namespace_list, table, AccessMode.WRITE,
+            _stored_location(adapter, namespace_list, table),
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -843,7 +1048,7 @@ async def report_metrics(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Accept a metrics report from a client (no-op).
 
@@ -863,11 +1068,12 @@ async def report_metrics(
     status_code=200,
 )
 async def plan_table_scan(
+    http_request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
     body: PlanTableScanRequest = PlanTableScanRequest(),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Plan a table scan and return file scan tasks.
 
@@ -893,8 +1099,10 @@ async def plan_table_scan(
 
     try:
         result = adapter.plan_table_scan(namespace_list, table, body)
-        json_str = json.dumps(result, separators=(",", ":"))
-        return Response(content=json_str, media_type="application/json")
+        return await _table_response(
+            http_request, result, namespace_list, table,
+            location_resolver=lambda: adapter.table_location(namespace_list, table),
+        )
     except ValueError as e:
         msg = str(e)
         if "not found" in msg.lower():
@@ -916,7 +1124,7 @@ async def fetch_scan_tasks(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     table: str = Path(..., description="Table name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Fetch scan tasks for an async plan (not yet supported).
 
@@ -932,6 +1140,57 @@ async def fetch_scan_tasks(
             "Use POST .../plan which returns results inline.",
         ),
     )
+
+
+def _credentials_body(request: Request, namespace_list: list[str], table: str) -> dict:
+    """Body of loadCredentials (blocking: catalog, Shield, STS)."""
+    table_id = ".".join([*namespace_list, table])
+    if not may_receive_storage_credentials(request, table_id):
+        return {"storage-credentials": []}
+    adapter = get_adapter()
+    try:
+        location = adapter.table_location(namespace_list, table)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=404, detail=_error_response(404, "NoSuchTableException", str(e)),
+        )
+    base = adapter.resolve_s3_credentials(".".join(namespace_list), location)
+    payload = {"metadata": {"location": location}, "config": base}
+    try:
+        out = apply_scoped_credentials(request, payload, table_load_access_mode(request))
+    except StsUnavailable as exc:
+        raise _sts_unavailable(f"Storage credentials unavailable: {exc}")
+    if "storage-credentials" in out:
+        return {"storage-credentials": out["storage-credentials"]}
+    return {"storage-credentials": [{"prefix": location, "config": out["config"]}]}
+
+
+@router.get("/{prefix}/namespaces/{namespace}/tables/{table}/credentials")
+async def load_table_credentials(
+    request: Request,
+    prefix: str = Path(..., description="Catalog prefix"),
+    namespace: str = Path(..., description="Namespace name"),
+    table: str = Path(..., description="Table name"),
+    _auth: None = Depends(CATALOG_READ),
+) -> Response:
+    """Refresh vended storage credentials for a table (spec loadCredentials, CAT-287).
+
+    Available only with ICEBERG_STS_ENABLED: without STS there is nothing
+    short-lived to refresh, so the endpoint answers 501 and clients keep
+    using loadTable. Same caller gate and scope as loadTable: write scope for
+    callers holding catalog:write (M4), read scope otherwise.
+    """
+    if not sts_enabled():
+        raise HTTPException(
+            status_code=501,
+            detail=_error_response(
+                501, "UnsupportedOperationException",
+                "Credential refresh requires STS credential vending",
+            ),
+        )
+    namespace_list = _parse_namespace(namespace)
+    body = await asyncio.to_thread(_credentials_body, request, namespace_list, table)
+    return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/json")
 
 
 # ============================================================================
@@ -979,7 +1238,7 @@ async def list_views(
     namespace: str = Path(..., description="Namespace name"),
     page_token: Optional[str] = Query(None, alias="pageToken"),
     page_size: Optional[int] = Query(None, alias="pageSize", ge=1, le=1000),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> dict:
     """List views in a namespace.
 
@@ -1002,7 +1261,7 @@ async def create_view(
     request: Request,
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Create a new view in a namespace.
 
@@ -1045,7 +1304,7 @@ async def load_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> Response:
     """Load view metadata in Iceberg format.
 
@@ -1072,7 +1331,7 @@ async def replace_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> Response:
     """Replace a view (commit a new version).
 
@@ -1104,7 +1363,7 @@ async def drop_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_MANAGE),
 ) -> None:
     """Drop a view.
 
@@ -1131,7 +1390,7 @@ async def view_exists(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
     view: str = Path(..., description="View name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_READ),
 ) -> None:
     """Check if a view exists.
 
@@ -1154,7 +1413,7 @@ async def view_exists(
 async def rename_view(
     request: RenameTableRequest,
     prefix: str = Path(..., description="Catalog prefix"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> None:
     """Rename a view.
 
@@ -1193,7 +1452,7 @@ async def rename_view(
 async def register_view(
     prefix: str = Path(..., description="Catalog prefix"),
     namespace: str = Path(..., description="Namespace name"),
-    _auth: None = Depends(verify_iceberg_auth),
+    _auth: None = Depends(CATALOG_WRITE),
 ) -> dict:
     """Register a view (not supported).
 

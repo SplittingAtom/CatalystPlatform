@@ -43,7 +43,7 @@ func TestExactlyTheAppToolsCarryAUIResource(t *testing.T) {
 		visibility []string
 	}{
 		"open_lakehouse_explorer": {"ui://catalyst/lakehouse-explorer", []string{"model", "app"}},
-		"open_lakehouse_picker":   {"ui://catalyst/lakehouse-picker", []string{"app"}},
+		"open_lakehouse_picker":   {"ui://catalyst/lakehouse-picker", []string{"model", "app"}},
 		"open_lake_query":         {"ui://catalyst/lake-query", []string{"model", "app"}},
 		"open_storage":            {"ui://catalyst/storage", []string{"model", "app"}},
 	}

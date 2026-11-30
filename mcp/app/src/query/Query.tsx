@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { Bridge } from "../bridge";
 import { Grid } from "../Grid";
 import { Icon } from "../icons";
-import { TOOLS } from "../model";
-import { MAX_SQL_LENGTH, TYPING_PUBLISH_MS, queryContextFor, queryResultOf, sendToChatText, type Opened, type RunState } from "./model";
+import { DEFAULT_ENGINE, ENGINE_LABELS, MAX_SQL_LENGTH, TYPING_PUBLISH_MS, engineOf, engineTool, queryContextFor, queryResultOf, sendToChatText, type Engine, type Opened, type RunState } from "./model";
 
 /** Something the host handed the app: a tool result or a re-filled tool input. */
 export interface Incoming {
@@ -17,22 +16,25 @@ interface Props {
 }
 
 /**
- * Lake Query (CAT-242): a SQL editor over query_sql_readonly with a results
- * grid. The host can pre-fill it (open_lake_query sql) and re-fill it
+ * Lake Query (CAT-242): a SQL editor over query_sql_readonly (DuckDB) or
+ * query_sql_datafusion (DataFusion) with a results grid. The host can pre-fill it (open_lake_query sql) and re-fill it
  * (tool-input notifications); every run publishes model context.
  */
 export function Query({ bridge, incoming }: Props) {
   const [sql, setSql] = useState("");
+  const [engine, setEngine] = useState<Engine>(DEFAULT_ENGINE);
   const [run, setRun] = useState<RunState>({ state: "idle" });
   const [fullscreen, setFullscreen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef(0); // the run whose answer may still land
+  const engineRef = useRef<Engine>(DEFAULT_ENGINE);
+  engineRef.current = engine;
   const textarea = useRef<HTMLTextAreaElement>(null);
 
   const publish = useCallback(
-    (state: RunState, editorSql: string) => {
+    (state: RunState, editorSql: string, on: Engine) => {
       // Silent, last write wins: a failure here must not break the UI.
-      bridge.updateModelContext(queryContextFor(state, editorSql)).catch(() => undefined);
+      bridge.updateModelContext(queryContextFor(state, editorSql, on)).catch(() => undefined);
     },
     [bridge],
   );
@@ -42,9 +44,11 @@ export function Query({ bridge, incoming }: Props) {
     latest.current++; // a host re-fill supersedes any run still in flight
     setSql(incoming.opened.sql);
     const { sql: opened, result, error } = incoming.opened;
+    const on = incoming.opened.engine ?? engineRef.current;
+    setEngine(on);
     const next: RunState = result ? { state: "ready", sql: opened, result } : error ? { state: "error", sql: opened, error } : { state: "idle" };
     setRun(next);
-    publish(next, opened);
+    publish(next, opened, on);
   }, [incoming, publish]);
 
   // Typing publishes the editor SQL too (debounced), so a host can route a
@@ -53,9 +57,9 @@ export function Query({ bridge, incoming }: Props) {
   useEffect(() => {
     if (!typed.current) return;
     typed.current = false;
-    const t = setTimeout(() => publish(run, sql), TYPING_PUBLISH_MS);
+    const t = setTimeout(() => publish(run, sql, engine), TYPING_PUBLISH_MS);
     return () => clearTimeout(t);
-  }, [sql, run, publish]);
+  }, [sql, run, engine, publish]);
 
   const execute = useCallback(async () => {
     const text = sql.trim();
@@ -66,21 +70,30 @@ export function Query({ bridge, incoming }: Props) {
     }
     const id = ++latest.current;
     setRun({ state: "running", sql: text });
-    const r = await bridge.callTool<unknown>(TOOLS.query, { sql: text });
+    const r = await bridge.callTool<unknown>(engineTool(engine), { sql: text });
     if (latest.current !== id) return; // superseded
     const next: RunState = r.ok ? { state: "ready", sql: text, result: queryResultOf(r.value) } : { state: "error", sql: text, error: r.error };
     setRun(next);
-    publish(next, sql);
-  }, [sql, run.state, bridge, publish]);
+    publish(next, sql, engine);
+  }, [sql, engine, run.state, bridge, publish]);
 
   const clear = useCallback(() => {
     latest.current++;
     setSql("");
     setRun({ state: "idle" });
     setNotice(null);
-    publish({ state: "idle" }, "");
+    publish({ state: "idle" }, "", engine);
     textarea.current?.focus();
-  }, [publish]);
+  }, [publish, engine]);
+
+  const changeEngine = useCallback(
+    (value: string) => {
+      const on = engineOf(value);
+      setEngine(on);
+      publish(run, sql, on);
+    },
+    [publish, run, sql],
+  );
 
   const sendToChat = useCallback(async () => {
     if (sql.trim() === "") return;
@@ -128,6 +141,14 @@ export function Query({ bridge, incoming }: Props) {
           <button type="button" class="ghost" onClick={() => void sendToChat()} disabled={sql.trim() === ""} title="Send the SQL to the chat">
             <Icon name="chat" title="Send to chat" /> Send to chat
           </button>
+          <label class="engine muted small" title="DataFusion handles large joins and aggregations; DuckDB is the default">
+            Engine{" "}
+            <select aria-label="Engine" value={engine} disabled={running} onChange={(e) => changeEngine((e.target as HTMLSelectElement).value)}>
+              {(Object.keys(ENGINE_LABELS) as Engine[]).map((k) => (
+                <option key={k} value={k}>{ENGINE_LABELS[k]}</option>
+              ))}
+            </select>
+          </label>
           <span class="hint muted small">Ctrl/Cmd+Enter runs one SELECT</span>
         </div>
       </section>
@@ -141,7 +162,11 @@ export function Query({ bridge, incoming }: Props) {
             <p class="meta muted small">
               <span>{run.result.schema.length} columns</span>
               {run.result.elapsedMs !== undefined && <span>{Math.round(run.result.elapsedMs)} ms</span>}
+              <span>{ENGINE_LABELS[engine]}</span>
             </p>
+            {run.result.truncated && (
+              <p class="muted small" role="status">More rows matched than the engine returned. Add a LIMIT or aggregate.</p>
+            )}
             <Grid result={run.result} total={run.result.total} />
           </>
         )}

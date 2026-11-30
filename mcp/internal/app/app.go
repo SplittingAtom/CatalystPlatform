@@ -2,7 +2,7 @@
 // serves the Lakehouse Explorer (CAT-230/231), the Lakehouse Picker (CAT-241),
 // Lake Query (CAT-242) and Storage (CAT-248); foundry-mcp serves the Workspace
 // Picker (WS 79b07e43), Cluster Stats and Containers (CAT-248) and Runtimes
-// (CAT-249). Each dist/*.html is the single-file build of mcp/app; its
+// (CAT-249) and the Application Picker (CAT-250). Each dist/*.html is the single-file build of mcp/app; its
 // SHA-256 is computed from the embedded bytes, so the hash surfaced in
 // resources/read can never drift from what is served.
 package app
@@ -41,6 +41,10 @@ const ContainersURI = "ui://foundry/containers"
 // served by foundry-mcp only.
 const RuntimesURI = "ui://foundry/runtimes"
 
+// ApplicationPickerURI is the Foundry Application Picker's template resource
+// (CAT-250), served by foundry-mcp only.
+const ApplicationPickerURI = "ui://foundry/application-picker"
+
 // MIMEType is the MCP Apps HTML profile.
 const MIMEType = "text/html;profile=mcp-app"
 
@@ -67,6 +71,9 @@ var containersHTML string
 
 //go:embed dist/foundry-runtimes.html
 var runtimesHTML string
+
+//go:embed dist/application-picker.html
+var applicationPickerHTML string
 
 // Template is one embedded MCP App: its resource identity and content.
 type Template struct {
@@ -118,6 +125,9 @@ var foundryTemplates = []Template{
 	{URI: RuntimesURI, Name: "runtimes", Title: "Foundry Runtimes",
 		Description: "The deployed Runtimes of a Foundry workspace with status, live CPU and memory use, and start/stop controls (MCP App).",
 		html:        runtimesHTML, hash: hashOf(runtimesHTML)},
+	{URI: ApplicationPickerURI, Name: "application-picker", Title: "Application Picker",
+		Description: "Every Foundry application deployed in your workspaces, each with its logo and name; clicking a ready application opens it in a new browser tab (MCP App).",
+		html:        applicationPickerHTML, hash: hashOf(applicationPickerHTML)},
 }
 
 // Templates lists every template catalyst-mcp serves, in registration order.

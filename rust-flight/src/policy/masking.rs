@@ -1,23 +1,29 @@
-//! Post-query column masking for Shield data policies.
+//! Column mask functions for Shield data policies.
 //!
-//! Applies masking transformations to Arrow RecordBatches based on masking
-//! directives returned from Shield policy evaluation. Masking is applied after
-//! query execution but before returning results to the client.
+//! [`mask_column`] is the single implementation of each mask (hash / partial /
+//! redact / nullify); hashes match core/data_policies/enforcement.py for the
+//! same salt. Enforcement happens inside the query plan
+//! (`query::policy_view`, CAT-283), never by matching RESULT column names: an
+//! alias (`SELECT email AS x`) defeated that. The old name-matching batch
+//! helper survives only as a test harness for the mask functions.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, StringBuilder, new_null_array};
+#[cfg(test)]
 use arrow::datatypes::{DataType, Field, Schema};
+#[cfg(test)]
 use arrow::record_batch::RecordBatch;
 use arrow::util::display::ArrayFormatter;
 use arrow::util::display::FormatOptions;
 use sha2::{Digest, Sha256};
-use tracing::debug;
 
 use super::models::MaskingDirective;
 
-/// Apply masking directives to a list of RecordBatches.
+#[cfg(test)]
+/// TEST HARNESS ONLY: apply masks to batches by result column name.
+/// Never an enforcement mechanism (aliases defeat it, CAT-283).
 ///
 /// For each batch, columns matching a masking directive are replaced with
 /// masked versions. Non-matching columns are left unchanged.
@@ -54,6 +60,7 @@ pub fn apply_masking_to_batches(
         .collect()
 }
 
+#[cfg(test)]
 /// Look up a masking directive for a column, checking table-qualified key first.
 fn find_directive<'a>(
     col_lower: &str,
@@ -70,6 +77,7 @@ fn find_directive<'a>(
     column_only_map.get(col_lower).copied()
 }
 
+#[cfg(test)]
 fn apply_masking_to_batch(
     batch: RecordBatch,
     qualified_map: &HashMap<String, &MaskingDirective>,
@@ -83,12 +91,6 @@ fn apply_masking_to_batch(
         let column = batch.column(i);
 
         if let Some(directive) = find_directive(&col_lower, qualified_map, column_only_map) {
-            debug!(
-                "Masking column '{}' with function '{}' (policy on table '{}')",
-                field.name(),
-                directive.function,
-                directive.table
-            );
             let masked = mask_column(column, &directive.function, &directive.config);
             new_columns.push(masked);
         } else {
@@ -141,7 +143,7 @@ fn apply_masking_to_batch(
     }
 }
 
-fn mask_column(
+pub(crate) fn mask_column(
     column: &ArrayRef,
     function: &str,
     config: &HashMap<String, serde_json::Value>,
@@ -183,6 +185,73 @@ fn mask_redact(column: &ArrayRef) -> ArrayRef {
     Arc::new(builder.finish())
 }
 
+/// The public default salt (must match core/data_policies/enforcement.py).
+pub const DEFAULT_SALT: &str = "catalyst-default-salt";
+
+/// True when hash masks would use the public default salt (unset/blank/default),
+/// which lets low-entropy values be recovered offline (security review M3).
+pub fn is_default_salt(env_value: Option<&str>) -> bool {
+    match env_value.map(str::trim) {
+        None | Some("") => true,
+        Some(v) => v == DEFAULT_SALT,
+    }
+}
+
+/// Whether the process environment leaves the default salt in place.
+pub fn default_salt_in_use() -> bool {
+    is_default_salt(std::env::var("MASKING_HASH_SALT").ok().as_deref())
+}
+
+/// Development-only opt-in to hash masks under the public default salt.
+pub const ALLOW_DEFAULT_SALT_ENV: &str = "MASKING_ALLOW_DEFAULT_SALT";
+
+/// Admin-facing refusal text (mirrors core/masking_salt_check.py).
+pub const DEFAULT_SALT_REFUSAL: &str = "Hash masking is disabled: MASKING_HASH_SALT is unset or the public default, \
+so masked values could be recovered offline. Ask an administrator to set Secret catalyst-masking-salt.";
+
+/// Fail closed (L9): refuse a result whose masking includes a hash mask that
+/// would use the public default salt (no per-policy salt, env salt unset or
+/// default) unless the operator opted in. Pure so it is testable without
+/// touching the process environment.
+pub fn check_hash_salt_with(
+    directives: &[MaskingDirective],
+    env_salt: Option<&str>,
+    allow_default: bool,
+) -> Result<(), &'static str> {
+    if allow_default || !is_default_salt(env_salt) {
+        return Ok(());
+    }
+    let uses_default = directives.iter().any(|d| {
+        d.function == "hash"
+            && d.config
+                .get("hash_salt")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .map_or(true, |s| s.is_empty() || s == DEFAULT_SALT)
+    });
+    if uses_default {
+        Err(DEFAULT_SALT_REFUSAL)
+    } else {
+        Ok(())
+    }
+}
+
+/// [`check_hash_salt_with`] against the process environment.
+pub fn check_hash_salt(directives: &[MaskingDirective]) -> Result<(), &'static str> {
+    let allow = std::env::var(ALLOW_DEFAULT_SALT_ENV)
+        .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    check_hash_salt_with(directives, std::env::var("MASKING_HASH_SALT").ok().as_deref(), allow)
+}
+
+pub fn render_default_salt_metric(in_use: bool) -> String {
+    format!(
+        "# HELP catalyst_masking_default_salt_in_use 1 when hash masks use the public default salt.\n\
+         # TYPE catalyst_masking_default_salt_in_use gauge\ncatalyst_masking_default_salt_in_use {}\n",
+        u8::from(in_use)
+    )
+}
+
 fn mask_hash(
     column: &ArrayRef,
     config: &HashMap<String, serde_json::Value>,
@@ -201,7 +270,9 @@ fn mask_hash(
         .map(|s| s.to_string())
         .unwrap_or_else(|| {
             std::env::var("MASKING_HASH_SALT")
-                .unwrap_or_else(|_| "catalyst-default-salt".to_string())
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_SALT.to_string())
         });
 
     let len = column.len();
@@ -404,6 +475,57 @@ mod tests {
     // -----------------------------------------------------------------------
     // mask_hash
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn default_salt_detection() {
+        assert!(is_default_salt(None));
+        assert!(is_default_salt(Some("")));
+        assert!(is_default_salt(Some("  ")));
+        assert!(is_default_salt(Some(DEFAULT_SALT)));
+        assert!(!is_default_salt(Some("a-real-secret-salt")));
+    }
+
+    fn hash_directive(config: &[(&str, &str)]) -> MaskingDirective {
+        let mut d = directive("c.n.t", "email", "hash");
+        for (k, v) in config {
+            d.config.insert((*k).to_string(), serde_json::Value::String((*v).to_string()));
+        }
+        d
+    }
+
+    #[test]
+    fn hash_with_default_salt_is_refused() {
+        let ds = [hash_directive(&[])];
+        assert_eq!(check_hash_salt_with(&ds, None, false), Err(DEFAULT_SALT_REFUSAL));
+        assert_eq!(check_hash_salt_with(&ds, Some(""), false), Err(DEFAULT_SALT_REFUSAL));
+        assert_eq!(check_hash_salt_with(&ds, Some(DEFAULT_SALT), false), Err(DEFAULT_SALT_REFUSAL));
+        let explicit_default = [hash_directive(&[("hash_salt", DEFAULT_SALT)])];
+        assert!(check_hash_salt_with(&explicit_default, None, false).is_err());
+    }
+
+    #[test]
+    fn hash_with_real_salt_or_opt_in_is_allowed() {
+        let ds = [hash_directive(&[])];
+        assert!(check_hash_salt_with(&ds, Some("a-real-secret-salt"), false).is_ok());
+        assert!(check_hash_salt_with(&ds, None, true).is_ok());
+        let per_policy = [hash_directive(&[("hash_salt", "per-policy")])];
+        assert!(check_hash_salt_with(&per_policy, None, false).is_ok());
+    }
+
+    #[test]
+    fn non_hash_masks_never_need_a_salt() {
+        let ds = [directive("c.n.t", "email", "redact"), directive("c.n.t", "x", "partial")];
+        assert!(check_hash_salt_with(&ds, None, false).is_ok());
+        assert!(check_hash_salt_with(&[], None, false).is_ok());
+    }
+
+    #[test]
+    fn default_salt_metric_text() {
+        let on = render_default_salt_metric(true);
+        assert!(on.contains("catalyst_masking_default_salt_in_use 1"));
+        assert!(on.contains("# TYPE catalyst_masking_default_salt_in_use gauge"));
+        assert!(render_default_salt_metric(false).contains("catalyst_masking_default_salt_in_use 0"));
+    }
 
     #[test]
     fn hash_produces_hex_string_of_default_length() {

@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from core.sql_guard import ReadOnlyViolation, lock_down, require_single_select
+from core.view_access import ViewRecord  # public by default
 
 
 CORPUS_PATH = Path(__file__).resolve().parents[1] / "sql_guard_corpus.yaml"
@@ -52,7 +53,9 @@ class TestRequireSingleSelect:
                 assert case.get("why"), f"go override without why: {case}"
 
     def test_parser_crash_fails_closed(self):
-        with patch("core.sql_guard.duckdb.extract_statements", side_effect=RuntimeError("boom")):
+        broken = MagicMock()
+        broken.extract_statements.side_effect = RuntimeError("boom")
+        with patch("core.sql_guard.duckdb.connect", return_value=broken):
             with pytest.raises(ReadOnlyViolation):
                 require_single_select("SELECT 1")
 
@@ -99,11 +102,12 @@ class TestQuerySqlReadOnly:
 
         assert query_sql(empty_catalog, "SELECT 6 * 7 AS x", read_only=True).to_pydict() == {"x": [42]}
 
-    def test_default_path_is_unchanged(self, empty_catalog):
+    def test_default_path_is_sandboxed_too(self, empty_catalog):
+        """CAT-215: the lockdown is no longer opt-in."""
         from core.query import query_sql
 
-        result = query_sql(empty_catalog, f"SELECT count(*) AS n FROM read_text('{__file__}')")
-        assert result.to_pydict() == {"n": [1]}
+        with pytest.raises(duckdb.PermissionException):
+            query_sql(empty_catalog, f"SELECT count(*) AS n FROM read_text('{__file__}')")
 
 
 class TestReadOnlyReviewFixes:
@@ -120,7 +124,7 @@ class TestReadOnlyReviewFixes:
 
         evil = ("SELECT 1 AS a) SELECT 1; CREATE TABLE pwn AS SELECT 99 AS a; "
                 "WITH c_n_v AS (SELECT * FROM pwn")
-        with patch("core.query._get_available_views", return_value={"c.n.v": evil}), \
+        with patch("core.query._get_available_views", return_value={"c.n.v": ViewRecord(evil)}), \
              patch("core.query._get_fusion_identifiers", return_value={}):
             with pytest.raises(ReadOnlyViolation):
                 query_sql(catalog, "SELECT * FROM c.n.v", read_only=True)

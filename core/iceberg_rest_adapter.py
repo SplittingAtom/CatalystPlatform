@@ -23,6 +23,16 @@ from pyiceberg.table import TableRequirement, TableUpdate
 from config.settings import get_app_db_uri, get_settings
 from core.catalog import Catalog
 from core.iceberg_identifiers import identifier_error
+from core.iceberg_location_guard import (
+    LocationRejected,
+    check_commit_updates,
+    check_path_properties,
+    find_overlap,
+    registered_footprints,
+    reject_warehouse_root,
+    require_canonical,
+)
+from core.sts_credentials import get_sts_vendor
 from models.iceberg_rest import (
     CatalogConfigResponse,
     CreateNamespaceRequest,
@@ -40,6 +50,11 @@ from models.iceberg_rest import (
 from models.storage import StorageTier
 
 logger = logging.getLogger(__name__)
+
+
+def sts_vending_enabled() -> bool:
+    """Whether STS credential vending is on (stricter REST location rules)."""
+    return get_sts_vendor().settings.enabled
 
 
 def _encode_page_token(offset: int) -> str:
@@ -360,6 +375,18 @@ class IcebergRestAdapter:
 
         logger.debug(f"Using default S3 credentials for {namespace}")
         return config
+
+    def table_location(self, namespace: list[str], table: str) -> str:
+        """The table's base location (CAT-287 credential scoping).
+
+        Raises:
+            ValueError: table not found
+        """
+        identifier = ".".join([*namespace, table])
+        try:
+            return self.catalog.get_table(identifier, use_cache=True).location()
+        except Exception as e:
+            raise ValueError(f"Table not found: {identifier}") from e
 
     # =========================================================================
     # Config Endpoint
@@ -713,10 +740,20 @@ class IcebergRestAdapter:
                 request.location, tier, namespace_name
             )
 
+        # CAT-287 H1: the effective location (client-supplied or the default
+        # PyIceberg will pick) may not reach the warehouse root or another table.
+        effective_location = location or self._default_table_location(
+            props, tier, namespace_name, table_name
+        )
+        self._check_new_table_location(
+            effective_location, tier, namespace_name, table_name
+        )
+
         target_catalog = self.catalog.get_catalog_for_tier(tier, namespace_name)
 
         # Build table properties
         properties = dict(request.properties) if request.properties else {}
+        check_path_properties(properties, effective_location)
 
         # Resolve and gate the format version (explicit field wins over a
         # format-version property, which wins over the configured default)
@@ -865,6 +902,19 @@ class IcebergRestAdapter:
         self._validate_location_within_tier(
             request.metadata_location, tier, namespace_name
         )
+        # CAT-287 H1: the table location the metadata declares gets the same
+        # rules as a create, and the metadata may not sit in another table.
+        table_location = self._validate_location_within_tier(
+            self._metadata_file_table_location(
+                request.metadata_location, tier, namespace_name
+            ),
+            tier,
+            namespace_name,
+        )
+        self._check_new_table_location(
+            table_location, tier, namespace_name, table_name,
+            extra_paths=(request.metadata_location.rsplit("/", 1)[0],),
+        )
 
         self.catalog.register_table(
             namespace=namespace_name,
@@ -875,6 +925,58 @@ class IcebergRestAdapter:
 
         logger.info(f"Registered table {table_identifier}")
         return self.load_table_as_dict(namespace, table_name)
+
+    def _tier_warehouse_root(self, tier: StorageTier, namespace_name: str) -> str:
+        bucket = self.catalog.resolve_bucket_for_tier(tier, namespace_name)
+        root = bucket.warehouse_path if bucket is not None else get_settings().s3.warehouse_path
+        return root.rstrip("/")
+
+    def _default_table_location(
+        self, props: dict, tier: StorageTier, namespace_name: str, table_name: str
+    ) -> str:
+        """The location PyIceberg assigns when the client gives none."""
+        namespace_location = (props or {}).get("location")
+        if namespace_location:
+            return f"{namespace_location.rstrip('/')}/{table_name}"
+        root = self._tier_warehouse_root(tier, namespace_name)
+        return f"{root}/{namespace_name}/{table_name}"
+
+    def _check_new_table_location(
+        self,
+        location: str,
+        tier: StorageTier,
+        namespace_name: str,
+        table_name: str,
+        extra_paths: tuple[str, ...] = (),
+    ) -> None:
+        """CAT-287 H1 rules for a new table's location (raises LocationRejected).
+
+        Always: not the warehouse root (or above it), and no overlap with any
+        registered table. With STS on: canonical ``<root>/<ns>/<table>`` or below.
+        """
+        root = self._tier_warehouse_root(tier, namespace_name)
+        reject_warehouse_root(location, root)
+        if sts_vending_enabled():
+            require_canonical(location, root, namespace_name, table_name)
+        footprints = registered_footprints(self.catalog)
+        for path in (location, *extra_paths):
+            if find_overlap(path, footprints) is not None:
+                raise LocationRejected("table location overlaps another table's location")
+
+    def _metadata_file_table_location(
+        self, metadata_location: str, tier: StorageTier, namespace_name: str
+    ) -> str:
+        """The ``location`` declared inside a metadata file (register pre-check)."""
+        from pyiceberg.io import load_file_io
+        from pyiceberg.serializers import FromInputFile
+
+        target = self.catalog.get_catalog_for_tier(tier, namespace_name)
+        try:
+            io = load_file_io(properties=target.properties, location=metadata_location)
+            return FromInputFile.table_metadata(io.new_input(metadata_location)).location
+        except Exception as e:
+            logger.warning("Cannot read metadata file for register: %s", type(e).__name__)
+            raise ValueError("cannot read the metadata file at metadata-location") from e
 
     def _validate_location_within_tier(
         self, location: str, tier: StorageTier, namespace_name: str
@@ -892,13 +994,7 @@ class IcebergRestAdapter:
         Raises:
             ValueError: If the location is outside the tier bucket (spec: 400)
         """
-        bucket = self.catalog.resolve_bucket_for_tier(tier, namespace_name)
-        if bucket is not None:
-            allowed_root = bucket.warehouse_path
-        else:
-            allowed_root = get_settings().s3.warehouse_path
-
-        normalized_root = allowed_root.rstrip("/")
+        normalized_root = self._tier_warehouse_root(tier, namespace_name)
         normalized = location.rstrip("/")
         # Prefix must match at a path boundary — "s3://bucket-evil/..."
         # must not pass a "s3://bucket" root check.
@@ -1189,6 +1285,7 @@ class IcebergRestAdapter:
 
         if not updates:
             raise ValueError("No updates provided in commit request")
+        check_commit_updates(updates, iceberg_table.location())  # CAT-287 H1
 
         # Commit via PyIceberg (handles optimistic concurrency, S3 write, DB update)
         try:
@@ -1270,6 +1367,7 @@ class IcebergRestAdapter:
                 table = self.catalog.get_table(identifier)
             except Exception as e:
                 raise ValueError(f"Table not found: {identifier}") from e
+            check_commit_updates(updates, table.location())  # CAT-287 H1
 
             parsed.append((identifier, table, requirements, updates))
 

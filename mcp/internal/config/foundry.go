@@ -27,7 +27,15 @@ const (
 	envFoundryLogMaxBytes        = "MCP_FOUNDRY_LOG_MAX_BYTES"
 	envFoundryGitBaseURL         = "MCP_FOUNDRY_GIT_BASE_URL"
 	envFoundryAppsBaseDomain     = "MCP_FOUNDRY_APPS_BASE_DOMAIN"
+	envFoundryWorkspaceNSPrefix  = "MCP_FOUNDRY_WORKSPACE_NS_PREFIX"
 )
+
+// defaultFoundryWorkspaceNSPrefix is compute's COMPUTE_WORKSPACE_NS_PREFIX
+// default: a Runtime lives in namespace <prefix><slug> (core/compute/names.py).
+const defaultFoundryWorkspaceNSPrefix = "catalyst-ws-"
+
+// nsPrefixPattern is the start of a DNS label: lower-case, ending in '-'.
+var nsPrefixPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}-$`)
 
 // appsDomainPattern is a lower-case DNS name of at least two labels.
 var appsDomainPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -50,6 +58,9 @@ type Foundry struct {
 	// AppsBaseDomain is the domain application Runtimes serve under
 	// (get_app_url builds https://<subdomain>.<AppsBaseDomain>).
 	AppsBaseDomain string
+	// WorkspaceNSPrefix is compute's Runtime namespace prefix; the
+	// Application Picker derives <prefix><slug> to fetch favicons in-cluster.
+	WorkspaceNSPrefix string
 }
 
 // foundryConfig reads the MCP_FOUNDRY_* knobs, or returns the zero Foundry
@@ -86,8 +97,13 @@ func (d Defaults) foundryConfig(getenv func(string) string) (Foundry, error) {
 	if !appsDomainPattern.MatchString(appsDomain) {
 		return Foundry{}, fmt.Errorf("%s must be a DNS name such as app.foundry.example", envFoundryAppsBaseDomain)
 	}
+	nsPrefix := strings.TrimSpace(valueOr(getenv(envFoundryWorkspaceNSPrefix), defaultFoundryWorkspaceNSPrefix))
+	if !nsPrefixPattern.MatchString(nsPrefix) {
+		return Foundry{}, fmt.Errorf("%s must be a lower-case namespace prefix ending in '-', such as catalyst-ws-", envFoundryWorkspaceNSPrefix)
+	}
 	return Foundry{EnableMutations: enable, MutationConcurrency: int(slots), MutationRatePerMinute: int(rate),
-		LogTailLines: int(lines), LogMaxBytes: maxBytes, GitBaseURL: gitBase, AppsBaseDomain: appsDomain}, nil
+		LogTailLines: int(lines), LogMaxBytes: maxBytes, GitBaseURL: gitBase, AppsBaseDomain: appsDomain,
+		WorkspaceNSPrefix: nsPrefix}, nil
 }
 
 // parseGitBaseURL accepts an https URL that is a host (and optional port)

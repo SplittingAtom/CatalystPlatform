@@ -29,6 +29,11 @@ from typing import Any, Optional
 
 from core import event_types
 from core.event_publishers import publish_feature_event
+from core.sql_guard import (
+    lock_down,
+    require_no_settings_introspection,
+    require_single_statement,
+)
 from core.feature_build_runner import (
     BuildCancelledError,
     BuildTimeoutError,
@@ -41,6 +46,7 @@ from core.feature_pit_sql import (
     generate_pit_sql,
     validate_spine,
 )
+from core.data_policies.enforcement import PolicyResolver
 from core.feature_snapshot_pins import (
     PinExpiredError,
     register_pinned_tables,
@@ -163,17 +169,39 @@ def selected_columns_map(
 
 
 def _configured_connection() -> Any:
-    import duckdb
+    # Private 0700 spill dir per connection, removed on close (CAT-274 / H1).
+    from core.duckdb_sandbox import open_connection
 
-    from config.settings import get_duckdb_config
+    return open_connection()
 
-    config = get_duckdb_config()
-    con = duckdb.connect()
-    con.execute(f"SET memory_limit='{config.memory_limit}'")
-    if config.threads > 0:
-        con.execute(f"SET threads={config.threads}")
-    con.execute(f"SET temp_directory='{config.temp_directory}'")
-    return con
+
+def _policy_bound_connection(
+    catalog: Any,
+    spine: dict[str, Any],
+    pins: dict[str, Optional[int]],
+    selected: dict[str, Any],
+    policy_resolver: Optional[PolicyResolver],
+) -> Any:
+    """A sandboxed connection holding the pinned tables with Shield applied.
+
+    The caller-written spine SQL must be one statement (CAT-215); denied
+    tables raise PermissionError before anything is scanned.
+    """
+    if spine.get("type") == "sql":
+        require_single_statement(spine["sql"])
+        require_no_settings_introspection(spine["sql"])
+    policies = (
+        policy_resolver(frozenset(t.lower() for t in pins))
+        if policy_resolver is not None and pins else {}
+    )
+    con = _configured_connection()
+    try:
+        register_pinned_tables(con, catalog, pins, selected_columns=selected, policies=policies)
+        lock_down(con)  # CAT-215: spine SQL is caller-written
+        return con
+    except Exception:
+        con.close()
+        raise
 
 
 class _CancelWatchdog:
@@ -238,8 +266,13 @@ def execute_build(
     repo: Any,
     timeout_seconds: Optional[float] = None,
     regenerate: bool = False,
+    policy_resolver: Optional[PolicyResolver] = None,
 ) -> dict[str, Any]:
     """Run one dataset build end-to-end; returns an output summary.
+
+    ``policy_resolver`` evaluates Shield as the dataset OWNER (resolved at
+    run time by the caller); its row filters and masks are applied to every
+    pinned table, so the output table holds only owner-visible data (H3).
 
     Never raises for build failures — the dataset row carries the honest
     status + error_message; the summary reports success=False.
@@ -292,8 +325,7 @@ def execute_build(
             selected = selected_columns_map(spine, specs, spine_tables)
             gen_warnings = [w.model_dump() for w in gen.warnings]
 
-        con = _configured_connection()
-        register_pinned_tables(con, catalog, pins, selected_columns=selected)
+        con = _policy_bound_connection(catalog, spine, pins, selected, policy_resolver)
 
         validation = validate_spine(
             con,
@@ -366,7 +398,7 @@ def execute_build(
         )
         _emit(event_types.FEATURE_DATASET_BUILD_FAILED, row, {"error": "cancelled", "status": "cancelled"})
         return {"success": False, "status": "cancelled", "error": "cancelled"}
-    except (DatasetBuildError, PinExpiredError, ValueError) as e:
+    except (DatasetBuildError, PinExpiredError, ValueError, PermissionError) as e:
         _fail(repo, row, "failed", str(e))
         return {"success": False, "status": "failed", "error": str(e)}
     except Exception as e:  # honest failed status for anything unexpected
@@ -417,8 +449,12 @@ def preview_dataset(
     spine: dict[str, Any],
     refs: list[dict[str, Any]],
     limit: int,
+    policy_resolver: Optional[PolicyResolver] = None,
 ) -> dict[str, Any]:
     """Leakage-safe wizard preview: the same generated SQL, hard row cap.
+
+    ``policy_resolver`` is the requesting user's: their Shield denials, row
+    filters and masks apply to every source table (H3).
 
     Raises DatasetBuildError with the validation errors when the spine has
     correctness breakers; returns columnar rows + loud warnings otherwise.
@@ -431,12 +467,10 @@ def preview_dataset(
     )
     pins = resolve_pins(catalog, [*gen.referenced_tables, *spine_tables])
 
-    con = _configured_connection()
+    con = _policy_bound_connection(
+        catalog, spine, pins, selected_columns_map(spine, specs, spine_tables), policy_resolver,
+    )
     try:
-        register_pinned_tables(
-            con, catalog, pins,
-            selected_columns=selected_columns_map(spine, specs, spine_tables),
-        )
         validation = validate_spine(
             con,
             spine_sql=_spine_body(spine),

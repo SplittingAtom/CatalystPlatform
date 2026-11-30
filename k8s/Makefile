@@ -64,6 +64,7 @@ phase1: ## Phase 1: Deploy databases
 	$(KUBECTL) apply -f data/postgres.yaml
 	$(KUBECTL) apply -f system/supabase-db.yaml
 	$(KUBECTL) apply -f data/valkey.yaml
+	$(KUBECTL) apply -f data/valkey-networkpolicy.yaml
 	@echo "Waiting for databases to be ready..."
 	$(KUBECTL) wait --for=condition=ready pod -l app.kubernetes.io/name=postgres -n $(NAMESPACE) --timeout=120s
 	$(KUBECTL) wait --for=condition=ready pod -l app.kubernetes.io/name=supabase-db -n $(NAMESPACE) --timeout=120s

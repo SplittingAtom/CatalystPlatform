@@ -44,12 +44,14 @@ const (
 	envCacheTTL           = "MCP_INTROSPECT_CACHE_TTL_SECONDS"
 	envCacheEntries       = "MCP_INTROSPECT_CACHE_MAX_ENTRIES"
 	envMaxInflight        = "MCP_INTROSPECT_MAX_INFLIGHT"
+	envEdgeProxySecret    = "EDGE_PROXY_SECRET"
 	envMaxBodyBytes       = "MCP_MAX_REQUEST_BODY_BYTES"
 	envRateRPS            = "MCP_RATE_LIMIT_RPS"
 	envRateBurst          = "MCP_RATE_LIMIT_BURST"
 	envQuerySlots         = "MCP_QUERY_CONCURRENCY"
 	envQueryWait          = "MCP_QUERY_WAIT_SECONDS"
 	envPreviewMaxRows     = "MCP_PREVIEW_MAX_ROWS"
+	envFlightBaseURL      = "MCP_FLIGHT_BASE_URL"
 )
 
 // Config is immutable once loaded; callers receive it by value.
@@ -58,6 +60,9 @@ type Config struct {
 	ProxyBaseURL string
 	// ProxyTimeout bounds one upstream request.
 	ProxyTimeout time.Duration
+	// FlightBaseURL is rust-flight's HTTP API (DataFusion engine), without a
+	// trailing slash; empty when not configured (the tool then refuses).
+	FlightBaseURL string
 	// AllowedHosts, when non-empty, enables Host-header validation on /mcp.
 	AllowedHosts []string
 	Host         string
@@ -78,6 +83,8 @@ type Config struct {
 	IntrospectCacheEntries int
 	// IntrospectMaxInflight caps concurrent introspection calls (503 beyond).
 	IntrospectMaxInflight int
+	// EdgeProxySecret (EDGE_PROXY_SECRET) attests X-Forwarded-For; secret, never log.
+	EdgeProxySecret string
 	// Limits holds the per-pod limits of spec M16.
 	Limits Limits
 	// Foundry holds the foundry-mcp knobs; zero for catalyst-mcp.
@@ -113,6 +120,10 @@ func LoadWith(getenv func(string) string, d Defaults) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	flight, err := optionalBaseURL(envFlightBaseURL, valueOr(getenv(envFlightBaseURL), d.FlightBaseURL))
+	if err != nil {
+		return Config{}, err
+	}
 	timeout, err := parseSeconds(envProxyTimeoutSecond, getenv(envProxyTimeoutSecond), d.ProxyTimeout)
 	if err != nil {
 		return Config{}, err
@@ -140,6 +151,7 @@ func LoadWith(getenv func(string) string, d Defaults) (Config, error) {
 	return Config{
 		ProxyBaseURL:           base,
 		ProxyTimeout:           timeout,
+		FlightBaseURL:          flight,
 		AllowedHosts:           splitList(getenv(envAllowedHosts)),
 		Host:                   valueOr(getenv(envHost), defaultHost),
 		Port:                   port,
@@ -151,6 +163,7 @@ func LoadWith(getenv func(string) string, d Defaults) (Config, error) {
 		IntrospectCacheTTL:     introspect.IntrospectCacheTTL,
 		IntrospectCacheEntries: introspect.IntrospectCacheEntries,
 		IntrospectMaxInflight:  introspect.IntrospectMaxInflight,
+		EdgeProxySecret:        strings.TrimSpace(getenv(envEdgeProxySecret)),
 		Limits:                 lim,
 		Foundry:                foundry,
 	}, nil
@@ -236,15 +249,27 @@ func valueOr(v, fallback string) string {
 }
 
 func parseBaseURL(raw string) (string, error) {
+	return parseNamedBaseURL(envProxyBaseURL, raw)
+}
+
+// optionalBaseURL is parseNamedBaseURL, except that blank means "unset".
+func optionalBaseURL(name, raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	return parseNamedBaseURL(name, strings.TrimSpace(raw))
+}
+
+func parseNamedBaseURL(name, raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", envProxyBaseURL, err)
+		return "", fmt.Errorf("%s: %w", name, err)
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%s must be an absolute http(s) URL, got %q", envProxyBaseURL, raw)
+		return "", fmt.Errorf("%s must be an absolute http(s) URL, got %q", name, raw)
 	}
 	if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return "", fmt.Errorf("%s must not carry a query, fragment or userinfo", envProxyBaseURL)
+		return "", fmt.Errorf("%s must not carry a query, fragment or userinfo", name)
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }

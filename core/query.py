@@ -19,6 +19,14 @@ from pyiceberg.expressions import (
 )
 
 from core.catalog import Catalog
+from core.data_policies.enforcement import (
+    PolicyResolver,
+    TablePolicy,
+    filter_columns,
+    policy_for,
+)
+from core.query_registration import register_lake_table
+from core.sequential_scan import count_only_projection, sequential_batch_reader
 from core.ttl_cache import TTLCache
 
 logger = logging.getLogger(__name__)
@@ -487,22 +495,26 @@ def _table_scan_count(sql: str, full_table_name: str) -> int:
     return len(re.findall(pattern, normalized, re.IGNORECASE))
 
 
-def _get_available_views() -> dict[str, str]:
-    """Available views, memoized behind a short TTL (see :func:`_load_available_views`).
+def _get_available_views() -> dict[str, "ViewRecord"]:
+    """Every view with its access metadata, memoized behind a short TTL
+    (see :func:`_load_available_views`).
 
     Cached to avoid a fresh DB connection per query (C0-F4). The returned dict is
-    shared — treat it as read-only.
+    shared — treat it as read-only, and filter it per caller with
+    core.view_access.visible_views before use (L10).
     """
     return _get_views_cache().get_or_load(_load_available_views)
 
 
-def _load_available_views() -> dict[str, str]:
-    """
-    Get all available views from the views repository.
+def _load_available_views() -> dict[str, "ViewRecord"]:
+    """Load every view's current SQL plus owner, visibility and shared groups.
 
     Returns:
-        Dict mapping view identifier (catalog.namespace.name) to view SQL
+        Dict mapping lower-cased ``catalog.namespace.name`` to a ViewRecord.
+        Callers must apply core.view_access.visible_views (L10).
     """
+    from core.view_access import ViewRecord
+
     try:
         from config.settings import get_catalog_db_uri
         from core.views_repository import ViewsRepository
@@ -512,25 +524,75 @@ def _load_available_views() -> dict[str, str]:
             return {}
 
         repo = ViewsRepository(connection_string)
-
-        # Get all views (we need a way to list all views without user filtering)
-        # Use a direct query to get all public views and their SQL
-        views_sql = {}
+        views: dict[str, ViewRecord] = {}
         with repo._get_cursor() as cursor:
             cursor.execute("""
-                SELECT v.catalog, v.namespace, v.name, vv.sql_text
+                SELECT v.catalog, v.namespace, v.name, vv.sql_text,
+                       v.owner_id, v.visibility,
+                       array_agg(vga.group_id) AS group_ids
                 FROM views v
                 JOIN view_versions vv ON vv.view_id = v.id
                     AND vv.version_id = v.current_version_id
+                LEFT JOIN view_group_access vga ON vga.view_id = v.id
+                GROUP BY v.id, v.catalog, v.namespace, v.name, vv.sql_text,
+                         v.owner_id, v.visibility
             """)
             for row in cursor.fetchall():
-                identifier = f"{row['catalog']}.{row['namespace']}.{row['name']}"
-                views_sql[identifier.lower()] = row['sql_text']
-
-        return views_sql
+                identifier = f"{row['catalog']}.{row['namespace']}.{row['name']}".lower()
+                views[identifier] = ViewRecord(
+                    sql=row["sql_text"],
+                    owner_id=str(row["owner_id"]) if row["owner_id"] is not None else None,
+                    visibility=str(row["visibility"]),
+                    group_ids=frozenset(str(g) for g in (row["group_ids"] or []) if g is not None),
+                )
+        return views
     except Exception as e:
-        logger.debug(f"Could not load views: {e}")
+        logger.warning(f"Could not load views: {e}")
         return {}
+
+
+def _caller_views(policy_resolver: Optional[PolicyResolver], lake_tables: set[str]) -> dict[str, str]:
+    """The views the resolver's principal may splice in; real tables win (L10)."""
+    from core.data_policies.principal import viewer_of
+    from core.view_access import visible_views
+
+    return visible_views(_get_available_views(), viewer_of(policy_resolver), lake_tables)
+
+
+def _list_lake_tables(catalog: Catalog) -> set[str]:
+    """Lower-cased ``catalog.namespace.table`` for every lake table."""
+    tables: set[str] = set()
+    for namespace in catalog.list_namespaces():
+        for table_name in catalog.list_tables(namespace):
+            tables.add(f"{namespace}.{table_name}".lower())
+    return tables
+
+
+_TABLE_REF_RE = re.compile(
+    r"\b(?:FROM|JOIN|INTO|UPDATE|TABLE|PIVOT|UNPIVOT|DESCRIBE|SUMMARIZE)\b", re.IGNORECASE
+)
+
+
+def _lake_tables_and_views(
+    catalog: Catalog, sql: str, policy_resolver: Optional[PolicyResolver]
+) -> tuple[set[str], bool, dict[str, str]]:
+    """Lake tables (listed first: a view never shadows a real table, L10) and
+    the views the caller may splice in.
+
+    Table-reference detection uses a word-boundary match, so any whitespace
+    (newline, tab) after FROM/JOIN counts. When the catalog cannot be listed
+    no view is spliced at all: without the table list a colliding view could
+    shadow a real table (fail closed).
+    """
+    available_tables: set[str] = set()
+    if not _TABLE_REF_RE.search(sql):
+        return available_tables, False, _caller_views(policy_resolver, available_tables)
+    try:
+        available_tables = _list_lake_tables(catalog)
+    except Exception as e:
+        logger.warning(f"Error enumerating catalog tables; views are not expanded: {e}")
+        return set(), False, {}
+    return available_tables, True, _caller_views(policy_resolver, available_tables)
 
 
 def _get_fusion_identifiers() -> dict[str, str]:
@@ -687,7 +749,9 @@ _COUNT_STAR_RE = re.compile(
 )
 
 
-def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
+def _try_count_star_fast_path(
+    catalog: Catalog, sql: str, policy_resolver: Optional[PolicyResolver] = None,
+) -> Optional[pa.Table]:
     """Answer ``SELECT COUNT(*) FROM table`` from Iceberg manifest stats.
 
     PyIceberg's ``TableScan.count()`` sums ``record_count`` from manifest
@@ -724,6 +788,18 @@ def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
                 full_name = matches[0] if len(matches) == 1 else None
         if not full_name:
             return None
+    except Exception as e:
+        logger.debug(f"COUNT(*) fast path failed for '{sql[:80]}': {e}")
+        return None
+
+    # CAT-216: manifest counts ignore row filters — a filtered caller takes the
+    # normal path. A denial (PermissionError) propagates.
+    if policy_resolver is not None:
+        policies = policy_resolver(frozenset({full_name.lower()}))
+        if policy_for(policies, full_name).row_filters:
+            return None
+
+    try:
         tbl = catalog.get_table(full_name, use_cache=True)
         scan = tbl.scan()
         try:
@@ -737,11 +813,110 @@ def _try_count_star_fast_path(catalog: Catalog, sql: str) -> Optional[pa.Table]:
         return None
 
 
+def _scan_fields(sql: str, full_table_name: str, schema, policy: TablePolicy) -> tuple:
+    """Columns to read: the query's own (pruned) plus any the row filters need."""
+    column_names = {field.name for field in schema.fields}
+    selected = _extract_columns_for_table(sql, full_table_name, column_names)
+    if not selected:
+        # CAT-269: a bare count(*) reads one narrow column, not all.
+        selected = count_only_projection(sql, schema)
+    if not selected:
+        return ("*",)
+    needed = filter_columns(policy, column_names) - set(selected)
+    selected = tuple(selected) + tuple(sorted(needed))
+    logger.info(
+        f"Column pruning: {len(selected)}/{len(column_names)} columns for {full_table_name}"
+    )
+    return selected
+
+
+def _scan_row_filter(iceberg_table, sql: str, full_table_name: str, selected_fields, policy: TablePolicy):
+    """Predicate pushdown from the caller's WHERE (full, else timestamp-only).
+
+    Skipped when the table has masked columns: filtering the raw scan on a
+    masked column would let a caller probe its real values (CAT-216).
+    """
+    if policy.masks:
+        return None
+    where_clause = _extract_where_clause(sql)
+    if where_clause:
+        try:
+            # PyIceberg parses row_filter at scan construction — validates the
+            # expression without planning files (to_arrow() plans them later).
+            test_scan = iceberg_table.scan(row_filter=where_clause, selected_fields=selected_fields)
+            _ = test_scan.row_filter
+            logger.info(f"Full predicate pushdown for {full_table_name}: {where_clause[:80]}")
+            return where_clause
+        except Exception as e:
+            logger.debug(f"Full predicate pushdown failed for {full_table_name}, falling back: {e}")
+    column_names = {field.name for field in iceberg_table.schema().fields}
+    return _extract_timestamp_filters(sql, column_names)
+
+
+def _fusion_hot_rows(full_table_name: str, fusion_identifiers: dict, schema: pa.Schema) -> Optional[pa.Table]:
+    """Hot-tier rows of a fusion table, aligned to ``schema`` (None if none)."""
+    if full_table_name.lower() not in fusion_identifiers:
+        return None
+    try:
+        from core.fusion_hot_tier import FusionHotTier
+
+        hot_arrow = FusionHotTier(fusion_identifiers[full_table_name.lower()]).read_all_as_arrow()
+        if hot_arrow.num_rows == 0:
+            return None
+        return _align_arrow_schema(hot_arrow, schema)
+    except Exception as e:
+        logger.warning(f"Hot tier merge failed for {full_table_name}: {e}")
+        return None
+
+
+def _load_table(
+    con, catalog: Catalog, sql: str, full_table_name: str, *,
+    policy: TablePolicy, stream_candidate: bool, fusion_identifiers: dict,
+) -> None:
+    """Scan one Iceberg table and register it on ``con`` (policy applied)."""
+    db_name, schema_name, table_name = full_table_name.split(".")
+    try:
+        logger.info(f"Loading table: {full_table_name}")
+        iceberg_table = catalog.get_table(full_table_name, use_cache=True)
+        selected_fields = _scan_fields(sql, full_table_name, iceberg_table.schema(), policy)
+        row_filter = _scan_row_filter(iceberg_table, sql, full_table_name, selected_fields, policy)
+        if row_filter is not None:
+            scan = iceberg_table.scan(row_filter=row_filter, selected_fields=selected_fields)
+        else:
+            scan = iceberg_table.scan(selected_fields=selected_fields)
+
+        # Stream (single-pass batch reader) only when exactly one non-fusion
+        # table is referenced exactly once (C2-P2-T2 / CAT-92); otherwise
+        # materialize. CAT-269: read one file at a time.
+        stream_this = (
+            stream_candidate
+            and full_table_name.lower() not in fusion_identifiers
+            and _table_scan_count(sql, full_table_name) == 1
+        )
+        hot = None
+        if stream_this:
+            source = sequential_batch_reader(scan)
+            logger.info(f"Streaming {full_table_name} into DuckDB (sequential per-file batch reader)")
+        else:
+            source = scan.to_arrow()
+            logger.info(f"Loaded {full_table_name}: {source.num_rows:,} rows")
+            hot = _fusion_hot_rows(full_table_name, fusion_identifiers, source.schema)
+    except Exception as e:
+        logger.error(f"Failed to load table {full_table_name}: {e}")
+        raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
+
+    register_lake_table(
+        con, db_name, schema_name, table_name, source,
+        hot=hot, policy=policy, streaming=stream_this,
+    )
+
+
 def _setup_duckdb_with_tables(
     catalog: Catalog,
     sql: str,
     streaming: bool = False,
     read_only: bool = False,
+    policy_resolver: Optional[PolicyResolver] = None,
 ) -> tuple:
     """
     Shared DuckDB setup: expand views, configure connection, load referenced tables.
@@ -757,60 +932,60 @@ def _setup_duckdb_with_tables(
             streaming path is only engaged for queries referencing exactly one
             non-fusion Iceberg table exactly once (single-pass safe); everything
             else falls back to full materialization automatically.
-        read_only: When True, the connection is sandboxed after the tables are
-            registered (core.sql_guard.lock_down): no file or network access,
-            configuration locked (CAT-214).
+        read_only: When True, the SQL must be a single SELECT (CAT-214).
+            Every connection is sandboxed after the tables are registered
+            (core.sql_guard.lock_down): no file or network access,
+            configuration locked (CAT-215).
+        policy_resolver: Resolves the caller's Shield row filters/masks for the
+            tables being registered; they are applied at registration so the
+            caller's SQL can only reach filtered, masked rows (CAT-216).
+            PermissionError from it (access denied) propagates.
 
     Returns:
         Tuple of (duckdb_connection, expanded_sql)
         Caller is responsible for closing the connection.
     """
-    import duckdb
     from config.settings import get_duckdb_config
 
     duckdb_config = get_duckdb_config()
 
-    # Expand view references before processing
-    available_views = _get_available_views()
+    available_tables, tables_listed, available_views = _lake_tables_and_views(
+        catalog, sql, policy_resolver
+    )
     expanded_sql, tables_from_views = _expand_view_references(sql, available_views)
 
     if expanded_sql != sql:
         logger.debug(f"Expanded SQL:\n{expanded_sql}")
         sql = expanded_sql
 
+    # Stored view SQL is spliced in raw, so the expanded text must be
+    # (re-)checked: it is what DuckDB actually executes. Every caller gets
+    # exactly one statement and no COPY/ATTACH/SET/... (CAT-215).
+    from core.sql_guard import (
+        require_no_settings_introspection,
+        require_single_select,
+        require_single_statement,
+    )
+
     if read_only:
-        # Stored view SQL is spliced in raw, so the expanded text must be
-        # re-checked: it is what DuckDB actually executes.
-        from core.sql_guard import require_single_select
-
         require_single_select(sql)
+    else:
+        require_single_statement(sql)
+    # No reading the spill path / allowed_directories / limits (L6).
+    require_no_settings_introspection(sql)
 
-    con = duckdb.connect()
+    # memory_limit/threads plus a private spill directory: after lock_down
+    # the connection can read only its own spill files (H1).
+    from core.duckdb_sandbox import open_connection
+
+    con = open_connection(duckdb_config)
 
     try:
-        # Configure DuckDB memory and performance settings
-        con.execute(f"SET memory_limit='{duckdb_config.memory_limit}'")
-        if duckdb_config.threads > 0:
-            con.execute(f"SET threads={duckdb_config.threads}")
-        con.execute(f"SET temp_directory='{duckdb_config.temp_directory}'")
-
-        # Check if SQL appears to reference any tables
-        sql_upper = sql.upper()
-        has_table_refs = any(kw in sql_upper for kw in ['FROM ', 'JOIN ', 'INTO ', 'UPDATE ', 'TABLE '])
 
         referenced_tables: set[str] = set(tables_from_views)
-
-        if has_table_refs:
-            try:
-                available_tables: set[str] = set()
-                for namespace in catalog.list_namespaces():
-                    for table_name in catalog.list_tables(namespace):
-                        available_tables.add(f"{namespace}.{table_name}".lower())
-
-                referenced_tables = _extract_table_references(sql, available_tables)
-                logger.debug(f"Found {len(referenced_tables)} table references in SQL")
-            except Exception as e:
-                logger.warning(f"Error enumerating catalog tables: {e}")
+        if tables_listed:
+            referenced_tables = _extract_table_references(sql, available_tables)
+            logger.debug(f"Found {len(referenced_tables)} table references in SQL")
 
         # Load fusion table identifiers for hot tier merging
         fusion_identifiers = _get_fusion_identifiers()
@@ -821,6 +996,14 @@ def _setup_duckdb_with_tables(
             streaming
             and duckdb_config.streaming_enabled
             and len(referenced_tables) == 1
+        )
+
+        # CAT-216: Shield row filters/masks for every table this query will
+        # register (including tables reached through Catalyst views).
+        policies = (
+            policy_resolver(frozenset(t.lower() for t in referenced_tables))
+            if policy_resolver is not None and referenced_tables
+            else {}
         )
 
         created_databases: set[str] = set()
@@ -842,150 +1025,18 @@ def _setup_duckdb_with_tables(
                 con.execute(f"CREATE SCHEMA IF NOT EXISTS \"{db_name}\".\"{schema_name}\"")
                 created_schemas.add(schema_key)
 
-            try:
-                logger.info(f"Loading table: {full_table_name}")
-                iceberg_table = catalog.get_table(full_table_name, use_cache=True)
+            _load_table(
+                con, catalog, sql, full_table_name,
+                policy=policy_for(policies, full_table_name),
+                stream_candidate=stream_candidate,
+                fusion_identifiers=fusion_identifiers,
+            )
 
-                schema = iceberg_table.schema()
-                column_names = {field.name for field in schema.fields}
+        # CAT-215: every connection that runs caller SQL is sandboxed once the
+        # lake tables are registered — no file/network access, config locked.
+        from core.sql_guard import lock_down
 
-                # --- Column pruning ---
-                selected_fields = _extract_columns_for_table(
-                    sql, full_table_name, column_names
-                )
-                if selected_fields:
-                    logger.info(
-                        f"Column pruning: {len(selected_fields)}/{len(column_names)} "
-                        f"columns for {full_table_name}"
-                    )
-                else:
-                    selected_fields = ("*",)
-
-                # --- Predicate pushdown ---
-                # Try full WHERE clause first, fall back to timestamp-only.
-                # We validate via expression parsing (not plan_files) to avoid
-                # reading manifests twice — to_arrow() calls plan_files internally.
-                row_filter = None
-                where_clause = _extract_where_clause(sql)
-                if where_clause:
-                    try:
-                        # Validate the expression parses without planning files.
-                        # PyIceberg's scan() parses row_filter at construction time.
-                        test_scan = iceberg_table.scan(
-                            row_filter=where_clause,
-                            selected_fields=selected_fields,
-                        )
-                        # Access the bound filter to force parse validation
-                        _ = test_scan.row_filter
-                        row_filter = where_clause
-                        logger.info(
-                            f"Full predicate pushdown for {full_table_name}: "
-                            f"{where_clause[:80]}"
-                        )
-                    except Exception as e:
-                        logger.debug(
-                            f"Full predicate pushdown failed for "
-                            f"{full_table_name}, falling back: {e}"
-                        )
-
-                if row_filter is None:
-                    # Fall back to timestamp-only filter
-                    ts_filter = _extract_timestamp_filters(sql, column_names)
-                    if ts_filter is not None:
-                        logger.debug(
-                            f"Applying timestamp filter to {full_table_name}"
-                        )
-                        row_filter = ts_filter
-
-                if row_filter is not None:
-                    scan = iceberg_table.scan(
-                        row_filter=row_filter,
-                        selected_fields=selected_fields,
-                    )
-                else:
-                    scan = iceberg_table.scan(
-                        selected_fields=selected_fields,
-                    )
-
-                # Stream the scan (single-pass batch reader) when it is safe:
-                # exactly one non-fusion table, referenced exactly once. This
-                # keeps the full table from ever residing in the pod for
-                # aggregate queries over huge tables (C2-P2-T2 / ↔CAT-92). Any
-                # other shape (joins, self-references, fusion tables) falls back
-                # to full materialization, which DuckDB reads through the same
-                # zero-copy VIEW.
-                arrow_table = None
-                stream_this = (
-                    stream_candidate
-                    and full_table_name.lower() not in fusion_identifiers
-                    and _table_scan_count(sql, full_table_name) == 1
-                )
-
-                temp_name = f"_temp_{db_name}_{schema_name}_{table_name}"
-                if stream_this:
-                    batch_reader = scan.to_arrow_batch_reader()
-                    con.register(temp_name, batch_reader)
-                    logger.info(
-                        f"Streaming {full_table_name} into DuckDB "
-                        f"(Arrow batch reader — no full materialization)"
-                    )
-                else:
-                    logger.debug(f"Scanning table {full_table_name} to Arrow...")
-                    arrow_table = scan.to_arrow()
-                    logger.info(
-                        f"Loaded {full_table_name}: {arrow_table.num_rows:,} rows"
-                    )
-                    con.register(temp_name, arrow_table)
-                # Expose the table as a zero-copy VIEW over the registered Arrow
-                # relation instead of a second full copy. The old
-                # `CREATE TABLE ... AS SELECT *` materialized the whole table a
-                # SECOND time inside DuckDB (C0-F1: Arrow copy + DuckDB copy both
-                # resident → OOM-killed the 6Gi pod on large tables). The temp
-                # relation stays registered for the connection's lifetime (the
-                # connection is per-query and closed in the finally path), so the
-                # view reads through to the single Arrow copy.
-                con.execute(
-                    f'CREATE VIEW "{db_name}"."{schema_name}"."{table_name}" '
-                    f"AS SELECT * FROM {temp_name}"
-                )
-                logger.debug(
-                    f"Registered {full_table_name} with DuckDB (zero-copy view)"
-                )
-
-                # Merge hot tier data if this is a fusion table
-                if full_table_name.lower() in fusion_identifiers:
-                    try:
-                        hot_path = fusion_identifiers[full_table_name.lower()]
-                        from core.fusion_hot_tier import FusionHotTier
-
-                        ht = FusionHotTier(hot_path)
-                        hot_arrow = ht.read_all_as_arrow()
-                        if hot_arrow.num_rows > 0:
-                            hot_arrow = _align_arrow_schema(hot_arrow, arrow_table.schema)
-                            hot_temp = f"_hot_{db_name}_{schema_name}_{table_name}"
-                            con.register(hot_temp, hot_arrow)
-                            # Replace the base view with a UNION-ALL view over both
-                            # registered Arrow relations — still zero-copy (no
-                            # CREATE TABLE materialization; C0-F1). Both temp
-                            # relations stay registered to back the view.
-                            con.execute(
-                                f'CREATE OR REPLACE VIEW "{db_name}"."{schema_name}"."{table_name}" AS '
-                                f'SELECT * FROM {temp_name} '
-                                f'UNION ALL SELECT * FROM "{hot_temp}"'
-                            )
-                            logger.info(
-                                f"Fusion merge: {full_table_name} += {hot_arrow.num_rows} hot rows"
-                            )
-                    except Exception as e:
-                        logger.warning(f"Hot tier merge failed for {full_table_name}: {e}")
-            except Exception as e:
-                logger.error(f"Failed to load table {full_table_name}: {e}")
-                raise RuntimeError(f"Failed to load table {full_table_name}: {e}")
-
-        if read_only:
-            from core.sql_guard import lock_down
-
-            lock_down(con)
+        lock_down(con)
         return con, sql
     except Exception:
         con.close()
@@ -996,6 +1047,7 @@ def query_sql(
     catalog: Catalog,
     sql: str,
     read_only: bool = False,
+    policy_resolver: Optional[PolicyResolver] = None,
 ) -> pa.Table:
     """
     Execute a SQL query using DuckDB against the catalog.
@@ -1035,13 +1087,16 @@ def query_sql(
         (else core.sql_guard.ReadOnlyViolation) and runs on a sandboxed
         connection with no file or network access. A query the sandbox
         blocks is not retried.
+
+        policy_resolver: Shield row filters/masks applied at table
+        registration (CAT-216); see _setup_duckdb_with_tables.
     """
     from config.settings import get_duckdb_config
 
     # Fast path: answer single-table COUNT(*) (no WHERE/JOIN/GROUP BY) from
     # Iceberg manifest stats so we don't have to materialize billions of rows
     # in memory.
-    fast = _try_count_star_fast_path(catalog, sql)
+    fast = _try_count_star_fast_path(catalog, sql, policy_resolver)
     if fast is not None:
         return fast
 
@@ -1060,7 +1115,8 @@ def query_sql(
     # scanned more than once by the plan the execution raises — fall back to a
     # fresh full-materialization connection and retry once (fail-safe, correct).
     con, expanded_sql = _setup_duckdb_with_tables(
-        catalog, sql, streaming=True, read_only=read_only
+        catalog, sql, streaming=True, read_only=read_only,
+        policy_resolver=policy_resolver,
     )
     try:
         try:
@@ -1068,15 +1124,20 @@ def query_sql(
         except Exception as e:
             import duckdb
 
-            if read_only and isinstance(e, duckdb.PermissionException):
+            if isinstance(e, duckdb.PermissionException):
                 raise  # blocked by the sandbox; a retry would only reload the tables
+            from core.data_policies.enforcement import PolicyApplicationError
+
+            if isinstance(e, PolicyApplicationError):
+                raise  # a broken policy fails the same way on retry
             logger.warning(
                 f"Streaming query execution failed ({e}); "
                 f"retrying with full materialization"
             )
             con.close()
             con, expanded_sql = _setup_duckdb_with_tables(
-                catalog, sql, streaming=False, read_only=read_only
+                catalog, sql, streaming=False, read_only=read_only,
+                policy_resolver=policy_resolver,
             )
             return _limit(con.execute(expanded_sql).fetch_arrow_table())
     finally:
@@ -1090,6 +1151,7 @@ def query_sql_paginated(
     offset: int = 0,
     sort_column: Optional[str] = None,
     sort_direction: str = "asc",
+    policy_resolver: Optional[PolicyResolver] = None,
 ) -> tuple[pa.Table, int]:
     """
     Execute a paginated SQL query using DuckDB.
@@ -1109,14 +1171,14 @@ def query_sql_paginated(
         Tuple of (result_table, total_count)
     """
     # Fast path: single-table COUNT(*) answered from Iceberg manifest stats.
-    fast = _try_count_star_fast_path(catalog, sql)
+    fast = _try_count_star_fast_path(catalog, sql, policy_resolver)
     if fast is not None:
         # Single-row result, total_count is 1.
         start = min(offset, fast.num_rows)
         end = min(offset + limit, fast.num_rows)
         return fast.slice(start, end - start), fast.num_rows
 
-    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql, policy_resolver=policy_resolver)
 
     try:
         # Get total count
@@ -1155,6 +1217,7 @@ def query_column_stats(
     catalog: Catalog,
     sql: str,
     column: str,
+    policy_resolver: Optional[PolicyResolver] = None,
 ) -> dict[str, Any]:
     """
     Compute statistics for a single column from a SQL query result.
@@ -1167,7 +1230,7 @@ def query_column_stats(
     Returns:
         Dictionary with column statistics (type-dependent)
     """
-    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql, policy_resolver=policy_resolver)
 
     try:
         # Validate column exists in query result schema

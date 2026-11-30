@@ -8,6 +8,10 @@ metadata:
     app.kubernetes.io/part-of: catalyst
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    # CAT-204: stamp X-Catalyst-Edge so the api / flight / mcp trust the
+    # X-Forwarded-For Traefik appends. Middleware must exist first
+    # (scripts/ops/apply-edge-secret.sh), else these routes 404.
+    traefik.ingress.kubernetes.io/router.middlewares: catalyst-catalyst-edge-attest@kubernetescrd
 spec:
   ingressClassName: traefik
   tls:
@@ -30,6 +34,26 @@ spec:
     - host: catalyst-api.atom.splittingatom.io
       http:
         paths:
+          # CAT-271: DuckDB queries go straight to the scaled duckdb-query
+          # workers (they authenticate every request themselves); everything
+          # else on this host stays with the api.
+          # ⚠️ Traefik implements pathType Prefix as a STRING prefix: "/query"
+          # Prefix also captured /query-history (broke it live 2026-11-27).
+          # Hence Exact "/query" + Prefix "/query/".
+          - path: /query
+            pathType: Exact
+            backend:
+              service:
+                name: duckdb-query
+                port:
+                  number: 8000
+          - path: /query/
+            pathType: Prefix
+            backend:
+              service:
+                name: duckdb-query
+                port:
+                  number: 8000
           # MCP cutover (CAT-233, spec M3/M23): /mcp and /mcp/ go to the Go
           # MCP server; the longer prefix wins over the API's "/". Rollback =
           # delete this path (the Python /mcp mount stays until CAT-234).

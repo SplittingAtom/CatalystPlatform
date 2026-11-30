@@ -26,6 +26,9 @@ from tests.unit.iceberg_metadata_helpers import MetadataTable
 @pytest.fixture
 def adapter():
     mock_catalog = MagicMock()
+    # No tier bucket: the warehouse root comes from settings (CAT-287 H1
+    # location checks need a real root string).
+    mock_catalog.resolve_bucket_for_tier.return_value = None
     a = IcebergRestAdapter(catalog=mock_catalog)
     mock_storage_repo = MagicMock()
     mock_storage_repo.resolve_bucket.return_value = None

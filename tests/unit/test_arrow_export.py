@@ -9,6 +9,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from models.auth import AccessLevel, PermissionMatrix
+
 from api.routes.arrow_export import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -70,6 +72,7 @@ class TestArrowExportEndpoint:
                 email="test@example.com",
                 is_super_admin=False,
                 groups=[],
+                effective_permissions=PermissionMatrix({"query": AccessLevel.READER}),
             )
             return await call_next(request)
 
@@ -123,12 +126,17 @@ class TestArrowExportEndpoint:
 
     @patch("api.routes.arrow_export.is_feature_enabled", return_value=True)
     @patch("api.routes.query._check_query_rate_limit")
-    @patch("api.routes.query._check_data_policies_with_masking")
+    @patch("api.routes.query._evaluate_table_policies")
     @patch("api.routes.query._audit_query")
+    @patch("api.routes.arrow_export.query_sql")
     def test_policy_denial_returns_403(
-        self, mock_audit, mock_policies, mock_rate, mock_flag, app
+        self, mock_query, mock_audit, mock_policies, mock_rate, mock_flag, app
     ):
+        # CAT-216: core.query resolves policies for the tables it registers.
         mock_policies.side_effect = PermissionError("Access denied to table(s): test.ns.tbl")
+        mock_query.side_effect = (
+            lambda catalog, sql, policy_resolver: policy_resolver(frozenset({"test.ns.tbl"}))
+        )
 
         client = TestClient(app)
         resp = client.get("/export/arrow?type=table&identifier=test.ns.tbl")

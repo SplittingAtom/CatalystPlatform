@@ -496,7 +496,7 @@ When `auth_enabled` is active, each stream maps to a Catalyst module and access 
 | `events:schema` | catalog | reader | contributor |
 | `events:ingestion` | ingestion | reader | contributor |
 | `events:query` | query | reader | contributor |
-| `events:auth` | user_management | reader | contributor |
+| `events:auth` | user_management | contributor | admin |
 | `events:config` | configurations | reader | contributor |
 | `events:scheduler` | scheduler | reader | contributor |
 | `events:workloads` | scheduler | reader | contributor |

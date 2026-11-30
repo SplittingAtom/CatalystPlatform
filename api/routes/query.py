@@ -19,6 +19,17 @@ from core.catalog import Catalog
 from core import event_types
 from core.ingestion import ingest_dataframe
 from core.metrics import QUERY_EXECUTION_TOTAL
+from api.query_routing import (
+    AUTO_FLAG,
+    DataFusionClient,
+    DataFusionError,
+    RouteDecision,
+    Thresholds,
+    decide,
+    may_fall_back,
+    record_route,
+    table_size,
+)
 from core.query import (
     _extract_table_references,
     count_rows,
@@ -28,10 +39,19 @@ from core.query import (
     query_table,
     sanitize_for_json,
 )
+from api.query_errors import (
+    QueryHTTPException,
+    ResultTooLarge,
+    code_for_status,
+    query_http_error,
+    sanitize,
+)
 from models import PartitionField, PartitionTransform
 
 logger = logging.getLogger(__name__)
 audit_logger = logging.getLogger("catalyst.audit.query")
+
+from api.lake_read_gate import require_lake_read  # noqa: E402  (CAT-253)
 
 router = APIRouter(prefix="/query", tags=["Query"])
 
@@ -43,18 +63,20 @@ def _is_admin(request: Request) -> bool:
 
 
 def _enforce_ddl_block(sql: str, request: Request) -> None:
-    """Block DDL/DML statements for non-admin users.
+    """Reject anything but one permitted statement (CAT-215).
 
-    Admins may run CREATE/INSERT/etc., but writes execute only in DuckDB's
-    in-memory session and do NOT persist back to Iceberg. Use /ingest/* or
-    /query/ctas for persistent writes.
+    Classifies the parsed statement types (not the first word): exactly one
+    statement; never COPY/ATTACH/SET/LOAD/...; non-admins only SELECT-class
+    statements and EXPLAIN. Admins may run CREATE/INSERT/etc., but writes
+    execute only in DuckDB's in-memory session and do NOT persist back to
+    Iceberg. Use /ingest/* or /query/ctas for persistent writes.
     """
-    first_word = sql.upper().split()[0] if sql.split() else ""
-    if first_word in BLOCKED_SQL_KEYWORDS and not _is_admin(request):
-        raise HTTPException(
-            status_code=400,
-            detail=f"DDL/DML statement '{first_word}' not allowed. Only SELECT queries are permitted."
-        )
+    from core.sql_guard import ForbiddenStatement, SqlSyntaxError, enforce_statement_policy
+
+    try:
+        enforce_statement_policy(sql, is_admin=_is_admin(request))
+    except (ForbiddenStatement, SqlSyntaxError) as exc:
+        raise query_http_error(exc, "statement check") from exc
 
 
 def _require_read_only(sql: str) -> None:
@@ -64,7 +86,7 @@ def _require_read_only(sql: str) -> None:
     try:
         require_single_select(sql)
     except ReadOnlyViolation as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise query_http_error(exc, "read-only check") from exc
 
 
 def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -> None:
@@ -88,8 +110,20 @@ def _audit_query(request: Request, query_type: str, sql: str, **extra: object) -
         },
     )
 
-# Query-specific rate limiter (tighter than global: 20/min, 200/hour per user)
-_query_rate_limiter = None
+# Query-specific rate limiter (tighter than global; default 20/min, 200/hour per
+# user, configurable + per-principal overrides — see api/middleware/query_rate_limit.py)
+_query_rate_registry = None
+
+
+def _get_query_rate_registry():
+    global _query_rate_registry
+    if _query_rate_registry is None:
+        from api.middleware.query_rate_limit import (
+            QueryRateLimiterRegistry,
+            load_query_rate_config,
+        )
+        _query_rate_registry = QueryRateLimiterRegistry(load_query_rate_config())
+    return _query_rate_registry
 
 
 def _check_query_rate_limit(request: Request) -> None:
@@ -98,48 +132,28 @@ def _check_query_rate_limit(request: Request) -> None:
     Raises HTTPException(429) if the user has exceeded the query rate limit.
     Uses a separate limiter from the global middleware for tighter control.
     """
-    global _query_rate_limiter
-    if _query_rate_limiter is None:
-        from api.middleware.rate_limit import SlidingWindowRateLimiter
-        try:
-            from config.settings import get_valkey_config
-            from api.middleware.rate_limit import ValkeyRateLimiter
-            valkey_config = get_valkey_config()
-            if valkey_config.enabled and valkey_config.rate_limit_enabled:
-                from core.valkey_client import get_valkey_client
-                client = get_valkey_client()
-                if client.is_available():
-                    _query_rate_limiter = ValkeyRateLimiter(
-                        requests_per_minute=20,
-                        requests_per_hour=200,
-                    )
-                else:
-                    _query_rate_limiter = SlidingWindowRateLimiter(
-                        requests_per_minute=20, requests_per_hour=200,
-                    )
-            else:
-                _query_rate_limiter = SlidingWindowRateLimiter(
-                    requests_per_minute=20, requests_per_hour=200,
-                )
-        except Exception:
-            _query_rate_limiter = SlidingWindowRateLimiter(
-                requests_per_minute=20, requests_per_hour=200,
-            )
-
     user = getattr(getattr(request, "state", None), "user", None)
-    if user and hasattr(user, "id"):
-        key = f"query:user:{user.id}"
+    user_id = str(user.id) if user is not None and getattr(user, "id", None) else None
+    if user_id is not None:
+        key = f"query:user:{user_id}"
     else:
         client_ip = getattr(request, "client", None)
         key = f"query:ip:{client_ip.host if client_ip else 'unknown'}"
 
-    allowed, retry_after = _query_rate_limiter.is_allowed(key)
+    limiter = _get_query_rate_registry().limiter_for(user_id)
+    allowed, retry_after = limiter.is_allowed(key)
     if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="Query rate limit exceeded. Please wait before submitting more queries.",
+        raise QueryHTTPException(
+            429, "RATE_LIMITED",
+            "Query rate limit exceeded. Please wait before submitting more queries.",
             headers={"Retry-After": str(retry_after or 60)},
         )
+
+
+def _principal_id(request: Request) -> Optional[str]:
+    user = getattr(getattr(request, "state", None), "user", None)
+    uid = getattr(user, "id", None)
+    return str(uid) if uid else None
 
 
 def _get_max_result_rows() -> int:
@@ -244,6 +258,7 @@ def _check_data_policies_with_masking(
         return [], []
 
     try:
+        from core.data_policies.access import access_denial
         from core.data_policies.client import get_shield_client
 
         client = get_shield_client()
@@ -260,16 +275,10 @@ def _check_data_policies_with_masking(
             user_group_names=user_group_names,
         )
 
-        # Check for denied tables.
-        denied = [r for r in results if not r.allowed]
-        if denied:
-            denied_tables = ", ".join(r.table for r in denied)
-            reasons = "; ".join(
-                r.denial_reason or f"Access denied to {r.table}" for r in denied
-            )
-            raise PermissionError(
-                f"Access denied to table(s): {denied_tables}. {reasons}"
-            )
+        # Fail closed: a table Shield did not explicitly allow is denied (L7b).
+        denial = access_denial(referenced_tables, results)
+        if denial:
+            raise PermissionError(denial)
 
         return masking_directives, row_filter_directives
     except PermissionError:
@@ -302,9 +311,9 @@ def _on_shield_failure(exc: Exception) -> tuple[list, list]:
         "returning unmasked/unfiltered data): %s",
         exc,
     )
-    raise HTTPException(
-        status_code=503,
-        detail="Data policy engine unavailable — query blocked to prevent "
+    raise QueryHTTPException(
+        503, "POLICY_ERROR",
+        "Data policy engine unavailable — query blocked to prevent "
         "returning unmasked or unfiltered data. Retry shortly.",
     )
 
@@ -312,10 +321,7 @@ def _on_shield_failure(exc: Exception) -> tuple[list, list]:
 def _check_table_policies_with_masking(
     table_identifier: str, request: Optional[Request] = None
 ) -> tuple[list, list]:
-    """Check data policies for a specific table identifier and return directives.
-
-    Unlike _check_data_policies_with_masking which parses SQL, this takes a table
-    identifier directly (catalog.namespace.table) and evaluates policies for it.
+    """Check data policies for one table identifier (catalog.namespace.table).
 
     Returns:
         Tuple of (masking directives, row filter directives).
@@ -323,12 +329,21 @@ def _check_table_policies_with_masking(
     Raises:
         PermissionError: If table access is denied.
     """
+    return _evaluate_table_policies([table_identifier], request)
+
+
+def _evaluate_table_policies(
+    table_identifiers: list[str], request: Optional[Request] = None
+) -> tuple[list, list]:
+    """Evaluate Shield policies for the given tables for the request's user.
+
+    Returns ([], []) when the data_policies flag is off or there is no user.
+    Raises PermissionError if any table is denied; Shield failures go through
+    _on_shield_failure (fail closed unless SHIELD_FAIL_OPEN).
+    """
     from config.settings import is_feature_enabled
 
-    if not is_feature_enabled("data_policies"):
-        return [], []
-
-    if request is None:
+    if not table_identifiers or not is_feature_enabled("data_policies") or request is None:
         return [], []
 
     user = getattr(request.state, "user", None)
@@ -336,6 +351,7 @@ def _check_table_policies_with_masking(
         return [], []
 
     try:
+        from core.data_policies.access import access_denial
         from core.data_policies.client import get_shield_client
 
         client = get_shield_client()
@@ -346,20 +362,15 @@ def _check_table_policies_with_masking(
             user_id=str(user.id),
             user_groups=user_groups,
             is_super_admin=getattr(user, "is_super_admin", False),
-            table_identifiers=[table_identifier],
+            table_identifiers=list(table_identifiers),
             user_email=user_email,
             user_group_names=user_group_names,
         )
 
-        denied = [r for r in results if not r.allowed]
-        if denied:
-            denied_tables = ", ".join(r.table for r in denied)
-            reasons = "; ".join(
-                r.denial_reason or f"Access denied to {r.table}" for r in denied
-            )
-            raise PermissionError(
-                f"Access denied to table(s): {denied_tables}. {reasons}"
-            )
+        # Fail closed: a table Shield did not explicitly allow is denied (L7b).
+        denial = access_denial(table_identifiers, results)
+        if denial:
+            raise PermissionError(denial)
 
         return masking_directives, row_filter_directives
     except PermissionError:
@@ -368,9 +379,35 @@ def _check_table_policies_with_masking(
         return _on_shield_failure(e)
 
 
+def _policy_resolver(request: Optional[Request]):
+    """Build the CAT-216 policy resolver for ``request``'s caller.
+
+    core.query calls it with the exact set of tables it registers (including
+    tables reached through Catalyst views) and applies the returned row
+    filters and masks at registration. None when policies cannot apply.
+    """
+    from core.data_policies.enforcement import policies_from_directives
+    from core.data_policies.principal import BoundResolver, Viewer
+
+    def resolve(tables: frozenset) -> dict:
+        masking, row_filters = _evaluate_table_policies(sorted(tables), request)
+        return policies_from_directives(masking, row_filters)
+
+    # The caller also decides which Catalyst views can be spliced in (L10).
+    user = getattr(getattr(request, "state", None), "user", None)
+    return BoundResolver(resolve, Viewer.of(user) if user is not None else None)
+
+
 class SQLQueryRequest(BaseModel):
     """Request for SQL query execution."""
     sql: str = Field(..., max_length=100_000)
+    engine: Optional[Literal["duckdb", "datafusion", "auto"]] = Field(
+        default=None,
+        description=(
+            "Execution engine (CAT-261). Omitted = DuckDB, or cost-based 'auto' when the "
+            "query_auto_routing flag is on. 'auto' sends large-table queries to DataFusion."
+        ),
+    )
     read_only: bool = Field(
         default=False,
         description=(
@@ -457,7 +494,9 @@ class CTASResponse(BaseModel):
     error: Optional[str] = None
 
 
-def _execute_sql_sync(catalog: Catalog, sql: str, read_only: bool = False) -> dict:
+def _execute_sql_sync(
+    catalog: Catalog, sql: str, read_only: bool = False, policy_resolver=None,
+) -> dict:
     """Execute SQL query synchronously (runs in thread pool).
 
     Enforces max_result_rows limit before materializing data to prevent
@@ -468,7 +507,7 @@ def _execute_sql_sync(catalog: Catalog, sql: str, read_only: bool = False) -> di
     start_time = time.perf_counter()
 
     try:
-        result = query_sql(catalog, sql, read_only=read_only)
+        result = query_sql(catalog, sql, read_only=read_only, policy_resolver=policy_resolver)
         execution_time_ms = (time.perf_counter() - start_time) * 1000
 
         # Enforce result size limit BEFORE materializing to dict (memory protection)
@@ -478,7 +517,7 @@ def _execute_sql_sync(catalog: Catalog, sql: str, read_only: bool = False) -> di
                 f"Query returned {result.num_rows} rows, exceeding limit of {max_rows}"
             )
             QUERY_EXECUTION_TOTAL.labels(status="error").inc()
-            raise ValueError(
+            raise ResultTooLarge(
                 f"Query returned {result.num_rows:,} rows, exceeding the maximum "
                 f"of {max_rows:,}. Add a LIMIT clause or narrow your query."
             )
@@ -530,6 +569,89 @@ def _execute_table_query_sync(
     }
 
 
+_auto_route_flag = None
+_datafusion = None
+
+
+def _auto_routing_enabled() -> bool:
+    global _auto_route_flag
+    if _auto_route_flag is None:
+        from api.middleware.query_offload import _FlagCache, _default_flag_reader
+        _auto_route_flag = _FlagCache(_default_flag_reader, key=AUTO_FLAG)
+    return _auto_route_flag.enabled()
+
+
+async def _route_query(body: "SQLQueryRequest") -> RouteDecision:
+    """Pick the engine; catalog lookups run off the event loop."""
+    if body.engine in ("duckdb", "datafusion"):
+        return RouteDecision(body.engine, "explicit")
+    auto = _auto_routing_enabled()
+    if body.engine is None and not auto:
+        return RouteDecision("duckdb", "default")
+    catalog = get_catalog()
+    loop = asyncio.get_event_loop()
+    try:
+        return await loop.run_in_executor(
+            None,
+            lambda: decide(body.engine, body.sql, auto, lambda t: table_size(catalog, t), Thresholds.from_env()),
+        )
+    except Exception as exc:  # noqa: BLE001 — routing must never fail a query
+        logger.warning("Engine routing failed (%s); using DuckDB", exc)
+        return RouteDecision("duckdb", "auto:error")
+
+
+async def _execute_on_datafusion(body, request: Request, decision: RouteDecision):
+    """Run on rust-flight. Returns None when an auto-routed query should fall back."""
+    global _datafusion
+    if _datafusion is None:
+        _datafusion = DataFusionClient()
+    _audit_query(request, "sql", body.sql, engine="datafusion", routed_reason=decision.reason)
+    try:
+        result = await _datafusion.query(body.sql, dict(request.headers), max_rows=_get_max_result_rows(), principal_id=_principal_id(request))
+    except DataFusionError as e:
+        if may_fall_back(decision, e.status, Thresholds.from_env()):
+            logger.warning("DataFusion failed (%s) for an auto-routed query; falling back to DuckDB", e.status)
+            record_route("datafusion", "error-fallback")
+            return None
+        _audit_query(request, "sql_error", body.sql, engine="datafusion", error=f"http_{e.status}")
+        record_route("datafusion", "error")
+        headers = {"Retry-After": e.retry_after} if e.retry_after else None
+        status = e.status if e.status >= 400 else 502
+        code = getattr(e, "error_code", None) or code_for_status(status)
+        raise QueryHTTPException(status, code, sanitize(str(e.detail)), headers=headers)
+    _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0), engine="datafusion")
+    record_route("datafusion", decision.reason)
+    return {**result, "engine": "datafusion", "routed_reason": decision.reason}
+
+
+def _validate_sql_input(raw_sql: str) -> str:
+    """Return the stripped SQL; 400 for empty or oversized input."""
+    sql = raw_sql.strip()
+    if not sql:
+        raise QueryHTTPException(400, "SYNTAX_ERROR", "SQL query cannot be empty")
+    if len(raw_sql) > MAX_QUERY_LENGTH:
+        raise QueryHTTPException(
+            400, "RESOURCE_LIMIT", f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
+        )
+    return sql
+
+
+def _publish_query_event(event_type: str, sql: str, request: Request, **fields) -> None:
+    """Best-effort Event Hub publish; never fails the query."""
+    try:
+        from core.event_publishers import publish_query_event
+
+        user = getattr(getattr(request, "state", None), "user", None)
+        publish_query_event(
+            event_type, sql,
+            user_id=str(getattr(user, "id", "system")),
+            user_email=getattr(user, "email", "system"),
+            **fields,
+        )
+    except Exception as e:
+        logger.warning("Failed to publish query event: %s", e)
+
+
 @router.post("/sql")
 async def execute_sql_query(body: SQLQueryRequest, request: Request):
     """Execute a SQL query against the AI datalake tables.
@@ -537,40 +659,26 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    require_lake_read(request)  # CAT-253
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(request)
 
-    sql = body.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(body.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
-
+    sql = _validate_sql_input(body.sql)
     _enforce_ddl_block(sql, request)
     if body.read_only:
         _require_read_only(body.sql)
 
-    # Check data policies before executing (returns masking + row filter directives)
-    masking_directives = []
-    row_filter_directives = []
-    try:
-        masking_directives, row_filter_directives = _check_data_policies_with_masking(body.sql, request)
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+    # CAT-261: cost-based engine routing. DataFusion applies Shield for the
+    # caller itself (original SQL, caller's credential), so it returns here.
+    decision = await _route_query(body)
+    if decision.engine == "datafusion":
+        routed = await _execute_on_datafusion(body, request, decision)
+        if routed is not None:
+            return routed
+        decision = RouteDecision("duckdb", "auto:fallback", decision.est_bytes, decision.est_rows)
 
-    # Apply row filters PRE-query (inject WHERE clauses).
-    effective_sql = body.sql
-    if row_filter_directives:
-        from core.data_policies.row_filter import apply_row_filters
-        effective_sql = apply_row_filters(body.sql, row_filter_directives)
-        logger.debug(f"Row-filtered SQL: {effective_sql[:200]}")
-        if body.read_only:
-            _require_read_only(effective_sql)  # the rewrite must still be one SELECT
-
+    # CAT-216: Shield row filters and column masks are applied by core.query
+    # when it registers each table (policy resolver), never by rewriting SQL.
     _audit_query(request, "sql", body.sql)
 
     catalog = get_catalog()
@@ -581,56 +689,26 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
             _get_executor(),
             _execute_sql_sync,
             catalog,
-            effective_sql,
+            body.sql,
             body.read_only,
+            _policy_resolver(request),
         )
-        # Apply column masking to result data.
-        if masking_directives and "data" in result:
-            from core.data_policies.masking import apply_masking
-            result_columns = [col["name"] for col in result.get("schema", [])]
-            result["data"] = apply_masking(result["data"], masking_directives, result_columns)
-        _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0))
-
-        # Publish query event
-        try:
-            from core.event_publishers import publish_query_event
-            user = getattr(getattr(request, "state", None), "user", None)
-            publish_query_event(
-                event_types.QUERY_EXECUTED, body.sql,
-                user_id=str(getattr(user, "id", "system")),
-                user_email=getattr(user, "email", "system"),
-                duration_ms=result.get("execution_time_ms"),
-                row_count=result.get("row_count"),
-            )
-        except Exception as e:
-            logger.warning("Failed to publish query event: %s", e)
-
-        return result
-    except ValueError as e:
-        _audit_query(request, "sql_error", body.sql, error="result_too_large")
-        raise HTTPException(status_code=400, detail=str(e))
-    except RuntimeError as e:
-        logger.error(f"Table loading error: {e}")
-        _audit_query(request, "sql_error", body.sql, error="server_error")
-        raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
     except Exception as e:
-        logger.error(f"Query error: {e}")
-        _audit_query(request, "sql_error", body.sql, error="query_error")
+        error = query_http_error(e, "SQL query")
+        _audit_query(request, "sql_error", body.sql, error=error.error_code)
+        _publish_query_event(event_types.QUERY_FAILED, body.sql, request, error=error.detail[:500])
+        raise error from e
 
-        # Publish query failure event
-        try:
-            from core.event_publishers import publish_query_event
-            user = getattr(getattr(request, "state", None), "user", None)
-            publish_query_event(
-                event_types.QUERY_FAILED, body.sql,
-                user_id=str(getattr(user, "id", "system")),
-                user_email=getattr(user, "email", "system"),
-                error=str(e)[:500],
-            )
-        except Exception as exc:
-            logger.warning("Failed to publish query failure event: %s", exc)
-
-        raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
+    _audit_query(request, "sql_complete", body.sql, row_count=result.get("row_count", 0), engine="duckdb")
+    result["engine"] = "duckdb"
+    result["routed_reason"] = decision.reason
+    record_route("duckdb", decision.reason)
+    _publish_query_event(
+        event_types.QUERY_EXECUTED, body.sql, request,
+        duration_ms=result.get("execution_time_ms"),
+        row_count=result.get("row_count"),
+    )
+    return result
 
 
 def _execute_paginated_sql_sync(
@@ -640,6 +718,7 @@ def _execute_paginated_sql_sync(
     offset: int,
     sort_column: Optional[str],
     sort_direction: str,
+    policy_resolver=None,
 ) -> dict:
     """Execute paginated SQL query synchronously (runs in thread pool)."""
     logger.info(f"Executing paginated SQL: {sql[:100]}{'...' if len(sql) > 100 else ''}")
@@ -647,7 +726,8 @@ def _execute_paginated_sql_sync(
 
     try:
         result, total_count = query_sql_paginated(
-            catalog, sql, limit, offset, sort_column, sort_direction
+            catalog, sql, limit, offset, sort_column, sort_direction,
+            policy_resolver=policy_resolver,
         )
         execution_time_ms = (time.perf_counter() - start_time) * 1000
 
@@ -677,13 +757,15 @@ def _execute_paginated_sql_sync(
         raise
 
 
-def _execute_column_stats_sync(catalog: Catalog, sql: str, column: str) -> dict:
+def _execute_column_stats_sync(
+    catalog: Catalog, sql: str, column: str, policy_resolver=None,
+) -> dict:
     """Execute column stats query synchronously (runs in thread pool)."""
     logger.info(f"Computing column stats for '{column}'")
     start_time = time.perf_counter()
 
     try:
-        stats = query_column_stats(catalog, sql, column)
+        stats = query_column_stats(catalog, sql, column, policy_resolver=policy_resolver)
         execution_time_ms = (time.perf_counter() - start_time) * 1000
         logger.info(f"Column stats completed in {execution_time_ms:.1f}ms")
         return stats
@@ -703,36 +785,15 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    require_lake_read(request)  # CAT-253
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(request)
 
-    sql = body.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(body.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
+    sql = _validate_sql_input(body.sql)
 
     _enforce_ddl_block(sql, request)
 
-    # Check data policies before executing (returns masking + row filter directives)
-    masking_directives = []
-    row_filter_directives = []
-    try:
-        masking_directives, row_filter_directives = _check_data_policies_with_masking(body.sql, request)
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
-
-    # Apply row filters PRE-query (inject WHERE clauses).
-    effective_sql = body.sql
-    if row_filter_directives:
-        from core.data_policies.row_filter import apply_row_filters
-        effective_sql = apply_row_filters(body.sql, row_filter_directives)
-        logger.debug(f"Row-filtered paginated SQL: {effective_sql[:200]}")
-
+    # CAT-216: row filters/masks are applied at table registration.
     _audit_query(request, "sql_paginated", body.sql, limit=body.limit, offset=body.offset)
 
     catalog = get_catalog()
@@ -744,30 +805,20 @@ async def execute_paginated_sql_query(body: PaginatedSQLRequest, request: Reques
             functools.partial(
                 _execute_paginated_sql_sync,
                 catalog,
-                effective_sql,
+                body.sql,
                 body.limit,
                 body.offset,
                 body.sort_column,
                 body.sort_direction,
+                _policy_resolver(request),
             ),
         )
-        # Apply column masking to result data.
-        if masking_directives and "data" in result:
-            from core.data_policies.masking import apply_masking
-            result_columns = [col["name"] for col in result.get("schema", [])]
-            result["data"] = apply_masking(result["data"], masking_directives, result_columns)
-        _audit_query(request, "sql_paginated_complete", body.sql, row_count=result.get("row_count", 0))
-        return result
-    except RuntimeError as e:
-        logger.error(f"Paginated query failed (table loading): {e}")
-        _audit_query(request, "sql_paginated_error", body.sql, error="server_error")
-        raise HTTPException(status_code=500, detail="Query execution failed due to a server error")
-    except HTTPException:
-        raise
     except Exception as e:
-        logger.error(f"Paginated query error: {e}")
-        _audit_query(request, "sql_paginated_error", body.sql, error="query_error")
-        raise HTTPException(status_code=400, detail="Query execution failed. Check SQL syntax and table references.")
+        error = query_http_error(e, "Paginated query")
+        _audit_query(request, "sql_paginated_error", body.sql, error=error.error_code)
+        raise error from e
+    _audit_query(request, "sql_paginated_complete", body.sql, row_count=result.get("row_count", 0))
+    return result
 
 
 @router.post("/sql/column-stats")
@@ -781,18 +832,15 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
-    sql = request.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(request.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
+    require_lake_read(http_request)  # CAT-253
+    sql = _validate_sql_input(request.sql)
 
     if not request.column.strip():
-        raise HTTPException(status_code=400, detail="Column name cannot be empty")
+        raise QueryHTTPException(400, "BINDER_ERROR", "Column name cannot be empty")
+
+    # CAT-84: the most expensive query endpoint (re-runs the base query per stat)
+    # shares the per-user query rate limit with /query/sql.
+    _check_query_rate_limit(http_request)
 
     _enforce_ddl_block(sql, http_request)
 
@@ -800,16 +848,16 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
     try:
         masking_directives, _row_filters = _check_data_policies_with_masking(request.sql, http_request)
     except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        raise query_http_error(e) from e
 
     # If the requested column is masked, deny stats (they would leak data).
     if masking_directives:
         col_lower = request.column.strip().lower()
         for d in masking_directives:
             if d.column.lower() == col_lower:
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"Column '{request.column}' is masked by data policy. Statistics are not available for masked columns.",
+                raise QueryHTTPException(
+                    403, "POLICY_DENIED",
+                    f"Column '{request.column}' is masked by data policy. Statistics are not available for masked columns.",
                 )
 
     catalog = get_catalog()
@@ -823,23 +871,22 @@ async def get_sql_column_stats(request: ColumnStatsRequest, http_request: Reques
                 catalog,
                 request.sql,
                 request.column,
+                _policy_resolver(http_request),
             ),
         )
         return result
-    except RuntimeError as e:
-        logger.error(f"Column stats failed (table loading): {e}")
-        raise HTTPException(status_code=500, detail="Column statistics computation failed due to a server error")
     except Exception as e:
-        logger.error(f"Column stats error: {e}")
-        raise HTTPException(status_code=400, detail="Column statistics computation failed. Check SQL syntax and column name.")
+        raise query_http_error(e, "Column stats") from e
 
 
-def _execute_explain_sync(catalog: Catalog, sql: str, analyze: bool) -> dict:
+def _execute_explain_sync(
+    catalog: Catalog, sql: str, analyze: bool, policy_resolver=None,
+) -> dict:
     """Execute EXPLAIN query synchronously (runs in thread pool)."""
     from core.query import _setup_duckdb_with_tables
 
     start_time = time.perf_counter()
-    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql)
+    con, expanded_sql = _setup_duckdb_with_tables(catalog, sql, policy_resolver=policy_resolver)
 
     try:
         # Execute EXPLAIN (or EXPLAIN ANALYZE)
@@ -883,25 +930,15 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
     The query runs in a thread pool to avoid blocking other requests.
     Data policy checks are enforced when the data_policies feature flag is enabled.
     """
+    require_lake_read(http_request)  # CAT-253
     _check_query_rate_limit(http_request)
 
-    sql = request.sql.strip()
-    if not sql:
-        raise HTTPException(status_code=400, detail="SQL query cannot be empty")
-
-    if len(request.sql) > MAX_QUERY_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Query exceeds maximum length ({MAX_QUERY_LENGTH} bytes)"
-        )
+    sql = _validate_sql_input(request.sql)
 
     _enforce_ddl_block(sql, http_request)
 
-    # Check data policies (access check — EXPLAIN ANALYZE executes the query).
-    try:
-        _masking, _row_filters = _check_data_policies_with_masking(request.sql, http_request)
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+    # Data policies (access + row filters/masks) apply at table registration
+    # — EXPLAIN ANALYZE executes the query (CAT-216).
 
     catalog = get_catalog()
     loop = asyncio.get_event_loop()
@@ -909,15 +946,14 @@ async def explain_sql_query(request: ExplainRequest, http_request: Request):
     try:
         result = await loop.run_in_executor(
             _get_executor(),
-            functools.partial(_execute_explain_sync, catalog, request.sql, request.analyze)
+            functools.partial(
+                _execute_explain_sync, catalog, request.sql, request.analyze,
+                _policy_resolver(http_request),
+            )
         )
         return result
-    except RuntimeError as e:
-        logger.error(f"Explain failed (table loading): {e}")
-        raise HTTPException(status_code=500, detail="Query plan generation failed due to a server error")
     except Exception as e:
-        logger.error(f"Explain error: {e}")
-        raise HTTPException(status_code=400, detail="Query plan generation failed. Check SQL syntax and table references.")
+        raise query_http_error(e, "Explain") from e
 
 
 @router.post("")
@@ -926,6 +962,7 @@ async def execute_query(body: QueryRequest, request: Request):
 
     The query runs in a thread pool to avoid blocking other requests.
     """
+    require_lake_read(request)  # CAT-253
     # Check data policies for the target table.
     masking_directives = []
     row_filter_directives = []
@@ -969,28 +1006,46 @@ async def execute_query(body: QueryRequest, request: Request):
 
 
 @router.get("/{namespace:path}/{table_name}/count")
-async def get_row_count(namespace: str, table_name: str):
-    """Get row count for a table.
+async def get_row_count(namespace: str, table_name: str, request: Request):
+    """Get row count for a table (CAT-96).
 
     Registered BEFORE the greedy ``/{namespace:path}/{table_name}`` route below:
     ``:path`` would otherwise swallow ``.../count`` (namespace="ns/table",
-    table="count") and 404. The count runs in a thread pool to avoid blocking.
+    table="count") and 404. Namespaces may contain dots (``nyc.taxi``).
+    Shield applies: a denied table is 403 and a row-filtered caller gets the
+    filtered count. The count runs in a thread pool to avoid blocking.
     """
-    catalog = get_catalog()
+    require_lake_read(request)  # CAT-253
     table_identifier = f"{namespace}.{table_name}"
-    loop = asyncio.get_event_loop()
+    try:
+        _masking, row_filter_directives = _check_table_policies_with_masking(table_identifier, request)
+    except PermissionError as e:
+        raise query_http_error(e) from e
+    filters = [d.expression for d in row_filter_directives if d.table.lower() == table_identifier.lower()]
+    row_filter = " AND ".join(f"({f})" for f in filters) if filters else None
 
+    loop = asyncio.get_event_loop()
     try:
         count = await loop.run_in_executor(
             _get_executor(),
-            count_rows,
-            catalog,
-            table_identifier
+            functools.partial(count_rows, get_catalog(), table_identifier, row_filter=row_filter),
         )
-        return {"count": count, "table": table_identifier}
     except Exception as e:
-        logger.error(f"Row count failed for {table_identifier}: {e}")
-        raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
+        raise _table_lookup_error(e, table_identifier) from e
+    return {"count": count, "table": table_identifier}
+
+
+def _table_lookup_error(exc: Exception, table_identifier: str) -> QueryHTTPException:
+    """404 naming only the identifier for a missing table; envelope otherwise."""
+    if _is_table_missing(exc):
+        return QueryHTTPException(404, "CATALOG_ERROR", f"Table not found: {table_identifier}")
+    return query_http_error(exc, f"Table operation on {table_identifier}")
+
+
+def _is_table_missing(exc: Exception) -> bool:
+    from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
+
+    return isinstance(exc, (NoSuchTableError, NoSuchNamespaceError))
 
 
 @router.get("/{namespace:path}/{table_name}")
@@ -1005,6 +1060,7 @@ async def query_table_get(
 
     The query runs in a thread pool to avoid blocking other requests.
     """
+    require_lake_read(request)  # CAT-253
     catalog = get_catalog()
     table_identifier = f"{namespace}.{table_name}"
     loop = asyncio.get_event_loop()
@@ -1055,6 +1111,7 @@ def _execute_ctas_sync(
     mode: str,
     description: Optional[str],
     partition_by: Optional[list[PartitionFieldDefinition]] = None,
+    policy_resolver=None,
 ) -> dict:
     """Execute CTAS operation synchronously (runs in thread pool)."""
     logger.info(f"CTAS: Executing SQL for target {target_table} with mode={mode}")
@@ -1092,7 +1149,9 @@ def _execute_ctas_sync(
 
     # Execute the SQL query to get result data
     try:
-        result_table = query_sql(catalog, sql)
+        result_table = query_sql(catalog, sql, policy_resolver=policy_resolver)
+    except PermissionError:
+        raise
     except Exception as e:
         logger.error(f"CTAS source query failed: {e}")
         raise ValueError("Source query execution failed. Check SQL syntax and table references.")
@@ -1218,8 +1277,10 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
     }
     ```
     """
+    require_lake_read(http_request)  # CAT-253
     # Per-user query rate limiting (stricter than global middleware)
     _check_query_rate_limit(http_request)
+    _enforce_ddl_block(request.sql.strip(), http_request)
 
     # Check data policies before executing source query.
     try:
@@ -1245,6 +1306,7 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
             request.mode,
             request.description,
             request.partition_by if request.partition_by else None,
+            _policy_resolver(http_request),  # CAT-216: materialize filtered/masked rows only
         )
         result = await loop.run_in_executor(_get_executor(), ctas_func)
         _audit_query(
@@ -1252,6 +1314,8 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
             target_table=request.target_table, rows_written=result.get("rows_written", 0),
         )
         return result
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
         # Validation or business logic errors (safe to expose - these are user-facing messages)
         raise HTTPException(status_code=400, detail=str(e))

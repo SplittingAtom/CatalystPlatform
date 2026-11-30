@@ -56,7 +56,7 @@ from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded w
 | Tool | Resource | Visibility | What it does |
 |---|---|---|---|
 | `open_lakehouse_explorer` | `ui://catalyst/lakehouse-explorer` | model, app | Tree of catalogs → namespaces → tables/views with schema and sample rows (CAT-230/231). |
-| `open_lakehouse_picker` | `ui://catalyst/lakehouse-picker` | app only | Just the tree (no header, hint or refresh control); clicking a name sends one `ui/message` with the backticked identifier (`` `mlb.lahman.batting` ``) as text for the host to insert into its composer (CAT-241), followed by one `resource_link` (`catalyst://lakehouse/<catalog>[/<ns>[/<name>]]`, `name` = dotted identifier, `title` = last segment, `_meta["io.kobe/item-kind"]` = `catalog`/`namespace`/`table`/`view`) so hosts that render chips know the item's kind. Hosts that ignore `resource_link` still get the text. Every name is also a drag source over the bridge (CAT-247; Chromium blocks native drags out of a sandboxed frame, crbug.com/59081): after a pointer moves 6 px from its press the row captures the pointer and the app posts the Kobe host-extension notifications `kobe/notifications/drag-start` `{item, x, y}`, `drag-move` `{x, y}` (≤ 1 per frame, ≤ 30/s), `drag-end` `{x, y}` and `drag-cancel` `{}` (x/y = frame-relative clientX/clientY; `item` = `{kind, catalog, namespace?, name?, identifier, uri}`, the resource_link's facts, no drag beyond the same caps). The host draws the ghost, picks the drop target and inserts the item as if clicked; a press without a drag stays a click. |
+| `open_lakehouse_picker` | `ui://catalyst/lakehouse-picker` | model, app (app only until 2026-11-23) | Just the tree (no header, hint or refresh control); clicking a name sends one `ui/message` with the backticked identifier (`` `mlb.lahman.batting` ``) as text for the host to insert into its composer (CAT-241), followed by one `resource_link` (`catalyst://lakehouse/<catalog>[/<ns>[/<name>]]`, `name` = dotted identifier, `title` = last segment, `_meta["io.kobe/item-kind"]` = `catalog`/`namespace`/`table`/`view`) so hosts that render chips know the item's kind. Hosts that ignore `resource_link` still get the text. Every name is also a drag source over the bridge (CAT-247; Chromium blocks native drags out of a sandboxed frame, crbug.com/59081): after a pointer moves 6 px from its press the row captures the pointer and the app posts the Kobe host-extension notifications `kobe/notifications/drag-start` `{item, x, y}`, `drag-move` `{x, y}` (≤ 1 per frame, ≤ 30/s), `drag-end` `{x, y}` and `drag-cancel` `{}` (x/y = frame-relative clientX/clientY; `item` = `{kind, catalog, namespace?, name?, identifier, uri}`, the resource_link's facts, no drag beyond the same caps). The host draws the ghost, picks the drop target and inserts the item as if clicked; a press without a drag stays a click. |
 | `open_lake_query` | `ui://catalyst/lake-query` | model, app | SQL editor + results grid over `query_sql_readonly`. Optional `sql` opens it pre-filled and already run; the editor publishes its SQL via `ui/update-model-context` after every change of state, and accepts a host `tool-input` re-fill (CAT-242). |
 | `open_storage` | `ui://catalyst/storage` | model, app | Storage dashboard (CAT-248): bucket count, default bucket and tier coverage tiles, a table of the lake's S3 buckets (tiers, category, priority, status) and a details pane; selecting a bucket publishes it via `ui/update-model-context`. Optional `include_disabled`. The app refreshes by calling `open_storage` again; the data tool `list_storage_buckets` (GET `/storage/status` + `/storage/buckets`, allow-listed, never a credential) returns the same output for models. |
 
@@ -150,6 +150,31 @@ to that reading's `error`. The app polls it every 10 s while visible. Start and 
 and `stop_runtime` (Stop after an inline confirm, with `confirm_self=true`); a host that limits app tool calls to
 read-only tools (the Kobe allowlist) refuses those two and the app shows the host's error. Tool list: 28 (16 read-only +
 12 mutations); `resources/list` is four templates.
+
+**Application Picker MCP App** (CAT-250): `ui://foundry/application-picker` (`app/src/foundry/apps/`), the MCP form of the
+portal's `/apps` launcher. `open_application_picker` (no arguments, read-only, visibility `["model", "app"]`) lists every
+application Runtime across the caller's workspaces: `list_workspaces`, then each workspace's
+`GET /foundry/workspaces/{ref}/runtimes`, keeping only `application` Runtimes (6 at a time, at most 50 workspaces, never
+`?all=true`). Each row
+has the launcher's display name (the label after `--`), workspace, project, status and `https://<subdomain>.<apps domain>`
+URL, with ready apps first. A workspace that fails to list is reported in `errors`, and the rest are still listed. The launch
+result carries no icons. The app then calls `get_app_icons` (no arguments, read-only, app-only `_meta.ui.visibility ["app"]`,
+no template), which re-lists the same way and fetches the favicons of the first 100 ready apps **in-cluster** from
+`http://ws-<slug>.<prefix><slug>.svc.cluster.local:80`: `/favicon.ico`, then the root page's `<link rel="icon">` (exact
+`icon` token, so `apple-touch-icon` and `mask-icon` are skipped). It is the same approach as the portal BFF
+(`services/workspaces/app/routes/apps_launcher.py`), because the public app hosts sit behind forward-auth. The namespace is
+**derived** from the slug as compute names it (`core/compute/names.py`; prefix `MCP_FOUNDRY_WORKSPACE_NS_PREFIX`, default
+`catalyst-ws-`), because compute withholds `namespace` from a teammate's row (`foundry_projection.py`), and it never leaves
+the fetcher. Hardening: slugs are validated and the derived namespace must be a DNS label, redirects may not leave the
+app's host, no HTTP proxy is used, only image types are inlined (≤ 96 KiB each, 2 MiB per answer), a page's absolute-URL
+icon is never fetched, and a page's `data:` icon must be a well-formed base64 image. One call has an 8 s budget (6
+fetches at a time). Results are cached per Runtime (hits 10 min, misses 1 min), and concurrent requests for one app share
+one fetch. The app shows one row per
+application: logo (or the launcher's monogram), then name. Clicking a ready app opens it in a new tab through
+`ui/open-link`, or through a plain `target=_blank` anchor when the host has no open-link support. Non-ready apps are
+dimmed with their status and do not open. Tool list: 30 (18 read-only + 12 mutations); `resources/list` is five templates.
+**Kobe:** Kobe does not implement `ui/open-link` (SPEC §8 item 6 denies it) and its app frame is sandboxed
+`allow-scripts` only, so in Kobe a click opens nothing until Kobe allows one of the two.
 
 Phase 2 (F4/F5, enabled live 2026-10-24) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true (14 tools in all): `start_runtime`,
 `stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your

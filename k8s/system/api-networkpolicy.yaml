@@ -1,0 +1,103 @@
+# CAT-285: restrict who can reach the api pods (port 8000) at L4.
+#
+# Without this, any pod in the cluster (Foundry workload namespaces, Kobe
+# sandboxes, anything else) can open api:8000 directly and skip Traefik: the
+# ingress middlewares, rate limits and X-Catalyst-Edge attestation all live
+# there. Enforced by k3s's kube-router NetworkPolicy controller (same as
+# duckdb-query's policy, live since 2026-11-27).
+#
+# Allowed callers (evidence: manifests, live deployment env, code defaults —
+# see docs/security-wave notes for CAT-285):
+#   - Traefik (kube-system, pod network, pod label app.kubernetes.io/name=traefik)
+#     -> all public traffic. Traefik is NOT hostNetwork; svclb only forwards
+#     node:80/443 to it, so the source seen by api is the traefik pod IP.
+#   - prometheus (scrape api:8000/metrics)
+#   - flight-rust (Iceberg REST catalog + /auth/introspect group resolver)
+#   - mcp, foundry-mcp (proxy base URL / introspection)
+#   - terminal (CATALYST_API_URL)
+#   - workspaces-app, workspaces-bff (CATALYST_API_URL default http://api:8000)
+#   - Reactions demo CronJobs (part-of=catalyst-demos)
+#   - api itself (self-calls via the Service)
+#   - Foundry workload namespaces (ns label app.kubernetes.io/component=workspace):
+#     !! LEGITIMATE LAKE ACCESS. core/compute/provisioner.py injects
+#     CATALYST_API_URL / CATALYST_ICEBERG_URI / CATALYST_MCP_URL =
+#     http://api.catalyst.svc.cluster.local:8000 into every runtime, and the
+#     notebook/agent images call it. Dropping this rule breaks lake queries
+#     from every Foundry runtime. It is the ONE rule that keeps the CAT-285
+#     bypass open for workload pods. L4 cannot narrow it by path; closing it
+#     needs the runtimes pointed at a Traefik-fronted internal host first, then
+#     deleting the block between the BEGIN/END markers below.
+#
+# kubelet probes originate from the node IP and are exempt in kube-router
+# (api's /health probe works with this class of policy: duckdb-query proves it).
+#
+# Deploy: kubectl apply -f k8s/system/api-networkpolicy.yaml
+# Rollback: kubectl delete networkpolicy api -n catalyst   (instant)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: api
+    app.kubernetes.io/component: backend
+    app.kubernetes.io/part-of: catalyst
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    # Traefik (public edge)
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+    # Same-namespace callers (selectors are namespace-scoped to catalyst)
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: api
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: flight-rust
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: mcp
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: foundry-mcp
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: terminal
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: workspaces-app
+    - podSelector:
+        matchLabels:
+          app: workspaces-bff
+    # Reactions demo CronJobs (deploy/demos/demo{1,2,3}/cronjob.yaml) call
+    # http://api:8000 from the catalyst namespace (pod label part-of=catalyst-demos).
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/part-of: catalyst-demos
+    # BEGIN workload-lake-access (remove to fully close CAT-285; breaks Foundry lake access)
+    # Both labels are set by core/compute/names.py on every workload namespace
+    # (live 2026-11-29: all 34 catalyst-ws-* carry both). Requiring the pair means
+    # a namespace labelled component=workspace by someone else (Kobe sandboxes,
+    # operators) is not admitted. NOTE: anyone with `namespaces patch` can still
+    # set both labels; L4 cannot prevent that, restrict that RBAC instead.
+    - namespaceSelector:
+        matchLabels:
+          app.kubernetes.io/component: workspace
+          app.kubernetes.io/managed-by: catalyst-compute
+    # END workload-lake-access
+    ports:
+    - protocol: TCP
+      port: 8000

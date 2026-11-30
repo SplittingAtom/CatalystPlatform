@@ -92,12 +92,13 @@ func newHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Reg
 		EnableMutations: cfg.Foundry.EnableMutations,
 		GitBaseURL:      cfg.Foundry.GitBaseURL,
 		AppsBaseDomain:  cfg.Foundry.AppsBaseDomain,
+		Icons:           foundrytools.NewIconFetcher(cfg.Foundry.WorkspaceNSPrefix),
 		LogTailLines:    cfg.Foundry.LogTailLines,
 		LogMaxBytes:     cfg.Foundry.LogMaxBytes,
 	})
 	metrics.KnowTools(toolNames...)
 	gate := introspect.NewGate(
-		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout),
+		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout).WithEdgeSecret(cfg.EdgeProxySecret),
 		introspect.NewCache(cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries, time.Now),
 		logger,
 	).WithMaxInflight(cfg.IntrospectMaxInflight).WithCacheObserver(observe.CacheObserver(metrics.IntrospectCache))

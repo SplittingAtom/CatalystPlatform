@@ -36,6 +36,7 @@ from pyiceberg.types import (
 
 from config import get_settings
 from config.settings import get_app_db_uri, get_worker_config
+from core.iceberg_read_cache import io_impl as iceberg_io_impl
 from core.ttl_cache import KeyedTTLCache
 from core.catalog_metrics import track_operation
 from models import Catalog as CatalogModel, Namespace, PartitionField, PartitionTransform, Table
@@ -391,7 +392,7 @@ class Catalog:
                 "type": "sql",
                 "uri": self.settings.catalog.database_uri,
                 "warehouse": self.settings.s3.warehouse_path,
-                "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
+                "py-io-impl": iceberg_io_impl(),  # CAT-270: caching FileIO when enabled
                 "s3.endpoint": self.settings.s3.endpoint,
                 "s3.access-key-id": self.settings.s3.access_key,
                 "s3.secret-access-key": self.settings.s3.secret_key,
@@ -428,7 +429,7 @@ class Catalog:
                 "type": "sql",
                 "uri": self.settings.catalog.database_uri,
                 "warehouse": bucket.warehouse_path,
-                "py-io-impl": "pyiceberg.io.fsspec.FsspecFileIO",
+                "py-io-impl": iceberg_io_impl(),  # CAT-270: caching FileIO when enabled
                 "s3.endpoint": bucket.endpoint,
                 "s3.access-key-id": access_key,
                 "s3.secret-access-key": secret_key,
@@ -1184,6 +1185,25 @@ class Catalog:
                 duration_ms=duration_ms,
             )
             raise
+
+    def list_table_metadata_locations(self) -> list[tuple[str, str]]:
+        """``(identifier, metadata_location)`` for every table in the catalog DB.
+
+        One query, no S3 reads. All tier catalogs share this database, so the
+        default catalog's engine sees every table (CAT-287 H1 overlap checks).
+        """
+        from pyiceberg.catalog.sql import IcebergTables
+        from sqlalchemy import select
+        from sqlalchemy.orm import Session
+
+        stmt = select(
+            IcebergTables.table_namespace,
+            IcebergTables.table_name,
+            IcebergTables.metadata_location,
+        )
+        with Session(self.catalog.engine) as session:
+            rows = session.execute(stmt).all()
+        return [(f"{ns}.{name}", location) for ns, name, location in rows if location]
 
     def table_exists(self, table_identifier: str) -> bool:
         """Check if a table exists."""

@@ -100,4 +100,33 @@ describe("Query", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByText("first 2 of 50 rows")).toBeNull();
   });
+  it("runs on DataFusion through query_sql_datafusion when the engine is switched", async () => {
+    const { bridge, calls, contexts } = fakeBridge({ query_sql_datafusion: () => ok({ ...body, total_count: undefined, truncated: true }) });
+    render(<Query bridge={bridge} incoming={null} />);
+    fireEvent.change(screen.getByLabelText("Engine"), { target: { value: "datafusion" } });
+    typeSql("SELECT player_id, hr FROM mlb.lahman.batting");
+    fireEvent.click(screen.getByTitle("Run (Ctrl/Cmd+Enter)"));
+    expect(await screen.findByText(/More rows matched/)).toBeTruthy();
+    expect(calls).toEqual([{ name: "query_sql_datafusion", args: { sql: "SELECT player_id, hr FROM mlb.lahman.batting" } }]);
+    const ready = contexts.find((c) => c.structuredContent.status === "ready");
+    expect(ready?.structuredContent).toMatchObject({ engine: "datafusion", status: "ready" });
+    expect(ready?.text).toContain("on DataFusion");
+    expect(ready?.text).toContain("row cap");
+  });
+
+  it("keeps the engine the host opened with for later runs", async () => {
+    const { bridge, calls } = fakeBridge({ query_sql_datafusion: () => ok(body) });
+    render(<Query bridge={bridge} incoming={{ seq: 1, opened: { sql: "SELECT 1", engine: "datafusion" } }} />);
+    await waitFor(() => expect((screen.getByLabelText("Engine") as HTMLSelectElement).value).toBe("datafusion"));
+    fireEvent.click(screen.getByTitle("Run (Ctrl/Cmd+Enter)"));
+    await waitFor(() => expect(calls).toEqual([{ name: "query_sql_datafusion", args: { sql: "SELECT 1" } }]));
+  });
+
+  it("a host re-fill without an engine keeps the current one", async () => {
+    const { bridge } = fakeBridge({});
+    const { rerender } = render(<Query bridge={bridge} incoming={{ seq: 1, opened: { sql: "SELECT 1", engine: "datafusion" } }} />);
+    rerender(<Query bridge={bridge} incoming={{ seq: 2, opened: { sql: "SELECT 2" } }} />);
+    await waitFor(() => expect((screen.getByLabelText("SQL") as HTMLTextAreaElement).value).toBe("SELECT 2"));
+    expect((screen.getByLabelText("Engine") as HTMLSelectElement).value).toBe("datafusion");
+  });
 });

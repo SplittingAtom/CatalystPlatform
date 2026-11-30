@@ -51,7 +51,8 @@ var mutationTools = map[string]bool{
 
 // appTools are the MCP App launch tools: the only tools with a _meta (its
 // ui.resourceUri), frozen in the fixture like everything else.
-var appTools = map[string]bool{"open_workspace_picker": true, "open_cluster_stats": true, "open_containers": true, "open_runtimes": true}
+var appTools = map[string]bool{"open_workspace_picker": true, "open_cluster_stats": true, "open_containers": true, "open_runtimes": true,
+	"open_application_picker": true, "get_app_icons": true}
 
 // TestFrozenFieldsMatchFixture: the listed tools are exactly the fixture's,
 // in its (alphabetical) order, with byte-identical descriptions, the same

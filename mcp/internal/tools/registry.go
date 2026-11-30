@@ -23,6 +23,9 @@ import (
 // Deps are the collaborators every tool shares.
 type Deps struct {
 	Proxy *proxy.Client
+	// Flight is rust-flight's HTTP API (DataFusion engine); nil when the
+	// server has none configured, and the DataFusion paths then refuse.
+	Flight *proxy.Client
 	// CheckSelect refuses anything but one read-only SELECT (CAT-214
 	// classifier, ported in CAT-221). It must fail closed.
 	CheckSelect func(sql string) error
@@ -104,6 +107,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerDiscovery(r, d)
 	registerFeatures(r, d)
 	registerQuery(r, d)
+	registerDataFusion(r, d)
 	registerTopics(r, d)
 	nsCache := newNamespacesCache(time.Now) // shared: opening the Explorer and expanding a catalog cost one call
 	registerBrowse(r, d, nsCache)

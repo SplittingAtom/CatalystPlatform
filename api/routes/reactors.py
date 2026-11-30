@@ -5,12 +5,17 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+import hmac
 
-from config.settings import get_app_db_uri
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
+
+from api.middleware.auth import get_current_user
+from api.middleware.permissions import require_super_admin
+from config.settings import get_app_db_uri, is_auth_enabled
 from core import event_types
 from core.dispatcher import DispatchError, NoReactorAvailableError, get_dispatcher
 from core.event_publishers import publish_workload_event
+from core.reactor_endpoint import ReactorEndpointError, validate_reactor_endpoint
 from core.reactor_repository import ReactorRepository
 from core.workload_log_repository import WorkloadLogRepository
 from core.workload_log_service import WorkloadLogService
@@ -43,6 +48,45 @@ from models.reactor import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/reactors", tags=["reactors"])
+
+REACTOR_TOKEN_HEADER = "X-Reactor-Token"
+ADMIN = Depends(require_super_admin)
+
+
+def _authenticate_reactor(
+    repo: ReactorRepository, reactor_id: str, token: Optional[str]
+) -> Reactor:
+    """Return the reactor when ``token`` is its api_token, else raise 401.
+
+    Unknown reactor and wrong token are indistinguishable to the caller.
+    """
+    reactor = repo.get_reactor(reactor_id) if token else None
+    if reactor is None or not reactor.api_token or not hmac.compare_digest(
+        str(token), str(reactor.api_token)
+    ):
+        raise HTTPException(status_code=401, detail="Invalid reactor token")
+    return reactor
+
+
+def _caller_is_super_admin(request: Request) -> bool:
+    """True when auth is off (open mode) or the caller is a super admin."""
+    if not is_auth_enabled():
+        return True
+    try:
+        return bool(get_current_user(request).is_super_admin)
+    except HTTPException:
+        return False
+
+
+def _require_workload_reactor(
+    repo: ReactorRepository, reactor_id: str, token: Optional[str], workload
+) -> None:
+    """Callbacks need the token of the reactor the workload was dispatched to."""
+    reactor = _authenticate_reactor(repo, reactor_id, token)
+    if workload.reactor_id != reactor.id:
+        raise HTTPException(
+            status_code=403, detail="Workload is not assigned to this reactor"
+        )
 
 
 def get_repository() -> ReactorRepository:
@@ -123,19 +167,41 @@ def reactor_health(repo: ReactorRepository = Depends(get_repository)):
 @router.post("/register", response_model=ReactorRegistrationResponse)
 def register_reactor(
     registration: ReactorRegister,
+    request: Request,
     repo: ReactorRepository = Depends(get_repository),
+    reactor_token: Optional[str] = Header(None, alias=REACTOR_TOKEN_HEADER),
 ):
-    """Register a new reactor or update existing registration.
+    """Register a reactor or refresh an existing registration.
 
-    Reactors must register on startup to receive workloads.
+    New registrations and endpoint changes need a super admin; an existing
+    reactor may re-register (e.g. on restart) only with its own api_token.
     """
+    try:
+        validate_reactor_endpoint(registration.endpoint)
+    except ReactorEndpointError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if not _caller_is_super_admin(request):
+        existing = repo.get_reactor(registration.reactor_id)
+        if existing is None:
+            raise HTTPException(
+                status_code=403, detail="Registering a reactor requires super admin"
+            )
+        try:
+            _authenticate_reactor(repo, registration.reactor_id, reactor_token)
+        except HTTPException:
+            raise HTTPException(
+                status_code=403,
+                detail="Re-registering a reactor requires its api token or super admin",
+            )
+
     try:
         result = repo.register_reactor(registration)
         logger.info(f"Reactor registered: {registration.reactor_id} at {registration.endpoint}")
         return result
     except Exception as e:
         logger.error(f"Failed to register reactor: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to register reactor")
 
 
 @router.get("", response_model=ReactorListResponse)
@@ -155,7 +221,7 @@ def list_reactors(
 # Note: These routes MUST come before /{reactor_id} to avoid path conflicts
 
 
-@router.post("/workloads", response_model=Workload)
+@router.post("/workloads", response_model=Workload, dependencies=[ADMIN])
 async def create_workload(
     workload: WorkloadCreate,
     dispatch: bool = Query(True, description="Immediately dispatch to a reactor"),
@@ -209,7 +275,7 @@ async def create_workload(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/workloads", response_model=WorkloadListResponse)
+@router.get("/workloads", response_model=WorkloadListResponse, dependencies=[ADMIN])
 def list_workloads(
     status: Optional[WorkloadStatus] = Query(None),
     reactor_id: Optional[UUID] = Query(None),
@@ -230,7 +296,7 @@ def list_workloads(
 
 
 # Workload logs endpoints - MUST come before /workloads/{workload_id}
-@router.get("/workloads/logs", response_model=WorkloadLogList)
+@router.get("/workloads/logs", response_model=WorkloadLogList, dependencies=[ADMIN])
 def list_workload_logs(
     user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
     module: Optional[str] = Query(None, description="Filter by module name"),
@@ -283,7 +349,7 @@ def list_workload_logs(
     )
 
 
-@router.get("/workloads/logs/stats", response_model=WorkloadLogStats)
+@router.get("/workloads/logs/stats", response_model=WorkloadLogStats, dependencies=[ADMIN])
 def get_workload_log_stats(
     user_id: Optional[UUID] = Query(None, description="Filter by user ID"),
     module: Optional[str] = Query(None, description="Filter by module name"),
@@ -326,7 +392,7 @@ def get_workload_log_stats(
     return log_service.get_stats(filters)
 
 
-@router.get("/workloads/{workload_id}", response_model=Workload)
+@router.get("/workloads/{workload_id}", response_model=Workload, dependencies=[ADMIN])
 def get_workload(
     workload_id: str,
     repo: ReactorRepository = Depends(get_repository),
@@ -338,7 +404,7 @@ def get_workload(
     return workload
 
 
-@router.post("/workloads/{workload_id}/dispatch", response_model=Workload)
+@router.post("/workloads/{workload_id}/dispatch", response_model=Workload, dependencies=[ADMIN])
 async def dispatch_workload(
     workload_id: str,
     reactor_id: Optional[str] = Query(None, description="Target specific reactor"),
@@ -393,7 +459,7 @@ async def dispatch_workload(
         raise HTTPException(status_code=502, detail=str(e))
 
 
-@router.post("/workloads/{workload_id}/cancel")
+@router.post("/workloads/{workload_id}/cancel", dependencies=[ADMIN])
 def cancel_workload(
     workload_id: str,
     request: Request = None,
@@ -421,7 +487,7 @@ def cancel_workload(
     return {"status": "cancelled", "workload_id": workload_id}
 
 
-@router.post("/workloads/{workload_id}/retry", response_model=Workload)
+@router.post("/workloads/{workload_id}/retry", response_model=Workload, dependencies=[ADMIN])
 def retry_workload(
     workload_id: str,
     repo: ReactorRepository = Depends(get_repository),
@@ -460,17 +526,20 @@ def workload_progress_callback(
     callback: WorkloadProgressCallback,
     repo: ReactorRepository = Depends(get_repository),
     log_service: WorkloadLogService = Depends(get_log_service),
+    reactor_token: Optional[str] = Header(None, alias=REACTOR_TOKEN_HEADER),
 ):
-    """Receive progress update from a reactor."""
+    """Receive progress update from a reactor (reactor token required)."""
     logger.debug(
         f"Progress callback for {callback.workload_id}: "
         f"{callback.progress_percent}% - {callback.current_operation}"
     )
 
     # Get workload to retrieve UUID
+    _authenticate_reactor(repo, callback.reactor_id, reactor_token)
     workload = repo.get_workload(callback.workload_id)
     if not workload:
         raise HTTPException(status_code=404, detail="Workload not found")
+    _require_workload_reactor(repo, callback.reactor_id, reactor_token, workload)
 
     success = repo.update_workload_progress(callback)
     if not success:
@@ -496,17 +565,20 @@ def workload_complete_callback(
     callback: WorkloadCompleteCallback,
     repo: ReactorRepository = Depends(get_repository),
     log_service: WorkloadLogService = Depends(get_log_service),
+    reactor_token: Optional[str] = Header(None, alias=REACTOR_TOKEN_HEADER),
 ):
-    """Receive completion callback from a reactor."""
+    """Receive completion callback from a reactor (reactor token required)."""
     logger.info(
         f"Complete callback for {callback.workload_id}: "
         f"status={callback.status}, duration={callback.duration_ms}ms"
     )
 
+    _authenticate_reactor(repo, callback.reactor_id, reactor_token)
     # Get workload first to get the UUID
     existing = repo.get_workload(callback.workload_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Workload not found")
+    _require_workload_reactor(repo, callback.reactor_id, reactor_token, existing)
 
     workload = repo.complete_workload(callback)
     if not workload:
@@ -625,7 +697,7 @@ def workload_complete_callback(
 # ============================================================================
 
 
-@router.post("/maintenance/check-timeouts")
+@router.post("/maintenance/check-timeouts", dependencies=[ADMIN])
 async def check_workload_timeouts(
     background_tasks: BackgroundTasks,
     request: Request = None,
@@ -638,7 +710,7 @@ async def check_workload_timeouts(
     return {"timed_out": count}
 
 
-@router.post("/maintenance/mark-unhealthy")
+@router.post("/maintenance/mark-unhealthy", dependencies=[ADMIN])
 def mark_unhealthy_reactors(
     timeout_seconds: int = Query(90, description="Heartbeat timeout threshold"),
     repo: ReactorRepository = Depends(get_repository),
@@ -648,7 +720,7 @@ def mark_unhealthy_reactors(
     return {"marked_unhealthy": count}
 
 
-@router.post("/maintenance/dispatch-pending")
+@router.post("/maintenance/dispatch-pending", dependencies=[ADMIN])
 async def dispatch_pending_workloads(
     max_dispatches: int = Query(10, ge=1, le=100),
     request: Request = None,
@@ -663,7 +735,7 @@ async def dispatch_pending_workloads(
     }
 
 
-@router.get("/workloads/{workload_id}/logs", response_model=list[WorkloadLogEntry])
+@router.get("/workloads/{workload_id}/logs", response_model=list[WorkloadLogEntry], dependencies=[ADMIN])
 def get_workload_logs(
     workload_id: str,
     limit: int = Query(100, ge=1, le=1000),
@@ -682,7 +754,7 @@ def get_workload_logs(
     return log_service.get_logs_for_workload(workload.id, limit)
 
 
-@router.post("/maintenance/cleanup-logs")
+@router.post("/maintenance/cleanup-logs", dependencies=[ADMIN])
 def cleanup_old_logs(
     retention_days: int = Query(90, ge=1, le=365, description="Days to retain logs"),
     log_service: WorkloadLogService = Depends(get_log_service),
@@ -706,7 +778,7 @@ def cleanup_old_logs(
 # matching specific paths like /workloads, /callback/*, /maintenance/*
 
 
-@router.get("/{reactor_id}", response_model=Reactor)
+@router.get("/{reactor_id}", response_model=Reactor, response_model_exclude={"api_token"})
 def get_reactor(
     reactor_id: str,
     repo: ReactorRepository = Depends(get_repository),
@@ -718,7 +790,7 @@ def get_reactor(
     return reactor
 
 
-@router.put("/{reactor_id}", response_model=Reactor)
+@router.put("/{reactor_id}", response_model=Reactor, response_model_exclude={"api_token"}, dependencies=[ADMIN])
 def update_reactor(
     reactor_id: str,
     update: ReactorUpdate,
@@ -736,18 +808,20 @@ def reactor_heartbeat(
     reactor_id: str,
     heartbeat: ReactorHeartbeat,
     repo: ReactorRepository = Depends(get_repository),
+    reactor_token: Optional[str] = Header(None, alias=REACTOR_TOKEN_HEADER),
 ):
-    """Process a reactor heartbeat.
+    """Process a reactor heartbeat (reactor token required).
 
     Reactors should send heartbeats every 30 seconds.
     """
+    _authenticate_reactor(repo, reactor_id, reactor_token)
     success = repo.reactor_heartbeat(reactor_id, heartbeat)
     if not success:
         raise HTTPException(status_code=404, detail="Reactor not found")
     return {"status": "ok"}
 
 
-@router.post("/{reactor_id}/drain")
+@router.post("/{reactor_id}/drain", dependencies=[ADMIN])
 def drain_reactor(
     reactor_id: str,
     repo: ReactorRepository = Depends(get_repository),
@@ -762,10 +836,21 @@ def drain_reactor(
 @router.delete("/{reactor_id}")
 def deregister_reactor(
     reactor_id: str,
+    request: Request,
     permanent: bool = Query(False, description="Permanently delete reactor"),
     repo: ReactorRepository = Depends(get_repository),
+    reactor_token: Optional[str] = Header(None, alias=REACTOR_TOKEN_HEADER),
 ):
-    """Deregister a reactor (mark offline or delete)."""
+    """Deregister a reactor (mark offline or delete).
+
+    Marking offline needs the reactor's token or a super admin; permanent
+    deletion needs a super admin.
+    """
+    if permanent or not reactor_token:
+        if not _caller_is_super_admin(request):
+            raise HTTPException(status_code=403, detail="Requires super admin")
+    else:
+        _authenticate_reactor(repo, reactor_id, reactor_token)
     if permanent:
         success = repo.delete_reactor(reactor_id)
     else:

@@ -11,6 +11,7 @@ const ENTRIES: Record<string, string> = {
   containers: "foundry-containers.html",
   storage: "storage.html",
   runtimes: "foundry-runtimes.html",
+  apps: "application-picker.html",
 };
 
 // One self-contained HTML file (spec M19): every script and style inlined, no

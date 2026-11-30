@@ -88,7 +88,7 @@ async function mount(iframe: HTMLIFrameElement, toolName: string, input: Record<
 
   const caps = client.getServerCapabilities();
   const bridge = new AppBridge(client, IMPLEMENTATION, { serverTools: caps?.tools, serverResources: caps?.resources, updateModelContext: { text: {} } }, {
-    hostContext: { theme, platform: "web", styles: { variables: HOST_STYLE_VARIABLES }, containerDimensions: { maxHeight: 6000 }, displayMode: "inline", availableDisplayModes: ["inline"] },
+    hostContext: { theme, platform: "web", styles: { variables: HOST_STYLE_VARIABLES }, containerDimensions: { height: Math.max(1, iframe.clientHeight) }, displayMode: "inline", availableDisplayModes: ["inline"] },
   });
   const mounted: Mounted = { bridge, context: null };
   bridge.onmessage = async (params) => { onMessage(params); return {}; };
