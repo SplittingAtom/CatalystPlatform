@@ -208,8 +208,8 @@ So that this server needs nothing Kobe-specific, Kobe must:
 
 1. Probe `resources/list` at pin time and pin `ui://` resources by `contentHash` alongside tools; a drifted template is not rendered.
 2. Serve `resources/read` for pinned `ui://` URIs to the browser through the Kobe server, not the sandbox (Kobe's proxy keeps "resources: method not found" for Pi).
-3. Render the app with the ext-apps `AppBridge` or assistant-ui's MCP Apps renderer, enforcing the spec's default CSP, with a `tools/call` allowlist = the connector's pinned **read-only** tools whose visibility includes `"app"`.
-4. Route app `tools/call` through the existing decide pipeline under a **browser principal** (member + team, no thread), read-only tools only in v1.
+3. Render the app with the ext-apps `AppBridge` or assistant-ui's MCP Apps renderer, enforcing the spec's default CSP, with a `tools/call` allowlist = the connector's pinned **read-only** tools whose visibility includes `"app"`, plus write tools a team admin has granted to that specific app (amended 2026-11-12, see [APP-GRANT-CONTRACT.md](APP-GRANT-CONTRACT.md)).
+4. Route app `tools/call` through the existing decide pipeline under a **browser principal** (member + team, no thread): read-only tools, plus per-app write grants keyed `(team, connector, template_uri, tool)`. A grant never overrides a deny or ask rule and never widens exposure ([APP-GRANT-CONTRACT.md](APP-GRANT-CONTRACT.md)).
 5. **Rail rule:** a pinned connector tool with `_meta.ui` and no required arguments is a rail app; clicking it calls that tool under the browser principal and renders the result with the template (no model turn).
 6. `ui/message` → **insert into the composer draft, do not send**; `ui/update-model-context` → the next run's context; deny `ui/open-link` and `ui/download-file`.
 7. Show the app in the rail "Apps" section when the connector is enabled for the team and the member holds a grant.
