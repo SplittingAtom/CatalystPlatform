@@ -14,15 +14,15 @@ arrow-schema = "58"
 arrow-array = "58"
 arrow-ipc = "58"
 
-# DataFusion query engine (53 is the ceiling set by iceberg-datafusion 0.10)
-datafusion = "53"
-datafusion-common = "53"
+# DataFusion query engine (54 is the ceiling set by iceberg-datafusion 0.11)
+datafusion = "54"
+datafusion-common = "54"
 
-# Iceberg support (0.10 moved storage backends out of the core crate;
+# Iceberg support (0.10+ moved storage backends out of the core crate;
 # S3 FileIO comes from iceberg-storage-opendal)
-iceberg = "0.10"
-iceberg-storage-opendal = { version = "0.10", features = ["opendal-s3"] }
-iceberg-datafusion = "0.10"
+iceberg = "0.11"
+iceberg-storage-opendal = { version = "0.11", features = ["opendal-s3"] }
+iceberg-datafusion = "0.11"
 
 # Object store for S3 access
 object_store = { version = "0.13", features = ["aws"] }
@@ -74,9 +74,9 @@ redis = { version = "0.32", default-features = false, features = ["tokio-comp", 
 # Constant-time comparison for admission tokens (CAT-256)
 subtle = "2"
 
-# SQL parsing (for table reference extraction; matches DataFusion 53's version
+# SQL parsing (for table reference extraction; matches DataFusion 54's version
 # so the build carries a single sqlparser copy)
-sqlparser = "0.61"
+sqlparser = "0.62"
 
 # Regex (for row-filter SQL rewriting)
 regex = "1"
