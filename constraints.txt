@@ -74,7 +74,7 @@ dnspython==2.8.0
     # via email-validator
 docker==7.2.0
     # via -r requirements.txt
-duckdb==1.5.5
+duckdb==2.0.1
     # via -r requirements.txt
 email-validator==2.3.0
     # via -r docker-extras.txt
@@ -244,6 +244,7 @@ pytz==2026.3.post1
     # via -r requirements.txt
 pyyaml==6.0.3
     # via
+    #   -r requirements.txt
     #   kubernetes-asyncio
     #   uvicorn
 redis==8.1.0
