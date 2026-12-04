@@ -34,7 +34,7 @@ def main() -> int:
         con.execute(
             f"COPY {tbl} TO '{path}' (FORMAT parquet, COMPRESSION zstd)"
         )
-        rows = con.execute(f"SELECT count(*) FROM {tbl}").fetchone()[0]
+        rows = con.execute(f"SELECT count(*) FROM {tbl}").fetchall()[0][0]
         size = os.path.getsize(path)
         manifest.append((tbl, rows, size))
         print(f"[gen-tpch] {tbl:9s} rows={rows:>12,} size={size/1e6:8.1f} MB", flush=True)

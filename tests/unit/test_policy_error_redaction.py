@@ -75,9 +75,10 @@ class TestFixedMessage:
     def test_failure_in_a_later_streamed_batch_is_redacted(self):
         big = pa.table({"id": list(range(300_001)), "dept": ["5"] * 300_000 + [SECRET]})
         source = pa.RecordBatchReader.from_batches(big.schema, big.to_batches(max_chunksize=2048))
-        reader = apply_policy("c.n.t", source, FALLIBLE, streaming=True)
         with pytest.raises(PolicyApplicationError) as exc:
-            reader.read_all()
+            # DuckDB 2.0 may already hit the bad row while execute() prefetches
+            # (CAT-289); 1.x only failed once the stream reached it.
+            apply_policy("c.n.t", source, FALLIBLE, streaming=True).read_all()
         assert SECRET not in str(exc.value) and "pol-123" in str(exc.value)
 
     def test_query_sql_reports_the_fixed_message(self):

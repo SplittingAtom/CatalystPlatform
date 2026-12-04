@@ -47,6 +47,7 @@ from core.feature_pit_sql import (
     validate_spine,
 )
 from core.data_policies.enforcement import PolicyResolver
+from core.duckdb_sandbox import fetch_arrow_table
 from core.feature_snapshot_pins import (
     PinExpiredError,
     register_pinned_tables,
@@ -341,7 +342,7 @@ def execute_build(
         registry.register(dataset_id, run)
         watchdog = _CancelWatchdog(repo, dataset_id, run)
 
-        arrow_result = run.run(lambda: con.execute(sql).fetch_arrow_table())
+        arrow_result = run.run(lambda: fetch_arrow_table(con, sql))
 
         output = row["output"]
         output_identifier = f"{output['namespace']}.{output['table']}"
@@ -482,7 +483,7 @@ def preview_dataset(
 
         run = CancellableQueryRun(con, timeout_seconds=PREVIEW_TIMEOUT_SECONDS)
         preview_sql = f"SELECT * FROM (\n{gen.sql}\n) LIMIT {limit}"
-        arrow_result = run.run(lambda: con.execute(preview_sql).fetch_arrow_table())
+        arrow_result = run.run(lambda: fetch_arrow_table(con, preview_sql))
 
         warnings = list(gen.warnings) + list(validation.warnings)
         return {
