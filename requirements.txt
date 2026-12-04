@@ -3,10 +3,6 @@
 # docs/iceberg-v3-upgrade-spec.md refers to Apache Iceberg Java versions).
 # Resolved set is locked in constraints.txt, which the Docker build uses.
 pyiceberg[s3fs,sql-sqlite,sql-postgres,pyarrow,pyiceberg-core]>=0.12.0,<0.13.0
-# s3fs 2026.9 sends DeleteObjects without Content-MD5 and our MinIO rejects it
-# (MissingContentMD5) — breaks every FileIO delete (pyiceberg cleanup, purges).
-# Hold below 2026.9 until verified against MinIO (CAT-293).
-s3fs<2026.9.0
 pyarrow>=14.0.0
 duckdb>=2.0.1,<3
 polars>=1.0.0
