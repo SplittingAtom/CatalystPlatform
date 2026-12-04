@@ -51,7 +51,7 @@ of a `ui://` template → 3600000, `public`; everything else that carries cache 
 ## MCP Apps
 
 Four `ui://` templates are served (`resources/list`), each a single self-contained HTML file built
-from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded with its SHA-256:
+from `mcp/app` (≤ 3 MB, nothing loaded at run time; spec M19 as amended by CAT-296 — Lake Query bundles ECharts) and embedded with its SHA-256:
 
 | Tool | Resource | Visibility | What it does |
 |---|---|---|---|
