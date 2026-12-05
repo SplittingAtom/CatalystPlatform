@@ -13,6 +13,7 @@ from core.api_keys import generate_api_key, verify_api_key
 from core.auth_events import after_commit, record_audit_event
 from core.base_repository import BaseRepository
 from core.permissions import calculate_effective_permissions
+from core.sso.repository_sessions import revoke_user_sessions_in_tx
 from models.auth import (
     AccessLevel,
     AuditEventType,
@@ -324,6 +325,7 @@ class AuthRepository(BaseRepository):
                 """
                 SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
                        u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
+                       u.is_idp_managed, u.setup_super_admin,
                        r.name as role_name
                 FROM public.users u
                 LEFT JOIN public.roles r ON r.id = u.role_id
@@ -344,6 +346,7 @@ class AuthRepository(BaseRepository):
                 """
                 SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
                        u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
+                       u.is_idp_managed, u.setup_super_admin,
                        r.name as role_name
                 FROM public.users u
                 LEFT JOIN public.roles r ON r.id = u.role_id
@@ -364,6 +367,7 @@ class AuthRepository(BaseRepository):
                 """
                 SELECT u.id, u.supabase_id, u.email, u.display_name, u.role_id,
                        u.is_active, u.is_super_admin, u.last_login_at, u.created_at, u.updated_at,
+                       u.is_idp_managed, u.setup_super_admin,
                        r.name as role_name
                 FROM public.users u
                 LEFT JOIN public.roles r ON r.id = u.role_id
@@ -411,10 +415,11 @@ class AuthRepository(BaseRepository):
         cursor.execute(
             """
             SELECT g.id, g.name, g.description, g.role_id, g.created_at,
-                   r.name as role_name
+                   r.name as role_name, ug.added_via, sp.display_name AS managed_by_provider
             FROM public.groups g
             JOIN public.user_groups ug ON ug.group_id = g.id
             LEFT JOIN public.roles r ON r.id = g.role_id
+            LEFT JOIN public.sso_providers sp ON ug.added_via = 'idp:' || sp.id::text
             WHERE ug.user_id = %s
             """,
             (str(row["id"]),),
@@ -504,6 +509,8 @@ class AuthRepository(BaseRepository):
                 description=g["description"],
                 role_id=g["role_id"],
                 role_name=g["role_name"],
+                added_via=g.get("added_via"),
+                managed_by_provider=g.get("managed_by_provider"),
                 created_at=g["created_at"],
             ))
 
@@ -532,6 +539,8 @@ class AuthRepository(BaseRepository):
             is_active=row["is_active"],
             is_super_admin=row["is_super_admin"],
             last_login_at=row["last_login_at"],
+            is_idp_managed=bool(row.get("is_idp_managed")),
+            setup_super_admin=bool(row.get("setup_super_admin")),
             groups=groups,
             effective_permissions=effective_permissions,
             created_at=row["created_at"],
@@ -554,6 +563,7 @@ class AuthRepository(BaseRepository):
             cursor.execute(
                 f"""
                 SELECT u.id, u.email, u.display_name, u.is_active, u.is_super_admin,
+                       u.is_idp_managed, u.setup_super_admin,
                        u.created_at, r.name as role_name,
                        COALESCE(
                          (SELECT array_agg(g.name ORDER BY g.name)
@@ -580,6 +590,8 @@ class AuthRepository(BaseRepository):
                     is_super_admin=row["is_super_admin"],
                     role_name=row["role_name"],
                     group_names=row["group_names"] or [],
+                    is_idp_managed=bool(row.get("is_idp_managed")),
+                    setup_super_admin=bool(row.get("setup_super_admin")),
                     created_at=row["created_at"],
                 )
                 for row in cursor.fetchall()
@@ -668,17 +680,24 @@ class AuthRepository(BaseRepository):
                     f"UPDATE public.users SET {', '.join(updates)} WHERE id = %s",
                     params,
                 )
+            if update.is_active is False and before.get("is_active"):
+                # Same transaction: deactivated <=> sessions revoked (spec §9).
+                revoke_user_sessions_in_tx(cursor, user_id, actor_id)
 
             # Update group memberships
             if update.group_ids is not None:
+                # Diff, not delete-all + re-insert: kept rows keep their added_via
+                # (an SSO-managed membership must not silently turn manual, C7).
+                keep = [str(g) for g in update.group_ids]
                 cursor.execute(
-                    "DELETE FROM public.user_groups WHERE user_id = %s",
-                    (str(user_id),),
+                    "DELETE FROM public.user_groups WHERE user_id = %s AND NOT (group_id = ANY(%s::uuid[]))",
+                    (str(user_id), keep),
                 )
-                for group_id in update.group_ids:
+                for group_id in keep:
                     cursor.execute(
-                        "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s)",
-                        (str(user_id), str(group_id)),
+                        "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s) "
+                        "ON CONFLICT (user_id, group_id) DO NOTHING",
+                        (str(user_id), group_id),
                     )
 
             self._log_audit(
@@ -764,6 +783,9 @@ class AuthRepository(BaseRepository):
             affected = cursor.rowcount > 0
             if not affected:
                 return False
+            if not hard:
+                # Same transaction: deactivated <=> sessions revoked (spec §9).
+                revoke_user_sessions_in_tx(cursor, user_id, actor_id)
 
             self._log_audit(
                 cursor,
@@ -896,10 +918,13 @@ class AuthRepository(BaseRepository):
             cursor.execute(
                 """
                 SELECT u.id, u.email, u.display_name, u.is_active, u.is_super_admin,
-                       u.created_at, r.name as role_name
+                       u.is_idp_managed, u.setup_super_admin,
+                       u.created_at, r.name as role_name,
+                       ug.added_via, sp.display_name AS managed_by_provider
                 FROM public.users u
                 JOIN public.user_groups ug ON ug.user_id = u.id
                 LEFT JOIN public.roles r ON r.id = u.role_id
+                LEFT JOIN public.sso_providers sp ON ug.added_via = 'idp:' || sp.id::text
                 WHERE ug.group_id = %s
                 """,
                 (str(group_id),),
@@ -912,6 +937,10 @@ class AuthRepository(BaseRepository):
                     is_active=m["is_active"],
                     is_super_admin=m["is_super_admin"],
                     role_name=m["role_name"],
+                    is_idp_managed=bool(m.get("is_idp_managed")),
+                    setup_super_admin=bool(m.get("setup_super_admin")),
+                    added_via=m.get("added_via"),
+                    managed_by_provider=m.get("managed_by_provider"),
                     created_at=m["created_at"],
                 )
                 for m in cursor.fetchall()
@@ -1059,14 +1088,17 @@ class AuthRepository(BaseRepository):
 
             # Update members
             if update.user_ids is not None:
+                # Diff, not delete-all + re-insert: kept rows keep their added_via (C7).
+                keep = [str(u) for u in update.user_ids]
                 cursor.execute(
-                    "DELETE FROM public.user_groups WHERE group_id = %s",
-                    (str(group_id),),
+                    "DELETE FROM public.user_groups WHERE group_id = %s AND NOT (user_id = ANY(%s::uuid[]))",
+                    (str(group_id), keep),
                 )
-                for user_id in update.user_ids:
+                for user_id in keep:
                     cursor.execute(
-                        "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s)",
-                        (str(user_id), str(group_id)),
+                        "INSERT INTO public.user_groups (user_id, group_id) VALUES (%s, %s) "
+                        "ON CONFLICT (user_id, group_id) DO NOTHING",
+                        (user_id, str(group_id)),
                     )
 
             # Log appropriate audit event

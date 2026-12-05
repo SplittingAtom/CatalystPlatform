@@ -103,6 +103,12 @@ class AuditEventType(str, Enum):
     GROUP_ROLE_REMOVED = "group_role_removed"
     USER_GROUP_SYNC = "user_group_sync"
     GROUP_SYNC_FROM_IDP = "group_sync_from_idp"
+    # Entra SSO (add_entra_sso.sql; details carry ids and codes only)
+    SSO_PROVIDER_CHANGED = "sso_provider_changed"
+    SSO_MAPPING_CHANGED = "sso_mapping_changed"
+    SSO_LINK_CHANGED = "sso_link_changed"
+    SSO_MEMBERSHIP_CHANGED = "sso_membership_changed"
+    SSO_SESSION_REVOKED = "sso_session_revoked"
 
 
 # ============================================================================
@@ -262,6 +268,11 @@ class UserSummary(UserBase):
     is_super_admin: bool
     role_name: Optional[str] = None
     group_names: list[str] = []
+    is_idp_managed: bool = False  # SSO-only account (Entra JIT), no local password
+    setup_super_admin: bool = False  # permanent local break-glass account
+    # Group member listings: set when an SSO mapping manages this membership.
+    added_via: Optional[str] = None
+    managed_by_provider: Optional[str] = None
     created_at: datetime
 
     class Config:
@@ -279,6 +290,8 @@ class User(UserBase):
     is_active: bool
     is_super_admin: bool
     last_login_at: Optional[datetime] = None
+    is_idp_managed: bool = False
+    setup_super_admin: bool = False
     groups: list["GroupSummary"] = []
     effective_permissions: PermissionMatrix = Field(default_factory=PermissionMatrix)
     created_at: datetime
@@ -325,6 +338,9 @@ class GroupSummary(GroupBase):
     role_id: Optional[UUID] = None
     role_name: Optional[str] = None
     member_count: int = 0
+    # A user's group listing: set when an SSO mapping manages this membership.
+    added_via: Optional[str] = None
+    managed_by_provider: Optional[str] = None
     created_at: datetime
 
     class Config:

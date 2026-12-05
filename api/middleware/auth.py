@@ -266,6 +266,10 @@ PUBLIC_ENDPOINTS = {
     # Token introspection (CAT-197) authenticates its caller itself: an
     # inactive credential must get 200 {"active": false}, not a 401.
     "/auth/introspect",
+    # Entra SSO sign-in (CAT-299): the browser has no Catalyst session yet.
+    "/auth/sso/providers",
+    "/auth/sso/exchange",
+    "/auth/sso/link-intent",
     "/metrics",
     "/terminal/status",
     "/terminal/ws",
@@ -286,6 +290,9 @@ PUBLIC_SHARE_PREFIXES: list[str] = []
 
 # Prefixes that are public
 PUBLIC_PREFIXES = [
+    # Entra SSO start/callback (CAT-299); /auth/sso/admin/* and /auth/sso/me/* stay authenticated.
+    "/auth/sso/start/",
+    "/auth/sso/callback/",
     "/docs/",
     "/openapi",
     # The MCP mount handles the protocol handshake; it is not an
