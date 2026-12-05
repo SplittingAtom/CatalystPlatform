@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { UserSsoSection } from "@/components/sso/user-sso-section";
 import {
   listUsers,
   createUser,
@@ -244,6 +245,16 @@ export function UsersTab() {
                         SA
                       </Badge>
                     )}
+                    {user.is_idp_managed && (
+                      <Badge variant="outline" className="text-xs">
+                        SSO only
+                      </Badge>
+                    )}
+                    {user.setup_super_admin && (
+                      <Badge variant="outline" className="text-xs">
+                        Break-glass account
+                      </Badge>
+                    )}
                   </div>
                 </TableCell>
                 <TableCell>{user.role_name || "No role"}</TableCell>
@@ -275,7 +286,11 @@ export function UsersTab() {
                         <Pencil className="h-4 w-4 mr-2" />
                         Edit
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => openPasswordDialog(user)}>
+                      <DropdownMenuItem
+                        onClick={() => openPasswordDialog(user)}
+                        disabled={user.is_idp_managed}
+                        title={user.is_idp_managed ? "SSO-only account: no local password" : undefined}
+                      >
                         <KeyRound className="h-4 w-4 mr-2" />
                         Set Password
                       </DropdownMenuItem>
@@ -376,6 +391,7 @@ export function UsersTab() {
                 )}
               </div>
             </div>
+            {editingUser && <UserSsoSection userId={editingUser.id} />}
             <div className="flex items-center space-x-2">
               <Checkbox
                 id="is_super_admin"
