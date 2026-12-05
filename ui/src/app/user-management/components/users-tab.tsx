@@ -246,27 +246,28 @@ export function UsersTab() {
                       </Badge>
                     )}
                     {(user.sso_providers ?? []).map((provider) => (
-                      <Badge
+                      <span
                         key={`sso-${provider}`}
-                        variant="outline"
-                        className="gap-1 text-xs border-sky-500/50 text-sky-700 dark:text-sky-300"
+                        role="img"
+                        aria-label={`${provider} SSO`}
                         title={`Signs in with ${provider} single sign-on`}
+                        className="inline-flex shrink-0 text-sky-500 dark:text-sky-400"
                       >
-                        <KeyRound className="h-3 w-3" aria-hidden="true" />
-                        {provider} SSO
-                      </Badge>
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
                     ))}
                     {(user.sso_link_pending ?? [])
                       .filter((provider) => !(user.sso_providers ?? []).includes(provider))
                       .map((provider) => (
-                        <Badge
+                        <span
                           key={`sso-pending-${provider}`}
-                          variant="outline"
-                          className="text-xs border-dashed text-muted-foreground"
-                          title={`Expected ${provider} link: applies at this user's next ${provider} sign-in`}
+                          role="img"
+                          aria-label={`${provider} SSO pending`}
+                          title={`${provider} SSO pending: links at this user's next ${provider} sign-in`}
+                          className="inline-flex shrink-0 text-muted-foreground"
                         >
-                          {provider} SSO pending
-                        </Badge>
+                          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
                       ))}
                     {user.is_idp_managed && (
                       <Badge variant="outline" className="text-xs" title="SSO-only account: no local password">
