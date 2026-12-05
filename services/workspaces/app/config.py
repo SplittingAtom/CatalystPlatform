@@ -34,6 +34,9 @@ class Settings(BaseModel):
     events_maxlen: int = 10_000
     cache_max_entries: int = 1024
     raw_max_bytes: int = 5 * 1024 * 1024
+    # Entra SSO kill switch, same env as the API (SSO_ENABLED=false): sessions
+    # backed by an SSO session are refused at establish/refresh.
+    sso_enabled: bool = True
 
 
 def _dsn_from_parts() -> str:
@@ -67,6 +70,7 @@ def settings_from_env() -> Settings:
             os.getenv("FOUNDRY_ACCESS_TTL_SECONDS", Settings().access_ttl_seconds)),
         cookie_domain=os.getenv("FOUNDRY_COOKIE_DOMAIN", Settings().cookie_domain),
         cookie_secure=os.getenv("FOUNDRY_COOKIE_SECURE", "true").lower() != "false",
+        sso_enabled=os.getenv("SSO_ENABLED", "true").strip().lower() not in ("false", "0", "no", "off"),
     )
     missing = [
         name for name, value in (
