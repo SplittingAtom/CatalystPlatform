@@ -270,6 +270,10 @@ class UserSummary(UserBase):
     group_names: list[str] = []
     is_idp_managed: bool = False  # SSO-only account (Entra JIT), no local password
     setup_super_admin: bool = False  # permanent local break-glass account
+    # User listings: display names of linked SSO providers, and of providers with
+    # an open, unexpired admin-expected link (Entra SSO).
+    sso_providers: list[str] = []
+    sso_link_pending: list[str] = []
     # Group member listings: set when an SSO mapping manages this membership.
     added_via: Optional[str] = None
     managed_by_provider: Optional[str] = None

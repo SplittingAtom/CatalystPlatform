@@ -238,15 +238,38 @@ export function UsersTab() {
               <TableRow key={user.id}>
                 <TableCell className="font-medium">{user.email}</TableCell>
                 <TableCell>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {user.display_name || "-"}
                     {user.is_super_admin && (
                       <Badge variant="secondary" className="text-xs">
                         SA
                       </Badge>
                     )}
+                    {(user.sso_providers ?? []).map((provider) => (
+                      <Badge
+                        key={`sso-${provider}`}
+                        variant="outline"
+                        className="gap-1 text-xs border-sky-500/50 text-sky-700 dark:text-sky-300"
+                        title={`Signs in with ${provider} single sign-on`}
+                      >
+                        <KeyRound className="h-3 w-3" aria-hidden="true" />
+                        {provider} SSO
+                      </Badge>
+                    ))}
+                    {(user.sso_link_pending ?? [])
+                      .filter((provider) => !(user.sso_providers ?? []).includes(provider))
+                      .map((provider) => (
+                        <Badge
+                          key={`sso-pending-${provider}`}
+                          variant="outline"
+                          className="text-xs border-dashed text-muted-foreground"
+                          title={`Expected ${provider} link: applies at this user's next ${provider} sign-in`}
+                        >
+                          {provider} SSO pending
+                        </Badge>
+                      ))}
                     {user.is_idp_managed && (
-                      <Badge variant="outline" className="text-xs">
+                      <Badge variant="outline" className="text-xs" title="SSO-only account: no local password">
                         SSO only
                       </Badge>
                     )}

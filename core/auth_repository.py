@@ -571,7 +571,22 @@ class AuthRepository(BaseRepository):
                           JOIN public.user_groups ug ON ug.group_id = g.id
                           WHERE ug.user_id = u.id),
                          ARRAY[]::text[]
-                       ) as group_names
+                       ) as group_names,
+                       COALESCE(
+                         (SELECT array_agg(p.display_name ORDER BY p.display_name)
+                          FROM public.sso_identities si
+                          JOIN public.sso_providers p ON p.id = si.provider_id
+                          WHERE si.user_id = u.id),
+                         ARRAY[]::text[]
+                       ) as sso_providers,
+                       COALESCE(
+                         (SELECT array_agg(p.display_name ORDER BY p.display_name)
+                          FROM public.sso_expected_links el
+                          JOIN public.sso_providers p ON p.id = el.provider_id
+                          WHERE el.user_id = u.id AND el.consumed_at IS NULL
+                            AND el.expires_at > NOW()),
+                         ARRAY[]::text[]
+                       ) as sso_link_pending
                 FROM public.users u
                 LEFT JOIN public.roles r ON r.id = u.role_id
                 {where_clause}
@@ -592,6 +607,8 @@ class AuthRepository(BaseRepository):
                     group_names=row["group_names"] or [],
                     is_idp_managed=bool(row.get("is_idp_managed")),
                     setup_super_admin=bool(row.get("setup_super_admin")),
+                    sso_providers=row.get("sso_providers") or [],
+                    sso_link_pending=row.get("sso_link_pending") or [],
                     created_at=row["created_at"],
                 )
                 for row in cursor.fetchall()
