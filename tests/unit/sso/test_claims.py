@@ -57,3 +57,12 @@ def test_mfa_via_acrs_or_amr():
 def test_identity_keeps_ids_not_tokens():
     identity = identity_from_claims(base_claims(name="Al\nice"), PROVIDER)
     assert identity.subject == "oid-alice" and identity.name == "Al ice"
+
+
+def test_email_source_reports_the_claim_used():
+    from core.sso.claims import address_source
+
+    assert address_source({"xms_edov": True, "email": "a@contoso.com", "upn": "b@contoso.com"}) == "email"
+    assert address_source({"email": "a@contoso.com", "upn": "b@contoso.com"}) == "upn"
+    assert address_source({"preferred_username": "c@contoso.com"}) == "preferred_username"
+    assert address_source({}) == "none"

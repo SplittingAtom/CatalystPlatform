@@ -156,9 +156,16 @@ All routes live on the API under `/auth/sso/*` (already routed by Traefik on
 6. **Audit** (`auth_audit_log`): `auth.sign_in.succeeded {method: "sso", provider}` or
    `auth.sign_in.failed {method: "sso", reason}`, reasons `state_invalid`, `token_invalid`,
    `tenant_mismatch`, `no_access`, `mfa_missing`, `link_required`, `deactivated`,
-   `groups_overage`. Failures redirect to `/login?sso_error=<code>` with a plain message, never
-   token contents; `no_access` and `link_required` both reach the browser as `not_allowed` so the
-   page never reveals whether an address has an account.
+   `groups_overage`, `link_not_possible`, `link_unavailable`. Failures redirect to
+   `/login?sso_error=<code>` with a plain message, never token contents. The page says an account
+   exists only to someone whose address is verified in an allowed domain:
+   - the link prompt (`link_required`)
+   - `link_unavailable`: a passwordless account the token can't link
+
+   Every other refusal reaches the browser as `not_allowed`. The audit row adds a precise `detail`,
+   plus `diagnostics` (the address and its source, the verification flags, the claims missing for an
+   expected link, and the access values received). The browser never sees these. See
+   `docs/sso-entra-setup.md` §5.
 
 Rate limits (Valkey, per IP): `/auth/sso/start/*` 20/min, `/auth/sso/callback/*` 20/min,
 `/auth/sso/link/*` 5/min.

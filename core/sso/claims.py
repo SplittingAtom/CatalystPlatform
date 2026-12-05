@@ -54,6 +54,17 @@ def address_of(claims: Claims, provider: Provider) -> tuple[Optional[str], bool]
     return address, from_upn and not guest and domain_of(address) in domains
 
 
+def address_source(claims: Claims) -> str:
+    """Which claim ``address_of`` took the address from (for refusal diagnostics)."""
+    if claims.get("xms_edov") is True and _address(claims.get("email")) is not None:
+        return "email"
+    if _address(claims.get("upn")) is not None:
+        return "upn"
+    if _address(claims.get("preferred_username")) is not None:
+        return "preferred_username"
+    return "none"
+
+
 def _name(claims: Claims) -> Optional[str]:
     raw = claims.get("name")
     if not isinstance(raw, str):
@@ -104,6 +115,7 @@ def identity_from_claims(claims: Claims, provider: Provider) -> VerifiedIdentity
         amr=_short_strings(claims.get("amr")),
         acrs=_short_strings(claims.get("acrs")),
         auth_time=int(auth_time) if isinstance(auth_time, (int, float)) else None,
+        email_source=address_source(claims),
     )
 
 

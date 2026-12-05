@@ -18,8 +18,9 @@ from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from core.sso.bridge import GoTrueBridge
 from core.sso.claims import mfa_satisfied
+from core.sso.diagnostics import refusal_diagnostics
 from core.sso.errors import SsoFlowError
-from core.sso.linking import decide_for_existing_user, link_token_payload
+from core.sso.linking import decide_for_existing_user, expected_link_missing, link_token_payload
 from core.sso.mapping import apply_idp_access, desired_groups
 from core.sso.models import Provider, SsoUser, VerifiedIdentity
 
@@ -53,6 +54,28 @@ def check_token_policy(provider: Provider, identity: VerifiedIdentity) -> None:
         raise SsoFlowError("groups_overage")
     if provider.require_mfa and not mfa_satisfied(identity, provider.acrs_value):
         raise SsoFlowError("mfa_missing")
+
+
+def existing_user_refusal(decision_reason: str, user: SsoUser, provider: Provider,
+                          identity: VerifiedIdentity, has_password: bool) -> SsoFlowError:
+    """The precise refusal for an unlinked identity that matched an existing user.
+
+    A verified address with no way to prove ownership gets its own browser code
+    (``link_unavailable``): the address is the person's own, so saying an account
+    exists leaks nothing a ``link_required`` would not. An unverified address
+    keeps the generic ``not_allowed`` (review M2).
+    """
+    if decision_reason == "break_glass_account":
+        return SsoFlowError("break_glass_account", detail="setup_super_admin_is_local_only")
+    if not user.is_active:
+        return SsoFlowError("link_not_possible", detail="account_inactive")
+    if not identity.email_verified:
+        return SsoFlowError("link_not_possible", detail="address_unverified")
+    if not has_password:
+        detail = "no_expected_link" if not expected_link_missing(provider, identity) \
+            else "expected_link_not_eligible"
+        return SsoFlowError("link_unavailable", detail=detail)
+    return SsoFlowError(decision_reason or "no_access")
 
 
 class SignInFlow:
@@ -96,14 +119,16 @@ class SignInFlow:
                                                 has_password)
         if decision.action == "link_required":
             return SignInOutcome(kind="link_required", link_payload=link_token_payload(provider, identity, user))
-        raise SsoFlowError(decision.reason or "no_access")
+        raise existing_user_refusal(decision.reason, user, provider, identity, has_password)
 
     async def _jit_user(self, provider: Provider, identity: VerifiedIdentity) -> SsoUser:
-        if not (provider.jit_provisioning and identity.email and identity.email_verified):
-            raise SsoFlowError("no_access")
-        allowed, _ = await self._run(desired_groups, self._store, provider.id, identity.values or ())
+        if not provider.jit_provisioning:
+            raise SsoFlowError("no_access", detail="jit_disabled")
+        if not identity.email_verified:
+            raise SsoFlowError("no_access", detail="address_unverified")
+        allowed, refused = await self._run(desired_groups, self._store, provider.id, identity.values or ())
         if not allowed:
-            raise SsoFlowError("no_access")
+            raise SsoFlowError("no_access", detail="mapped_groups_above_ceiling" if refused else "no_mapped_value")
         # A GoTrue identity with this address but no app user could carry a password
         # someone else set: refuse rather than adopt it.
         if await self._db("gotrue_user_by_email", identity.email) is not None:
@@ -165,6 +190,16 @@ class SignInFlow:
 
     # -- entry point --------------------------------------------------------------
     async def complete(self, provider: Provider, identity: VerifiedIdentity) -> SignInOutcome:
+        """Run the sign-in; a refusal carries audit diagnostics of what the token held."""
+        try:
+            return await self._complete(provider, identity)
+        except SsoFlowError as exc:
+            if exc.diagnostics is not None:
+                raise
+            raise SsoFlowError(exc.reason, detail=exc.detail,
+                               diagnostics=refusal_diagnostics(provider, identity)) from exc
+
+    async def _complete(self, provider: Provider, identity: VerifiedIdentity) -> SignInOutcome:
         check_token_policy(provider, identity)
         resolved = await self._resolve_user(provider, identity)
         if isinstance(resolved, SignInOutcome):
@@ -173,7 +208,7 @@ class SignInFlow:
         await self._run(apply_idp_access, self._store, user_id=user.id, provider_id=provider.id,
                         values=identity.values or (), supabase_id=user.supabase_id)
         if not await self._db("user_has_access", user.id):
-            raise SsoFlowError("no_access")
+            raise SsoFlowError("no_access", detail="no_group_access")
         gotrue_id = await self._ensure_gotrue_user(user)
         session = await self._bridge.create_session(user.email)
         await self._record_session(provider, identity, user, gotrue_id, session)

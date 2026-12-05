@@ -92,10 +92,15 @@ async def _enabled_provider(repo, config: SsoConfig, slug: str) -> tuple[Provide
     return provider, secret
 
 
-def _audit_failure(repo, request: Request, reason: str, provider_id: Optional[str]) -> None:
+def _audit_failure(repo, request: Request, reason: str, provider_id: Optional[str],
+                   detail: Optional[str] = None, diagnostics: Optional[dict] = None) -> None:
     details = {"method": "sso", "reason": reason}
     if provider_id:
         details["provider_id"] = provider_id
+    if detail:
+        details["detail"] = detail
+    if diagnostics:
+        details["diagnostics"] = diagnostics
     repo.audit(AuditEventType.LOGIN_FAILURE, details=details, **common.client_meta(request))
 
 
@@ -213,7 +218,8 @@ async def callback(slug: str, request: Request):
             provider = await asyncio.to_thread(repo.get_provider_by_slug, slug)
         except Exception:
             pass
-        _audit_failure(repo, request, exc.reason, provider.id if provider else None)
+        _audit_failure(repo, request, exc.reason, provider.id if provider else None,
+                       detail=exc.detail, diagnostics=exc.diagnostics)
         response = _error_redirect(config, exc.code)
     except SsoConfigError:
         response = _error_redirect(config, "provider_unavailable")

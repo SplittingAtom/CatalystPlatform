@@ -14,6 +14,9 @@ const SSO_ERROR_MESSAGES: Record<string, string> = {
   tenant_mismatch: "That Microsoft account belongs to a different organization than the one configured.",
   not_allowed:
     "Your account isn't set up to sign in here. Ask an administrator for access.",
+  link_unavailable:
+    "A Catalyst account with this address already exists, but it isn't linked to your Microsoft account yet. " +
+    "Ask an administrator to link it.",
   mfa_missing: "Your organization requires multi-factor authentication for this app. Complete MFA and try again.",
   deactivated: "This account has been deactivated. Contact an administrator.",
   groups_overage:

@@ -40,8 +40,12 @@ Do this in the Entra admin centre (`entra.microsoft.com`) as an Application Admi
    - `email`
    - `upn`
    - `xms_edov` (email domain owner verified)
-   - `acrs`, only if you plan to require MFA (step 6)
+   - `acrs`, only if you plan to require MFA (see *Optional: require MFA*)
+
    Accept the prompt to add the Microsoft Graph `email` / `profile` permissions.
+
+   Don't skip `xms_edov`. Without it, an admin-expected link (section 3) never applies. An existing Catalyst
+   account with no password can then never be linked, and the sign-in is refused with `link_unavailable`.
 5. **App roles → Create app role** (allowed member types: Users/Groups) for each role you will map. These match
    the mappings Catalyst seeds:
 
@@ -56,6 +60,8 @@ Do this in the Entra admin centre (`entra.microsoft.com`) as an Application Admi
    - **Properties → Assignment required? = Yes.** Only assigned people can sign in.
    - **Users and groups → Add user/group:** assign Entra groups to the app roles above. Prefer groups over
      individual users.
+     - Always pick a role. An assignment that shows **Default Access** sends no role, and the sign-in is refused.
+     - Assigning a *group* needs Entra ID P1. On the free tier, assign users directly.
 
 ### Optional: require MFA (needs Entra ID P1)
 
@@ -76,7 +82,7 @@ Require MFA is **off by default** until this has been verified on a real P1 tena
 
 ### Option A: Settings page (super admin)
 
-1. Go to **Settings → Authentication → Single sign-on → Add provider**.
+1. Go to **User Management → Single sign-on → Add provider**.
 2. Fill in:
    - **Slug:** must match the redirect URI, e.g. `entra`.
    - **Display name:** shown on the button, e.g. `Microsoft`.
@@ -144,9 +150,14 @@ edited by the user. There are two ways to link:
 
 - **The user proves it.** On their first Microsoft sign-in, Catalyst says an account with that address exists. The
   user then signs in with their Catalyst password once, and the two are linked.
-- **An admin expects it.** Go to **Settings → Users → user → Expect SSO link** and choose a provider. The next
-  Microsoft sign-in from that user links automatically, as long as the address is in an allowed domain and Entra
-  marks the domain verified (`xms_edov`). The expectation is single use and expires after 14 days.
+- **An admin expects it.** Go to **User Management → Users → user → Expect SSO link** and choose a provider. The
+  next Microsoft sign-in from that user links automatically if the ID token meets all of these:
+  - its address is in an allowed domain
+  - the address is verified
+  - it carries `xms_edov: true`, which needs the optional claim from step 4
+
+  The expectation is single use and expires after 14 days. If the token falls short, the expectation is left in
+  place and the audit log lists what was missing (`expected_link_missing`).
 
 People created through Microsoft sign-in are **SSO only**: they have no Catalyst password and can't set or
 recover one. The setup super admin can never be linked to Entra. It stays a local break-glass account.
@@ -164,14 +175,47 @@ recover one. The setup super admin can never be linked to Entra. It stays a loca
 
 | Code | Meaning | Fix |
 | --- | --- | --- |
-| `not_allowed` | No mapped app role, or the address belongs to an account that must be linked first. | Assign the user (or their group) an app role; for existing accounts, see section 3. The audit log has the precise reason. |
+| `not_allowed` | No mapped app role, an unverified address, or another refusal. | Read the `login_failure` audit row (below). Usually: assign the user (or their group) an app role. |
+| `link_unavailable` | A Catalyst account with this address exists, has no password, and the token can't use an expected link. | Add the `xms_edov` optional claim (step 4) and set **Expect SSO link** on the user (section 3). |
 | `mfa_missing` | Require MFA is on and the sign-in did not prove MFA. | Apply the Conditional Access policy for auth context `c1` to the user. |
 | `groups_overage` | The provider uses group claims and the user is in too many groups. | Switch the provider to app roles (recommended), or emit only "Groups assigned to the application". |
 | `tenant_mismatch` | The token came from another tenant. | Check the tenant ID; use a single-tenant registration. |
 | `token_invalid` / `state_invalid` | The sign-in expired, was replayed, or was tampered with. | Start again from the login page. If it persists, check the API pod's clock and the client secret. |
-| `deactivated` | The Catalyst account is deactivated. | Reactivate it under Settings → Users. |
+| `deactivated` | The Catalyst account is deactivated. | Reactivate it under User Management → Users. |
 | `provider_unavailable` | Catalyst could not reach Entra. | Check egress from the api pods to `login.microsoftonline.com`. Password sign-in still works. |
 | `sso_disabled` | `SSO_ENABLED=false`. | Expected during an incident; re-enable when ready. |
+
+### Reading the audit row
+
+Every refused sign-in writes a `login_failure` row to `public.auth_audit_log`. Its `details` hold:
+- `reason`: the coarse audit reason.
+- `detail`: the precise cause (table below).
+- `diagnostics`: what the ID token carried:
+  - `email`, and `email_source` (`email`, `upn`, `preferred_username` or `none`)
+  - `email_domain_allowed`, `email_verified`, `xms_edov`
+  - `expected_link_missing`
+  - `access_claim`, and `access_values` (the roles or groups received, up to 20)
+
+Diagnostics are never shown in the browser.
+
+```sql
+SELECT created_at, details->>'reason', details->>'detail', details->'diagnostics'
+FROM public.auth_audit_log
+WHERE event_type = 'login_failure' AND details->>'method' = 'sso'
+ORDER BY created_at DESC LIMIT 10;
+```
+
+| `detail` | Meaning |
+| --- | --- |
+| `no_mapped_value` | None of `access_values` matches a mapping. Check the app-role assignment (not *Default Access*) and the role values. |
+| `mapped_groups_above_ceiling` | The only mapped groups are ones a mapping can't grant (section 2). |
+| `address_unverified` | The address isn't in an allowed domain, came from `preferred_username` (add the `upn` claim), or is a guest. |
+| `jit_disabled` | New accounts are off for this provider. |
+| `no_group_access` | Signed in as a linked user, but after mapping they have no group or role. |
+| `expected_link_not_eligible` | An existing passwordless account; the token misses something listed in `expected_link_missing`, usually `xms_edov`. |
+| `no_expected_link` | The token would qualify, but no admin set **Expect SSO link** on the user. |
+| `account_inactive` | The matching Catalyst account is deactivated. |
+| `setup_super_admin_is_local_only` | The break-glass admin can't be linked. |
 
 ## Shared tenant with other apps
 

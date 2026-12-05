@@ -397,3 +397,15 @@ def test_secret_managed_provider_is_read_only(env):
     _as_user(env, env.store.add_user(make_user(is_super_admin=True)))
     resp = env.client.patch(f"/auth/sso/admin/providers/{PROVIDER_ID}", json={"display_name": "X"})
     assert resp.status_code == 409 and resp.json()["detail"]["code"] == "managed_by_secret"
+
+
+def test_passwordless_existing_user_gets_link_unavailable_with_audit_diagnostics(env):
+    env.store.add_user(make_user(), password=False)
+    _, query = env.start()
+    env.entra.id_token = mint(base_claims(nonce=query["nonce"]))
+    assert _redirect_params(env.callback(query["state"]))[1] == {"sso_error": "link_unavailable"}
+    event, details = env.store.audits[-1]
+    assert event == "login_failure" and details["reason"] == "link_unavailable"
+    assert details["detail"] == "expected_link_not_eligible"
+    assert details["diagnostics"]["expected_link_missing"] == ["xms_edov"]
+    assert details["diagnostics"]["email"] == "alice@contoso.com"

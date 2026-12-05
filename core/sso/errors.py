@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any, Mapping, Optional
+
 # Codes the browser may see on /login?sso_error=<code> (fixed set; spec §5.6).
 BROWSER_CODES = frozenset({
     "state_invalid", "token_invalid", "tenant_mismatch", "not_allowed", "mfa_missing",
-    "deactivated", "groups_overage", "provider_unavailable", "sso_disabled",
+    "deactivated", "groups_overage", "provider_unavailable", "sso_disabled", "link_unavailable",
 })
 
 # Precise audit reasons that reach the browser under a coarser code.
@@ -30,11 +32,19 @@ def browser_code(reason: str) -> str:
 
 
 class SsoFlowError(Exception):
-    """The sign-in flow stopped; ``reason`` is the audit reason."""
+    """The sign-in flow stopped; ``reason`` is the audit reason.
 
-    def __init__(self, reason: str) -> None:
+    ``detail`` is a finer audit-only code (why ``no_access``, why no link) and
+    ``diagnostics`` what the token carried. Both go to the audit log, never to
+    the browser.
+    """
+
+    def __init__(self, reason: str, detail: Optional[str] = None,
+                 diagnostics: Optional[Mapping[str, Any]] = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.detail = detail
+        self.diagnostics = dict(diagnostics) if diagnostics is not None else None
 
     @property
     def code(self) -> str:

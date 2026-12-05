@@ -93,6 +93,7 @@ class VerifiedIdentity:
     amr: tuple[str, ...] = ()
     acrs: tuple[str, ...] = ()
     auth_time: Optional[int] = None
+    email_source: str = "none"   # email | upn | preferred_username | none
 
 
 @dataclass(frozen=True)

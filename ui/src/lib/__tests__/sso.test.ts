@@ -22,6 +22,8 @@ describe("ssoErrorMessage", () => {
   it("maps known codes", () => {
     expect(ssoErrorMessage("mfa_missing")).toMatch(/multi-factor/);
     expect(ssoErrorMessage("not_allowed")).toMatch(/administrator/);
+    expect(ssoErrorMessage("link_unavailable")).toMatch(/isn't linked/);
+    expect(ssoErrorMessage("link_unavailable")).not.toEqual(ssoErrorMessage("not_allowed"));
   });
   it("returns generic message for unknown codes without echoing", () => {
     const msg = ssoErrorMessage("<script>alert(1)</script>");

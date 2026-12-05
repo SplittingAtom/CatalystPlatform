@@ -34,10 +34,22 @@ class ExistingUserDecision:
     reason: str = ""
 
 
+def expected_link_missing(provider: Provider, identity: VerifiedIdentity) -> list[str]:
+    """Which conditions for an admin-expected link the token failed (empty = eligible)."""
+    if not identity.email:
+        return ["email"]
+    missing = []
+    if domain_of(identity.email) not in {d.lower() for d in provider.allowed_email_domains}:
+        missing.append("allowed_domain")
+    if not identity.email_verified:
+        missing.append("email_verified")
+    if not identity.xms_edov:
+        missing.append("xms_edov")
+    return missing
+
+
 def expected_link_eligible(provider: Provider, identity: VerifiedIdentity) -> bool:
-    if not (identity.email and identity.email_verified and identity.xms_edov):
-        return False
-    return domain_of(identity.email) in {d.lower() for d in provider.allowed_email_domains}
+    return not expected_link_missing(provider, identity)
 
 
 def decide_for_existing_user(user: SsoUser, provider: Provider, identity: VerifiedIdentity,

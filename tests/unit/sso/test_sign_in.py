@@ -133,7 +133,55 @@ async def test_existing_email_never_auto_links():
 async def test_existing_user_without_password_not_linkable():
     provider, store, _, flow = _setup()
     store.add_user(make_user(), password=False)
-    await _refused(flow, provider, _identity(provider), "link_not_possible")
+    await _refused(flow, provider, _identity(provider), "link_unavailable")
+
+
+async def _refusal(flow, provider, identity):
+    with pytest.raises(SsoFlowError) as exc:
+        await flow.complete(provider, identity)
+    return exc.value
+
+
+async def test_expected_link_without_xms_edov_names_the_missing_claim():
+    """The 2026-12-05 live case: admin expected the link, Entra sent no xms_edov."""
+    provider, store, _, flow = _setup()
+    _expected_link_user(store, provider)
+    err = await _refusal(flow, provider, _identity(provider))
+    assert (err.reason, err.code, err.detail) == ("link_unavailable", "link_unavailable",
+                                                  "expected_link_not_eligible")
+    assert err.diagnostics["expected_link_missing"] == ["xms_edov"]
+    assert err.diagnostics["email_source"] == "upn" and err.diagnostics["email_verified"] is True
+    assert (provider.id, next(iter(store.users))) in store.expected  # expectation not consumed
+
+
+async def test_eligible_token_without_expectation_says_so():
+    provider, store, _, flow = _setup()
+    store.add_user(make_user(), password=False)
+    err = await _refusal(flow, provider, _identity(provider, xms_edov=True, email="alice@contoso.com"))
+    assert (err.reason, err.detail) == ("link_unavailable", "no_expected_link")
+
+
+async def test_unverified_link_refusal_stays_generic_for_the_browser():
+    provider, store, _, flow = _setup()
+    store.add_user(make_user(email="eve@fabrikam.com"), password=False)
+    err = await _refusal(flow, provider, _identity(provider, upn="eve@fabrikam.com"))
+    assert (err.reason, err.code, err.detail) == ("link_not_possible", "not_allowed", "address_unverified")
+    assert err.diagnostics["expected_link_missing"] == ["allowed_domain", "email_verified", "xms_edov"]
+
+
+@pytest.mark.parametrize("kwargs,claims,detail", [
+    ({"mapped": False}, {}, "no_mapped_value"),
+    ({}, {"upn": "eve@fabrikam.com"}, "address_unverified"),
+    ({"provider": "nojit"}, {}, "jit_disabled"),
+])
+async def test_jit_refusals_carry_precise_detail_and_values(kwargs, claims, detail):
+    if kwargs.get("provider") == "nojit":
+        kwargs = {"provider": make_provider(jit_provisioning=False)}
+    provider, _, _, flow = _setup(**kwargs)
+    err = await _refusal(flow, provider, _identity(provider, **claims))
+    assert (err.reason, err.code, err.detail) == ("no_access", "not_allowed", detail)
+    assert err.diagnostics["access_values"] == ["Catalyst.DataEngineer"]
+    assert err.diagnostics["access_claim"] == "roles"
 
 
 async def test_setup_super_admin_never_linked():
