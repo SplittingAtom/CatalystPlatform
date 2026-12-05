@@ -132,7 +132,9 @@ All routes live on the API under `/auth/sso/*` (already routed by Traefik on
    check the `iss` response parameter when present (RFC 9207); exchange the code with the verifier
    (`client_secret_post`). Validate the ID token: signature via JWKS, **RS256 only** (never `none`
    or HS*), `iss` == built issuer, `aud` == `client_id`, `tid` == `tenant_id`, `nonce`, `exp`/`nbf`/
-   `iat` with 60 s leeway, `auth_time` ≤ 10 minutes old when present. Claims come only from the
+   `iat` with 60 s leeway. `auth_time` is recorded but **not** enforced: Entra sets it to the user's last
+   credential entry, which can be days old for anyone with an existing Entra session; `nonce` plus
+   `iat`/`exp` already prove the token is fresh (changed 2026-12-05 after review). Claims come only from the
    validated ID token; UserInfo and Microsoft Graph are not called.
 4. **Identity** key = (`provider_id`, `oid`). Lookup in `sso_identities`:
    - **Found** → that user. `users.is_active = false` → refused (`deactivated`).
@@ -145,8 +147,12 @@ All routes live on the API under `/auth/sso/*` (already routed by Traefik on
      `allowed_email_domains`. Otherwise refuse (`no_access`).
 5. **Mapping** (§7), then **MFA** (§8), then the **session bridge** (§3). Write
    `sso_sessions` (`gotrue_session_id` PK, `provider_id`, `user_id`, `mfa_satisfied`, `acrs`,
-   `auth_time`, `expires_at`), set the same cookies `POST /auth/login` sets, and redirect to
-   `returnTo` (the UI finishes the supabase-js session from the tokens, as after a password login).
+   `auth_time`, `expires_at`), store the GoTrue session under a **one-time code** (Valkey, 60 s,
+   single use) and redirect to `<UI>/login/sso?code=…`. The code is **bound to the browser**: the
+   callback also sets cookie `__Host-catalyst-sso-x` on the API host, whose hash is stored with the
+   code, and `POST /auth/sso/exchange` (called by the UI with credentials) requires it. A code
+   copied to another browser is useless (login CSRF, review 2026-12-05). The UI then finishes the
+   supabase-js session from the tokens, as after a password login, and goes to `returnTo`.
 6. **Audit** (`auth_audit_log`): `auth.sign_in.succeeded {method: "sso", provider}` or
    `auth.sign_in.failed {method: "sso", reason}`, reasons `state_invalid`, `token_invalid`,
    `tenant_mismatch`, `no_access`, `mfa_missing`, `link_required`, `deactivated`,
@@ -173,9 +179,14 @@ Email is **not** proof (Entra's `email` claim is user-editable unless `xms_edov`
 
 - **Local proof (default).** The callback finds an unlinked identity whose address matches an app
   user with a password. The login page says "An account with this address exists. Sign in with
-  your Catalyst password to link it." A sealed `linkIntent` (provider, oid, address, 10 minutes)
-  rides in the SSO cookie; the next successful password sign-in **as that same user** writes the
-  link (`local_proof`). A different user signing in discards the intent.
+  your Catalyst password to link it." Offered only when the Entra address is **verified** (§5.4).
+  A sealed link intent (provider, oid, address, 10 minutes) is held in Valkey and referenced by the
+  browser-bound cookie `__Host-catalyst-sso-link`, never by a URL. The login page shows which
+  Microsoft account will be linked (`GET /auth/sso/link-intent`) and the user must confirm; the next
+  successful password sign-in **as that same user**, from that browser, with `sso_link_confirm`,
+  writes the link (`local_proof`). A different user signing in discards the intent. The prompt does
+  reveal that a verified tenant address has a Catalyst account; accepted, since only the holder of
+  that verified tenant identity can see it.
 - **Admin-expected link (migrations).** Settings → Users → a user → **Expect SSO link**: the next
   SSO sign-in from that provider whose address matches **and** is in `allowed_email_domains` **and**
   carries `xms_edov: true` links automatically (`admin_expected`, single use, 14-day expiry).
@@ -207,8 +218,12 @@ ID when `access_claim: groups`), `group_id` → `groups`, `created_by`, timestam
 - **Groups overage** (`_claim_names.groups` / `hasgroups`): no Graph call; refuse with
   `groups_overage` and show the fix (use app roles, or emit "Groups assigned to the application").
   Phase 2 (SCIM) serves overage users from SCIM memberships, as in Kobe.
-- **Ceiling.** A mapping may not target a group whose role, or whose overrides, grant
-  `super_admin` (`409 mapping_escalation`). Super admin stays a manual assignment (Kobe SSO6).
+- **Ceiling.** Super admin is the per-user flag `public.users.is_super_admin`, not a role, so no
+  group membership can grant it and mappings never write that flag. Because user-management rights
+  are an escalation path, a mapping may also not target **Platform Administrators** (the
+  super-admin group by convention) or any group whose role or group overrides grant `contributor`
+  or `admin` on module `user_management` (`409 mapping_escalation`; skipped and logged at apply
+  time if the group gained such rights later). Super admin stays a manual assignment (Kobe SSO6).
 - **Applying** `apply_idp_access(user_id, provider_id, claim_values)` on every SSO sign-in:
   1. Desired groups = union of groups matched by the claim values.
   2. IdP-managed memberships are `user_groups.added_via = 'idp:<provider_id>'` (new nullable
@@ -258,11 +273,11 @@ Catalyst has no local second factor today, so Entra's MFA is the only one.
 
 ## 10. Network and egress
 
-The API pod calls `login.microsoftonline.com` (discovery, JWKS, token endpoint) over HTTPS. Check
-the `catalyst` namespace NetworkPolicies (security wave 2026-11 added egress REJECT rules) and add
-an egress allowance for the API pods to 443 on the internet. GoTrue is called only in-cluster, so
-`API_EXTERNAL_URL` does not change. The redirect URI is on the existing public API host; no new
-ingress.
+The API pod calls `login.microsoftonline.com` (discovery, JWKS, token endpoint) over HTTPS. The
+`catalyst` NetworkPolicies are ingress-only (checked live 2026-12-04: `api`, `duckdb-query`,
+`valkey`), so no egress change is needed; if egress is ever restricted, allow the api pods 443 out.
+GoTrue is called only in-cluster, so `API_EXTERNAL_URL` does not change. The redirect URI is on the
+existing public API host; no new ingress.
 
 ## 11. Audit
 
@@ -278,7 +293,7 @@ gbac.sql`): `auth.sso.provider.created|updated|deleted|enabled|disabled`,
 | Threat | Mitigation |
 | --- | --- |
 | Entra tenant compromise | Bounded by mappings: no mapping reaches super admin; manual memberships untouched; setup super admin is local-only break-glass; `SSO_ENABLED=false` kill switch; every change audited. |
-| Token replay / code injection | PKCE S256, sealed single-use `state` cookie, `nonce`, RFC 9207 `iss`, 60 s leeway, `auth_time` bound, ID token only from the token endpoint over TLS. |
+| Token replay / code injection | PKCE S256, sealed single-use `state` cookie, `nonce`, RFC 9207 `iss`, 60 s leeway, ID token only from the token endpoint over TLS; one-time code bound to the browser by cookie. |
 | Token from another tenant | Tenant-pinned issuer; `iss` and `tid` must match; multi-tenant authorities refused at save. |
 | Takeover via unverified email (nOAuth) | Identity keyed on `oid`; linking needs local proof or admin expectation + verified domain + `xms_edov`; SSO path never calls email-linking `sync_external_identity`; SSO-only users can't set or recover a password. |
 | First-user super-admin on JIT | The rule never runs on the SSO path; a test proves an empty-DB SSO sign-in gets no super admin. |
@@ -308,8 +323,8 @@ users. Its own tickets after Phase 1 ships.
   GoTrue's built-in Azure provider rejected.
 - **C2 (Chris, 2026-12-04): OIDC first, SCIM later** (Phase 2 of this spec).
 - **C3 (Chris, 2026-12-04): Catalyst UI and Foundry in v1**, Foundry via the shared Catalyst login.
-- **C4 (Chris, 2026-12-04): mappings never grant super admin.** A mapping to a group whose role or
-  overrides grant `super_admin` is refused (`409 mapping_escalation`); super admin is manual only.
+- **C4 (Chris, 2026-12-04): mappings never grant super admin** (nor user-management rights, §7
+  ceiling); refused with `409 mapping_escalation`; super admin is manual only.
 - **C5 (Chris, 2026-12-04): no MFA proof → refused** when the provider has `require_mfa` on
   (`mfa_missing`); no fallback, since Catalyst has no local second factor.
 - **C6 (Chris, 2026-12-04): Entra-created users have no local password.** Set Password,
@@ -326,9 +341,10 @@ users. Its own tickets after Phase 1 ships.
   Foundry BFF refresh paths.
 - **C11 (Chris, 2026-12-04): seeded app roles mirror the seeded GBAC roles**:
   `Catalyst.DataEngineer`, `Catalyst.BusinessAnalyst`, `Catalyst.DataScientist`, `Catalyst.Viewer`,
-  each mapped to the GBAC group carrying that role (created if absent); `Catalyst.PlatformAdmin` →
-  Platform Administrators only if that group grants no `super_admin` (the §7 ceiling refuses it
-  otherwise). Seeded as editable mappings when a provider is first created.
+  each mapped to the existing GBAC group carrying that role (Data Engineers, Business Analysts,
+  Data Scientists, Viewers; skipped if absent). `Catalyst.PlatformAdmin` is **not** seeded: Platform
+  Administrators is the super-admin group and the §7 ceiling refuses it. Seeded as editable mappings
+  when the first provider is created.
 
 ## 15. Tickets (Phase 1)
 
