@@ -59,8 +59,13 @@ def prepare(path: Path, season: int) -> pl.DataFrame:
     """
     df = pl.read_parquet(path)
     aware = [c for c, t in df.schema.items() if isinstance(t, pl.Datetime) and t.time_zone]
+    # All-null columns read as polars Null, which Iceberg cannot store (the
+    # ingest 500s). Seen with car_data.drs: DRS was abolished for 2026, so the
+    # column is empty all season. OpenF1's empty fields are numeric elsewhere.
+    empty = [c for c, t in df.schema.items() if t == pl.Null]
     return df.with_columns(
         *[pl.col(c).dt.convert_time_zone("UTC").dt.replace_time_zone(None) for c in aware],
+        *[pl.col(c).cast(pl.Int64) for c in empty],
         pl.lit(season, dtype=pl.Int32).alias("season"),
     )
 
