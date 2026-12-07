@@ -517,7 +517,7 @@ query on the same engine will time out again; change the query or the engine.
 ```bash
 curl -s -X POST "$CATALYST_API_URL/query/sql" \
   -H "X-API-Key: $CATALYST_API_KEY" -H "Content-Type: application/json" \
-  -d '{"sql": "SELECT vendorid, COUNT(*) FROM nyc.taxi.yellowcab2022 GROUP BY 1", "engine": "datafusion"}'
+  -d '{"sql": "SELECT vendor_id, COUNT(*) FROM nyc.tlc_raw.yellow_trips GROUP BY 1", "engine": "datafusion"}'
 ```
 
 ### Direct DataFusion HTTP path with an API key
@@ -542,7 +542,7 @@ resp = requests.post(
     f"{FLIGHT_URL}/query",
     headers={"X-API-Key": os.environ["CATALYST_API_KEY"]},
     json={
-        "sql": "SELECT vendorid, COUNT(*) AS n FROM nyc.taxi.yellowcab2022 GROUP BY 1",
+        "sql": "SELECT vendor_id, COUNT(*) AS n FROM nyc.tlc_raw.yellow_trips GROUP BY 1",
         "max_rows": 100_000,
     },
     timeout=130,  # slightly above the 110 s server deadline
