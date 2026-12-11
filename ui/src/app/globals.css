@@ -7,77 +7,14 @@
  * and run `npm run build`; never edit catalyst-tokens.css directly.
  */
 @import "../styles/catalyst-tokens.css";
+/*
+ * Shared Catalyst base layer (border/ring tokens, body type, ambient
+ * background, glow utilities, themed scrollbars) — also worn by Foundry.
+ */
+@import "../../../packages/ui/styles/base.css";
 
 /* Scan the shared component library for Tailwind classes (monorepo source package) */
 @source "../../../packages/ui/src";
-
-@custom-variant dark (&:is(.dark *));
-@custom-variant tokyo-night (&:is(.tokyo-night *));
-
-@layer base {
-  * {
-    @apply border-border outline-ring/50;
-  }
-  body {
-    @apply bg-background text-foreground;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    letter-spacing: 0.01em;
-  }
-}
-
-/* ═══ Rehoboam Ambient Background — the void breathes ═══ */
-.dark body,
-.tokyo-night body {
-  background-image:
-    radial-gradient(ellipse 80% 60% at 50% -10%, rgba(79, 195, 247, 0.04) 0%, transparent 60%),
-    radial-gradient(ellipse 60% 40% at 80% 100%, rgba(79, 195, 247, 0.02) 0%, transparent 50%);
-}
-
-.tokyo-night body {
-  background-image:
-    radial-gradient(ellipse 80% 60% at 50% -10%, rgba(122, 162, 247, 0.04) 0%, transparent 60%),
-    radial-gradient(ellipse 60% 40% at 80% 100%, rgba(122, 162, 247, 0.02) 0%, transparent 50%);
-}
-
-/* ═══ Rehoboam Glow Utilities ═══ */
-.glow-border {
-  border-color: var(--primary);
-  box-shadow: var(--glow-sm);
-}
-
-.glow-text {
-  text-shadow: 0 0 12px var(--glow-color);
-}
-
-/* ═══ Scrollbar — data stream indicator ═══ */
-.dark,
-.tokyo-night {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(79, 195, 247, 0.2) transparent;
-}
-
-.dark ::-webkit-scrollbar,
-.tokyo-night ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.dark ::-webkit-scrollbar-track,
-.tokyo-night ::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.dark ::-webkit-scrollbar-thumb,
-.tokyo-night ::-webkit-scrollbar-thumb {
-  background: rgba(79, 195, 247, 0.2);
-  border-radius: 3px;
-}
-
-.dark ::-webkit-scrollbar-thumb:hover,
-.tokyo-night ::-webkit-scrollbar-thumb:hover {
-  background: rgba(79, 195, 247, 0.4);
-}
 
 /* React Grid Layout - Resize Handle Styles */
 .react-grid-item > .react-resizable-handle {

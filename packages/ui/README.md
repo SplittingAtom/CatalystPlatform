@@ -19,7 +19,8 @@ Spec: Hadron WS "Design System — Tokens & Theming Across the Catalyst Family"
 | `PageHeader` | Title + description + right-aligned actions. |
 | `EmptyState` | Icon/title/description/action empty placeholder. |
 | `StatusDot` | Semantic status indicator (`success/warning/error/info/neutral`, optional pulse) using the `status.*` tokens. |
-| `Tile` | Metric tile chrome for dashboards and landing-page cluster tiles. |
+| `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter` | The Catalyst panel surface (shadcn Card, Rehoboam hover-glow). Use for every tile, panel and pane in both apps; Catalyst's `@/components/ui/card` re-exports these. `CARD_HOVER` is the hover class string for custom surfaces. |
+| `Tile` | Metric tile chrome for dashboards and landing-page cluster tiles (Card surface and hover, tighter padding). |
 | `DataTable` | Lightweight typed table (columns/rows/rowKey, optional row click and empty slot). |
 | `cn` | clsx + tailwind-merge class combiner. |
 
@@ -31,6 +32,12 @@ This is a **source package** — no build step. Consumers must:
 2. Add `transpilePackages: ["@catalyst/ui"]` in `next.config.ts`.
 3. Let Tailwind scan it: `@source "../../../packages/ui/src";` in the app
    stylesheet (v4 CSS-first config).
+4. Import the shared base layer **after** `tailwindcss` and the tokens bundle:
+   `@import "../../../packages/ui/styles/base.css";`. It sets token borders
+   and focus rings (Tailwind v4 otherwise draws `border` in currentColor),
+   body type, the `dark`/`tokyo-night` variants, the ambient background,
+   `.glow-border`/`.glow-text`/`.glow-hover`, and themed scrollbars. Keep
+   app-specific rules in the app's own globals.css.
 
 ## Development
 
