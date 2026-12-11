@@ -24,8 +24,10 @@ the schema, because a wrong name is a generic 400/500.
 
 ## Profiling a table (measured)
 
-- DuckDB: `SUMMARIZE (SELECT c1, c2 FROM c.n.t)` (pin `engine: "duckdb"`; DataFusion fails).
-  Bound it on big tables with a partition filter, or use the table-profiler skill.
+- DuckDB: `SUMMARIZE (SELECT c1, c2 FROM c.n.t WHERE <partition filter> LIMIT 2000000000)` (pin
+  `engine: "duckdb"`; DataFusion fails). The `LIMIT` before `)` keeps pushdown: without it,
+  one month of the 201M-row table took 77 s, with it 2.6 s (measured). For a whole table, use the
+  table-profiler skill.
 - Portable: one aggregate pass with named columns:
   ```sql
   SELECT count(fare_amount)                          AS non_null,

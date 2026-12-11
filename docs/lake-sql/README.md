@@ -55,6 +55,8 @@ conjunct breaks that rule, the scan reads the whole table:
 - Keep non-pushable rules (`a > b`, functions, casts) out of the first WHERE. Either put them
   inside aggregates as `CASE`, or end the pushable inner query with
   `LIMIT 2000000000` before an outer `WHERE` (70 s → 0.3–2.3 s).
+- A WHERE inside parentheses (derived table, `SUMMARIZE (…)`) needs `GROUP BY`, `ORDER BY` or
+  `LIMIT 2000000000` before the `)`, or pushdown is lost (77 s → 0.7 s).
 
 ### 5. Joins: DataFusion for anything big; DuckDB only with filters in `ON`
 On DuckDB, **any `WHERE` in a multi-table query is an HTTP 500**, and every joined table is loaded

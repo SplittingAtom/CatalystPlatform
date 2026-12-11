@@ -73,6 +73,7 @@ Pushdown outcomes, measured live:
 | any `::`/`CAST`, function, arithmetic, column-vs-column conjunct | whole clause not pushed |
 | `count(x) FILTER (WHERE …)` before the main `WHERE` | captured first, not pushed (74 s) |
 | inner `WHERE` followed by an outer `WHERE` with no clause keyword between | not pushed (70 s) |
+| WHERE inside a derived table / `SUMMARIZE (…)` that runs straight into `)` | not pushed (77 s); add `LIMIT 2000000000` before `)` (0.7 s) |
 | timestamp column `>= '2025-06-15'` or `'2025-06-15 00:00:00'` | **HTTP 500** |
 | alias-qualified `t.col = …` | **HTTP 500** |
 | upper-case column name in the WHERE | **HTTP 500** |

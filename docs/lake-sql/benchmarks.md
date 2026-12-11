@@ -19,6 +19,7 @@
   | BI 2 | `cases_bi2.py` | BI 1 remainder with the corrected forms; small-table engine choice |
   | Types | `cases_types.py`, `cases_gold_df.py` | Unsigned columns; why gold tables fail on DataFusion |
   | Docs | `cases_docverify.py` | Every SQL example in these docs, run verbatim |
+  | Skill | `cases_skill.py`, `cases_skill2.py` | Every recipe in the `lake-sql` skill, run verbatim; parenthesised-WHERE trap |
 
 - **Principal:** `claude@splittingatom.com` (role `user`, so Shield applies as it does to agents).
   It is the only principal with a query rate-limit override; any other account is held to
@@ -114,7 +115,11 @@ headline numbers are quoted in the topic pages:
    CTEs" rule.
 8. **BI 2:** re-ran the remaining BI cases with the corrected forms. Gold tables were 30–60×
    faster than bronze, but DataFusion couldn't read the `nyc.tlc` gold tables (UInt64, CAT-322).
-9. **Docs verification:** every example was run verbatim. The DuckDB orphan check OOM-killed a
+9. **Skill verification:** running the rewritten `lake-sql` skill's recipes verbatim showed that
+   a WHERE inside parentheses also loses pushdown when it runs straight into `)` (77 s). A
+   `LIMIT 2000000000` before the `)` fixes it (0.7–2.6 s), so the LIMIT rule now covers every
+   parenthesised WHERE.
+10. **Docs verification:** every example was run verbatim. The DuckDB orphan check OOM-killed a
    pod, which became an explicit "DataFusion only" rule and a failure signature.
 
 ## Re-running
