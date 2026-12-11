@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Boxes, Plug, FileText, FolderGit2, Moon, Sun, Trash2, RefreshCw, Cpu } from "lucide-react";
-import { StatusDot, Sparkline, useToast } from "@catalyst/ui";
+import { Card, CardContent, StatusDot, Sparkline, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
@@ -84,82 +84,84 @@ export default function RuntimesPage() {
         ))}
       </div>
 
-      <div className="glow-hover rounded-lg border bg-card p-4">
-        {visible === null ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : visible.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {tab === "all" ? "No Runtimes. Provision one from a project."
-              : `No ${tab} Runtimes.`}
-          </p>
-        ) : (
-          <ul className="divide-y">
-            {visible.map((i) => {
-              const canAct = isAdmin || i.mine !== false;
-              const ref = splitProjectRef(i.projectRef);
-              return (
-                <li key={i.id} className="py-2 text-sm">
-                  <div className="flex items-center gap-2">
-                    <StatusDot status={dot(i.status)} />
-                    <span className="font-medium">{i.name}</span>
-                    <span className="text-xs text-muted-foreground">{i.container}</span>
-                    {(i.cpus || i.memoryMb) && (
-                      <span className="text-xs text-muted-foreground">
-                        {i.cpus} vCPU · {i.memoryMb ? Math.round(i.memoryMb / 1024) : "?"} GiB
-                      </span>
-                    )}
-                    {i.packageName && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.packageName}</span>}
-                    {i.status === "stopped" && i.statusMessage?.includes("idle") && (
-                      <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.statusMessage}>auto-hibernated</span>
-                    )}
-                    {i.createdAt && <span className="text-xs text-muted-foreground" title={i.createdAt}>· up {ageFrom(i.createdAt)}</span>}
-                    {i.mine === false && (
-                      <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5"
-                        title="Provisioned by another member">{i.ownerName || "teammate"}</span>
-                    )}
-                    {i.status === "ready" && canAct && <GitBadge id={i.id} />}
-                    {i.status === "ready" && <MiniSparks id={i.id} />}
-                    <div className="ml-auto flex items-center gap-1">
-                      {canAct && (
-                        <>
-                          <button onClick={() => setLogsFor(i)} title="Logs" className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
-                          {i.status === "ready" && (
-                            <button onClick={() => connect(i.id)} title="Connect" className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
-                          )}
-                          {RUNNING.has(i.status) ? (
-                            // Applications refuse hibernate (compute 409s) — hide it.
-                            i.type !== "application" && (
-                              <button onClick={() => act(wlHibernate(i.id), "Hibernated")} title="Hibernate" className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
-                            )
-                          ) : (
-                            <button onClick={() => act(wlResume(i.id), "Resuming")} title="Start" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
-                          )}
-                          <button onClick={() => { if (window.confirm(`Delete Runtime "${i.name}"?`)) act(wlDelete(i.id), "Deleted"); }}
-                            title="Delete" className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
-                        </>
+      <Card>
+        <CardContent>
+          {visible === null ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : visible.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {tab === "all" ? "No Runtimes. Provision one from a project."
+                : `No ${tab} Runtimes.`}
+            </p>
+          ) : (
+            <ul className="divide-y">
+              {visible.map((i) => {
+                const canAct = isAdmin || i.mine !== false;
+                const ref = splitProjectRef(i.projectRef);
+                return (
+                  <li key={i.id} className="py-2 text-sm">
+                    <div className="flex items-center gap-2">
+                      <StatusDot status={dot(i.status)} />
+                      <span className="font-medium">{i.name}</span>
+                      <span className="text-xs text-muted-foreground">{i.container}</span>
+                      {(i.cpus || i.memoryMb) && (
+                        <span className="text-xs text-muted-foreground">
+                          {i.cpus} vCPU · {i.memoryMb ? Math.round(i.memoryMb / 1024) : "?"} GiB
+                        </span>
+                      )}
+                      {i.packageName && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Package bundle">{i.packageName}</span>}
+                      {i.status === "stopped" && i.statusMessage?.includes("idle") && (
+                        <span className="text-xs text-amber-500 border border-amber-500/40 rounded px-1.5" title={i.statusMessage}>auto-hibernated</span>
+                      )}
+                      {i.createdAt && <span className="text-xs text-muted-foreground" title={i.createdAt}>· up {ageFrom(i.createdAt)}</span>}
+                      {i.mine === false && (
+                        <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5"
+                          title="Provisioned by another member">{i.ownerName || "teammate"}</span>
+                      )}
+                      {i.status === "ready" && canAct && <GitBadge id={i.id} />}
+                      {i.status === "ready" && <MiniSparks id={i.id} />}
+                      <div className="ml-auto flex items-center gap-1">
+                        {canAct && (
+                          <>
+                            <button onClick={() => setLogsFor(i)} title="Logs" className="p-1.5 rounded hover:bg-secondary"><FileText className="h-4 w-4" /></button>
+                            {i.status === "ready" && (
+                              <button onClick={() => connect(i.id)} title="Connect" className="p-1.5 rounded hover:bg-secondary"><Plug className="h-4 w-4" /></button>
+                            )}
+                            {RUNNING.has(i.status) ? (
+                              // Applications refuse hibernate (compute 409s) — hide it.
+                              i.type !== "application" && (
+                                <button onClick={() => act(wlHibernate(i.id), "Hibernated")} title="Hibernate" className="p-1.5 rounded hover:bg-secondary"><Moon className="h-4 w-4" /></button>
+                              )
+                            ) : (
+                              <button onClick={() => act(wlResume(i.id), "Resuming")} title="Start" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
+                            )}
+                            <button onClick={() => { if (window.confirm(`Delete Runtime "${i.name}"?`)) act(wlDelete(i.id), "Deleted"); }}
+                              title="Delete" className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {/* Second line: the Workspace and Project this Runtime belongs to. */}
+                    <div className="flex items-center gap-1.5 pl-6 mt-0.5 text-xs text-muted-foreground">
+                      <FolderGit2 className="h-3.5 w-3.5" />
+                      {ref.workspace && ref.project ? (
+                        <a href={`/projects/${encodeURIComponent(ref.workspace)}/${encodeURIComponent(ref.project)}`}
+                          className="hover:text-primary hover:underline">
+                          <span className="font-medium">{ref.workspace}</span>
+                          <span className="mx-1">/</span>
+                          <span>{ref.project}</span>
+                        </a>
+                      ) : (
+                        <span>no project association</span>
                       )}
                     </div>
-                  </div>
-                  {/* Second line: the Workspace and Project this Runtime belongs to. */}
-                  <div className="flex items-center gap-1.5 pl-6 mt-0.5 text-xs text-muted-foreground">
-                    <FolderGit2 className="h-3.5 w-3.5" />
-                    {ref.workspace && ref.project ? (
-                      <a href={`/projects/${encodeURIComponent(ref.workspace)}/${encodeURIComponent(ref.project)}`}
-                        className="hover:text-primary hover:underline">
-                        <span className="font-medium">{ref.workspace}</span>
-                        <span className="mx-1">/</span>
-                        <span>{ref.project}</span>
-                      </a>
-                    ) : (
-                      <span>no project association</span>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
       {isAdmin && <AdminReaperPanel onActed={load} />}
       {logsFor && <LogViewerModal runtimeId={logsFor.id} name={logsFor.name} onClose={() => setLogsFor(null)} />}
     </SettingsShell>

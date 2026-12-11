@@ -9,7 +9,7 @@ import {
   ArrowRight, Bot, Eye, FlaskConical, Plus, Power, PowerOff,
   Radio, Send, Trash2, Workflow, X, Filter,
 } from "lucide-react";
-import { EmptyState, StatusDot, useToast } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, DIALOG_OVERLAY, EmptyState, StatusDot, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
   armReaction, createReaction, deleteReaction, disarmReaction, dryRunReaction,
@@ -243,21 +243,29 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
       />
 
       <div className="space-y-4">
-        <div className="rounded-lg border bg-card p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <Workflow className="h-4 w-4 text-primary" />
-            <span className="font-semibold">{editingId ? "Edit reaction" : "New reaction"}</span>
-            {editingStatus && <StatusDot status={reactionDot(editingStatus)} label={editingStatus} />}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Name">
-              <input value={form.name} onChange={(e) => set("name", e.target.value)} className={INPUT} placeholder="Auto-Profiler" />
-            </Field>
-            <Field label="Description">
-              <input value={form.description} onChange={(e) => set("description", e.target.value)} className={INPUT} placeholder="what does this reaction do?" />
-            </Field>
-          </div>
-        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Workflow className="h-4 w-4 text-primary" />
+              {editingId ? "Edit reaction" : "New reaction"}
+            </CardTitle>
+            {editingStatus && (
+              <CardAction>
+                <StatusDot status={reactionDot(editingStatus)} label={editingStatus} />
+              </CardAction>
+            )}
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Name">
+                <input value={form.name} onChange={(e) => set("name", e.target.value)} className={INPUT} placeholder="Auto-Profiler" />
+              </Field>
+              <Field label="Description">
+                <input value={form.description} onChange={(e) => set("description", e.target.value)} className={INPUT} placeholder="what does this reaction do?" />
+              </Field>
+            </div>
+          </CardContent>
+        </Card>
 
         <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
           <NodeCard title="Event source" icon={Radio}>
@@ -367,12 +375,16 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
 
 function NodeCard({ title, icon: Icon, children }: { title: string; icon: typeof Radio; children: ReactNode }) {
   return (
-    <div className="rounded-lg border bg-card p-3 w-64 flex-shrink-0 space-y-2.5">
-      <div className="flex items-center gap-1.5 text-sm font-semibold">
-        <Icon className="h-4 w-4 text-primary" /> {title}
-      </div>
-      {children}
-    </div>
+    <Card className="py-4 gap-3 w-64 flex-shrink-0">
+      <CardHeader className="px-4">
+        <CardTitle className="flex items-center gap-1.5 text-sm">
+          <Icon className="h-4 w-4 text-primary" /> {title}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="px-4 space-y-2.5">
+        {children}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -399,7 +411,7 @@ function ReactionList({ reactions, editingId, onSelect, onNew, onArm, onDisarm, 
   onDelete: (id: string) => void;
 }) {
   return (
-    <div className="rounded-lg border bg-card overflow-hidden flex flex-col">
+    <Card className="py-0 gap-0 overflow-hidden">
       <div className="flex items-center gap-2 px-3 py-2 border-b">
         <span className="text-sm font-medium">Reactions</span>
         <button onClick={onNew} className="ml-auto inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary">
@@ -444,15 +456,14 @@ function ReactionList({ reactions, editingId, onSelect, onNew, onArm, onDisarm, 
           ))}
         </ul>
       )}
-    </div>
+    </Card>
   );
 }
 
 function DryRunDrawer({ result, onClose, onArm }: { result: DryRunResult; onClose: () => void; onArm: () => void }) {
   return (
-    <div className="fixed inset-0 z-50">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="absolute inset-y-0 right-0 w-full max-w-lg bg-card border-l shadow-lg flex flex-col">
+    <div className={DIALOG_OVERLAY} onClick={onClose}>
+      <div className="absolute inset-y-0 right-0 w-full max-w-lg bg-card border-l shadow-lg flex flex-col" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 p-3 border-b">
           <FlaskConical className="h-4 w-4 text-primary" />
           <span className="font-semibold truncate">Dry run — {result.reaction_name}</span>

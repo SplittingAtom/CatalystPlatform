@@ -64,3 +64,33 @@ describe("Tile hover matches Catalyst cards (CAT-316)", () => {
     expect(out).not.toContain("glow-hover");
   });
 });
+
+describe("Dialog surface constants match Catalyst's DialogContent/DialogOverlay (CAT-317)", () => {
+  test("DIALOG_OVERLAY dims and blurs like Catalyst", async () => {
+    const { DIALOG_OVERLAY } = await import("../src/index");
+    expect(DIALOG_OVERLAY).toBe("fixed inset-0 z-50 bg-black/60 backdrop-blur-sm");
+  });
+
+  test("DIALOG_SURFACE is the card surface with the static 40px glow (no hover)", async () => {
+    const { DIALOG_SURFACE } = await import("../src/index");
+    expect(DIALOG_SURFACE).toBe(
+      "bg-card text-card-foreground rounded-lg border border-border shadow-[0_0_40px_var(--glow-color)]"
+    );
+    expect(DIALOG_SURFACE).not.toContain("hover:");
+  });
+});
+
+describe("CardTitle heading level (CAT-317)", () => {
+  test("defaults to a div, exactly like Catalyst's shadcn CardTitle", () => {
+    expect(html(<CardTitle>T</CardTitle>)).toBe(
+      '<div data-slot="card-title" class="leading-none font-semibold tracking-wide">T</div>'
+    );
+  });
+
+  test("renders a semantic heading via `as`, keeping slot and classes", () => {
+    expect(html(<CardTitle as="h2" className="flex">T</CardTitle>)).toBe(
+      '<h2 data-slot="card-title" class="leading-none font-semibold tracking-wide flex">T</h2>'
+    );
+    expect(html(<CardTitle as="h3">T</CardTitle>)).toMatch(/^<h3 data-slot="card-title"/);
+  });
+});

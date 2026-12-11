@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Puzzle } from "lucide-react";
 import { AgentsSubnav } from "@/components/agents/agents-subnav";
-import { PageHeader, useToast } from "@catalyst/ui";
+import { Card, CardContent, PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { SkillEditor, type SkillDraft } from "@/components/agents/skill-editor";
 import { SkillList, isSkillEditable } from "@/components/agents/skill-list";
@@ -193,10 +193,12 @@ export default function AgentSkillsPage() {
   if (!authed) {
     return (
       <AppNav active="agents">
-        <div className="rounded-lg border bg-card p-8 text-center max-w-md mx-auto">
-          <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
-          <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
-        </div>
+        <Card className="max-w-md mx-auto text-center">
+          <CardContent>
+            <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
+            <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
+          </CardContent>
+        </Card>
       </AppNav>
     );
   }

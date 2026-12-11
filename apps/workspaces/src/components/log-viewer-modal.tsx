@@ -1,6 +1,7 @@
 "use client";
 
 import { FileText, X } from "lucide-react";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn } from "@catalyst/ui";
 import { LogViewer } from "./log-viewer";
 
 /**
@@ -10,8 +11,8 @@ import { LogViewer } from "./log-viewer";
 export function LogViewerModal({ runtimeId, name, onClose }:
   { runtimeId: string; name: string; onClose: () => void }) {
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-4xl h-[85vh] flex flex-col">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-4xl h-[85vh] flex flex-col")}>
         <div className="flex items-center gap-2 p-3 border-b shrink-0">
           <FileText className="h-4 w-4 text-primary" />
           <span className="font-semibold">Logs — {name}</span>

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowUpCircle, Rocket, X } from "lucide-react";
-import { EmptyState, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, EmptyState, cn, useToast } from "@catalyst/ui";
 import {
   deleteServedModel, getServedModel, promoteDeployment,
   type ServedModel, type ServingVersion,
@@ -118,8 +118,8 @@ function PromoteDialog({ owner, repo, model, onClose, onDone }: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-md">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-md")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <ArrowUpCircle className="h-4 w-4 text-primary" />
           <span className="font-semibold">Promote — {model.name}</span>

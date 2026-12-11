@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Card, CardContent } from "@catalyst/ui";
 import {
   BookOpen, Boxes, Box, GitBranch, LayoutGrid, Package, Server, HardDrive,
   Settings as SettingsIcon, Sparkles, Zap,
@@ -48,18 +49,20 @@ export default function LandingPage() {
   if (authed === false) {
     return (
       <AppNav active="workspaces">
-        <div className="rounded-lg border bg-card p-8 text-center max-w-md mx-auto">
-          <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
-          <p className="text-sm text-muted-foreground mt-2">
-            Foundry uses your Catalyst session. Sign in to the Data Lake, then return here.
-          </p>
-          <a
-            href={catalystLoginUrl()}
-            className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium"
-          >
-            Go to sign in
-          </a>
-        </div>
+        <Card className="max-w-md mx-auto text-center">
+          <CardContent>
+            <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
+            <p className="text-sm text-muted-foreground mt-2">
+              Foundry uses your Catalyst session. Sign in to the Data Lake, then return here.
+            </p>
+            <a
+              href={catalystLoginUrl()}
+              className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium"
+            >
+              Go to sign in
+            </a>
+          </CardContent>
+        </Card>
       </AppNav>
     );
   }

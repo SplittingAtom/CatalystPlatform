@@ -5,7 +5,7 @@ import { usePolling } from "@/lib/use-polling";
 import { Plus, Cpu, FileText, X, RefreshCw, Database, Braces, Lock } from "lucide-react";
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
-import { EmptyState, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useToast } from "@catalyst/ui";
 import {
   connectUrl, deleteWorkload, getContainers, getInjectedEnv, getServedModels,
   getWorkloadQuota, getWorkloads, getLakeSchema, getLakeTables,
@@ -101,8 +101,8 @@ function LakeAccessModal({ workload, onClose }: { workload: Workload; onClose: (
     : (slug.includes("jupyter") || slug.includes("marimo")) ? python : shell;
   const copy = () => { navigator.clipboard?.writeText(snippet); };
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-xl">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-xl")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <Database className="h-4 w-4 text-primary" />
           <span className="font-semibold">Lake access — {workload.name}</span>
@@ -157,8 +157,8 @@ function EnvInjectedModal({ owner, repo, workload, onClose }:
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[85vh] flex flex-col">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-2xl max-h-[85vh] flex flex-col")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <Braces className="h-4 w-4 text-primary" />
           <span className="font-semibold">Environment — {workload.name}</span>
@@ -329,58 +329,61 @@ export function WorkloadsSection({ owner, repo, onError }:
   };
 
   return (
-    <div className="glow-hover rounded-lg border bg-card p-4">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-lg font-semibold flex items-center gap-2">
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2" className="flex items-center gap-2 text-lg">
           <Cpu className="h-5 w-5 text-primary" /> Workloads
-        </h2>
-        {tab === "model" ? (
-          <button onClick={() => setDeployOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-            <Plus className="h-4 w-4" /> Deploy Model
-          </button>
-        ) : (
-          <button onClick={() => setDialog({})}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-            <Plus className="h-4 w-4" /> New Workload
-          </button>
-        )}
-      </div>
+        </CardTitle>
+        <CardAction>
+          {tab === "model" ? (
+            <button onClick={() => setDeployOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+              <Plus className="h-4 w-4" /> Deploy Model
+            </button>
+          ) : (
+            <button onClick={() => setDialog({})}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+              <Plus className="h-4 w-4" /> New Workload
+            </button>
+          )}
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        <WorkloadTabs counts={counts} active={tab} onChange={setTab}
+          modelCount={models === null ? null : models.length} />
 
-      <WorkloadTabs counts={counts} active={tab} onChange={setTab}
-        modelCount={models === null ? null : models.length} />
-
-      <div className="pt-3">
-        {tab === "model" ? (
-          <ModelsGrid owner={owner} repo={repo} models={models}
-            onRefresh={loadModels} onDeploy={() => setDeployOpen(true)} onError={onError} />
-        ) : workloads === null ? (
-          <p className="text-sm text-muted-foreground">Loading Workloads…</p>
-        ) : shown.length === 0 ? (
-          <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
-            description={typeCard.blurb}
-            action={
-              <button onClick={() => setDialog({})}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-                <Plus className="h-4 w-4" /> New Workload
-              </button>
-            } />
-        ) : (
-          /* 3 columns >=1280px, 2 at 900-1279, 1 below — never 4, so tiles
-             stay near-square. Grid stretch gives row-mates equal heights. */
-          <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
-            {shown.map((w) => (
-              <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions}
-                pause={{
-                  enabled: quota?.pause.enabled ?? false,
-                  maxMinutes: quota?.pause.max_minutes ?? 0,
-                  containerSupports: !(w.containerId && noPauseContainers.has(w.containerId)),
-                }}
-                star={<StarToggle type="workload" id={w.id} name={w.name} size="sm" />} />
-            ))}
-          </div>
-        )}
-      </div>
+        <div className="pt-3">
+          {tab === "model" ? (
+            <ModelsGrid owner={owner} repo={repo} models={models}
+              onRefresh={loadModels} onDeploy={() => setDeployOpen(true)} onError={onError} />
+          ) : workloads === null ? (
+            <p className="text-sm text-muted-foreground">Loading Workloads…</p>
+          ) : shown.length === 0 ? (
+            <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
+              description={typeCard.blurb}
+              action={
+                <button onClick={() => setDialog({})}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+                  <Plus className="h-4 w-4" /> New Workload
+                </button>
+              } />
+          ) : (
+            /* 3 columns >=1280px, 2 at 900-1279, 1 below — never 4, so tiles
+               stay near-square. Grid stretch gives row-mates equal heights. */
+            <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
+              {shown.map((w) => (
+                <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions}
+                  pause={{
+                    enabled: quota?.pause.enabled ?? false,
+                    maxMinutes: quota?.pause.max_minutes ?? 0,
+                    containerSupports: !(w.containerId && noPauseContainers.has(w.containerId)),
+                  }}
+                  star={<StarToggle type="workload" id={w.id} name={w.name} size="sm" />} />
+              ))}
+            </div>
+          )}
+        </div>
+      </CardContent>
       {terminalFor && <WorkloadTerminalModal workload={terminalFor} onClose={() => setTerminalFor(null)} />}
       {sshFor && <SshConnectModal workload={sshFor} onClose={() => setSshFor(null)} />}
       {logsFor && <LogViewerModal runtimeId={logsFor.id} name={logsFor.name} onClose={() => setLogsFor(null)} />}
@@ -399,6 +402,6 @@ export function WorkloadsSection({ owner, repo, onError }:
         <DeployModelDialog owner={owner} repo={repo} runtimes={devRuntimes}
           onClose={() => setDeployOpen(false)} onDeployed={loadModels} />
       )}
-    </div>
+    </Card>
   );
 }

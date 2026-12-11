@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Search, SquareTerminal, X } from "lucide-react";
-import { readTheme } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, readTheme } from "@catalyst/ui";
 import { getTerminalTheme } from "@catalyst/tokens/xterm";
 import { bffWsUrl, getFreshToken } from "@/lib/session";
 import { foundrySplash } from "@/lib/terminal-art";
@@ -127,9 +127,9 @@ export function WorkloadTerminalModal({ workload, onClose }: {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}
       onClick={onClose}>
-      <div className="bg-card border rounded-lg w-full max-w-5xl flex flex-col"
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-5xl flex flex-col")}
         style={{ height: "78vh" }} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 border-b px-4 py-2">
           <h2 className="text-sm font-semibold flex items-center gap-2 min-w-0">

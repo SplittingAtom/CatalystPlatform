@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Database, FolderGit2, GitBranch, HardDrive, Lock, RefreshCw, Server } from "lucide-react";
-import { Tile, useToast } from "@catalyst/ui";
+import { Card, CardContent, CardHeader, CardTitle, Tile, useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import { getGitOverview, type GitOverview, type GitWorkspace } from "@/lib/api";
@@ -74,22 +74,26 @@ export default function GitSettingsPage() {
       </div>
 
       {/* Workspaces with their projects */}
-      <div className="glow-hover rounded-lg border bg-card p-4">
-        <h2 className="text-sm font-semibold mb-2 flex items-center gap-2">
-          <Database className="h-4 w-4 text-primary" /> Workspaces
-        </h2>
-        {data === null ? (
-          <p className="text-sm text-muted-foreground">{error ? "Unavailable." : "Loading…"}</p>
-        ) : data.workspaces.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No Workspaces on the forge.</p>
-        ) : (
-          <ul className="divide-y">
-            {data.workspaces.map((w) => (
-              <WorkspaceRow key={w.name} ws={w} open={open.has(w.name)} onToggle={() => toggle(w.name)} />
-            ))}
-          </ul>
-        )}
-      </div>
+      <Card>
+        <CardHeader>
+          <CardTitle as="h2" className="flex items-center gap-2">
+            <Database className="h-4 w-4 text-primary" /> Workspaces
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {data === null ? (
+            <p className="text-sm text-muted-foreground">{error ? "Unavailable." : "Loading…"}</p>
+          ) : data.workspaces.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No Workspaces on the forge.</p>
+          ) : (
+            <ul className="divide-y">
+              {data.workspaces.map((w) => (
+                <WorkspaceRow key={w.name} ws={w} open={open.has(w.name)} onToggle={() => toggle(w.name)} />
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
     </SettingsShell>
   );
 }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Plug } from "lucide-react";
 import { AgentsSubnav } from "@/components/agents/agents-subnav";
-import { PageHeader, useToast } from "@catalyst/ui";
+import { Card, CardContent, CardHeader, CardTitle, PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { ConnectionList } from "@/components/agents/connection-list";
 import { ConsentPanel } from "@/components/agents/consent-panel";
@@ -156,10 +156,12 @@ export default function AgentConnectionsPage() {
   if (!authed) {
     return (
       <AppNav active="agents">
-        <div className="rounded-lg border bg-card p-8 text-center max-w-md mx-auto">
-          <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
-          <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
-        </div>
+        <Card className="max-w-md mx-auto text-center">
+          <CardContent>
+            <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
+            <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
+          </CardContent>
+        </Card>
       </AppNav>
     );
   }
@@ -185,19 +187,25 @@ export default function AgentConnectionsPage() {
         <div className="space-y-4">
           {registering && <RegisterServerForm busy={busy} canShare={canShare} onSubmit={register} onCancel={() => setRegistering(false)} />}
           {keyFor && (
-            <form className="space-y-3 rounded-lg border bg-card p-4" data-testid="api-key-form" onSubmit={(e) => { e.preventDefault(); void submitKey(); }}>
-              <h2 className="text-base font-semibold">Connect to {keyFor.name} with an API key</h2>
-              <p className="text-xs text-muted-foreground">Stored encrypted; only ever sent to {keyFor.url}. It is never shown again.</p>
-              <div><label htmlFor="mcp-api-key" className="text-xs font-medium">API key</label><input id="mcp-api-key" type="password" autoComplete="off" className="w-full rounded-md border bg-card px-2 py-1.5 text-sm" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></div>
-              <div><label htmlFor="mcp-api-header" className="text-xs font-medium">Sent as</label>
-                <select id="mcp-api-header" className="w-full rounded-md border bg-card px-2 py-1.5 text-sm" value={keyHeader} onChange={(e) => setKeyHeader(e.target.value as "Authorization" | "X-API-Key")}>
-                  <option value="Authorization">Authorization: Bearer …</option>
-                  <option value="X-API-Key">X-API-Key header</option>
-                </select></div>
-              <div className="flex gap-2">
-                <button type="submit" disabled={busy || !apiKey} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-60" data-testid="api-key-submit">Connect</button>
-                <button type="button" disabled={busy} onClick={() => setKeyFor(null)} className="rounded-md border px-3 py-1.5 text-sm">Cancel</button>
-              </div>
+            <form data-testid="api-key-form" onSubmit={(e) => { e.preventDefault(); void submitKey(); }}>
+              <Card>
+                <CardHeader>
+                  <CardTitle><h2 className="text-base font-semibold">Connect to {keyFor.name} with an API key</h2></CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <p className="text-xs text-muted-foreground">Stored encrypted; only ever sent to {keyFor.url}. It is never shown again.</p>
+                  <div><label htmlFor="mcp-api-key" className="text-xs font-medium">API key</label><input id="mcp-api-key" type="password" autoComplete="off" className="w-full rounded-md border bg-card px-2 py-1.5 text-sm" value={apiKey} onChange={(e) => setApiKey(e.target.value)} /></div>
+                  <div><label htmlFor="mcp-api-header" className="text-xs font-medium">Sent as</label>
+                    <select id="mcp-api-header" className="w-full rounded-md border bg-card px-2 py-1.5 text-sm" value={keyHeader} onChange={(e) => setKeyHeader(e.target.value as "Authorization" | "X-API-Key")}>
+                      <option value="Authorization">Authorization: Bearer …</option>
+                      <option value="X-API-Key">X-API-Key header</option>
+                    </select></div>
+                  <div className="flex gap-2">
+                    <button type="submit" disabled={busy || !apiKey} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-60" data-testid="api-key-submit">Connect</button>
+                    <button type="button" disabled={busy} onClick={() => setKeyFor(null)} className="rounded-md border px-3 py-1.5 text-sm">Cancel</button>
+                  </div>
+                </CardContent>
+              </Card>
             </form>
           )}
           {review && <ConsentPanel serverName={review.registration.name} consent={review.consent} busy={busy} onAllow={allow} onCancel={() => setReview(null)} />}

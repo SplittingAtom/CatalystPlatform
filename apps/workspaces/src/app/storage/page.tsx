@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Database, FolderGit2, GitCommit, HardDrive, Lock, LockOpen, Server, SquareTerminal, Trash2, Users } from "lucide-react";
-import { Tile, useToast } from "@catalyst/ui";
+import {
+  Card, CardAction, CardContent, CardHeader, CardTitle, Tile, useToast,
+} from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import { InspectTerminalModal } from "@/components/inspect-terminal-modal";
@@ -132,118 +134,126 @@ export default function StoragePage() {
 
       {/* per-user breakdown */}
       {userRows.length > 0 && (
-        <div className="glow-hover rounded-lg border bg-card p-4">
-          <h2 className="text-sm font-semibold mb-2 flex items-center gap-2">
-            <Users className="h-4 w-4 text-primary" /> Storage by user (live Runtimes)
-          </h2>
-          <ul className="text-sm space-y-1">
-            {userRows.map(([user, gib]) => {
-              const max = userRows[0][1] || 1;
-              return (
-                <li key={user} className="flex items-center gap-2">
-                  <span className="w-32 truncate">{user}</span>
-                  <div className="flex-1 h-2 rounded bg-secondary overflow-hidden">
-                    <div className="h-full bg-primary/60" style={{ width: `${(100 * gib) / max}%` }} />
-                  </div>
-                  <span className="w-16 text-right text-xs text-muted-foreground">{gib} GiB</span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle as="h2" className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-primary" /> Storage by user (live Runtimes)
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ul className="text-sm space-y-1">
+              {userRows.map(([user, gib]) => {
+                const max = userRows[0][1] || 1;
+                return (
+                  <li key={user} className="flex items-center gap-2">
+                    <span className="w-32 truncate">{user}</span>
+                    <div className="flex-1 h-2 rounded bg-secondary overflow-hidden">
+                      <div className="h-full bg-primary/60" style={{ width: `${(100 * gib) / max}%` }} />
+                    </div>
+                    <span className="w-16 text-right text-xs text-muted-foreground">{gib} GiB</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </CardContent>
+        </Card>
       )}
 
       {/* volume list with actions */}
-      <div className="glow-hover rounded-lg border bg-card p-4">
-        <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-semibold flex items-center gap-2">
+      <Card>
+        <CardHeader>
+          <CardTitle as="h2" className="flex items-center gap-2">
             <Database className="h-4 w-4 text-primary" /> Volumes
-          </h2>
+          </CardTitle>
           {(vols ?? []).some((v) => v.orphaned && !v.locked) && (
-            <button onClick={onPurgeAll} disabled={busyNs === "__all__"}
-              title="Hard-delete every orphaned volume now (pinned skipped)"
-              className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs text-status-error hover:bg-secondary disabled:opacity-50">
-              <Trash2 className="h-3.5 w-3.5" /> Clear all orphaned
-            </button>
+            <CardAction>
+              <button onClick={onPurgeAll} disabled={busyNs === "__all__"}
+                title="Hard-delete every orphaned volume now (pinned skipped)"
+                className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs text-status-error hover:bg-secondary disabled:opacity-50">
+                <Trash2 className="h-3.5 w-3.5" /> Clear all orphaned
+              </button>
+            </CardAction>
           )}
-        </div>
-        {vols === null ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : vols.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No volumes.</p>
-        ) : (
-          groupByWorkspace(vols).map(([workspace, group]) => (
-          <div key={workspace} className="mb-3 last:mb-0">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide mt-2 mb-1">
-              <FolderGit2 className="h-3.5 w-3.5" /> {workspace}
-              <span className="font-normal normal-case tracking-normal">
-                · {group.length} volume{group.length === 1 ? "" : "s"} · {group.reduce((s, v) => s + v.storage_gb, 0)} GiB
-              </span>
+        </CardHeader>
+        <CardContent>
+          {vols === null ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : vols.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No volumes.</p>
+          ) : (
+            groupByWorkspace(vols).map(([workspace, group]) => (
+            <div key={workspace} className="mb-3 last:mb-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide mt-2 mb-1">
+                <FolderGit2 className="h-3.5 w-3.5" /> {workspace}
+                <span className="font-normal normal-case tracking-normal">
+                  · {group.length} volume{group.length === 1 ? "" : "s"} · {group.reduce((s, v) => s + v.storage_gb, 0)} GiB
+                </span>
+              </div>
+            <ul className="divide-y">
+              {group.map((v) => (
+                <li key={v.namespace} className="flex items-center gap-2 py-2 text-sm">
+                  <HardDrive className={`h-4 w-4 shrink-0 ${v.orphaned ? "text-status-error" : "text-muted-foreground"}`} />
+                  <span className="font-mono">{v.instance}</span>
+                  {splitProjectRef(v.project_ref).project && (
+                    <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Project">
+                      {splitProjectRef(v.project_ref).project}
+                    </span>
+                  )}
+                  <span className="text-xs text-muted-foreground">{v.storage_gb} GiB · {v.status}</span>
+                  {v.owner_name && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5">{v.owner_name}</span>}
+                  {v.provisioned_at && (
+                    <span className="text-xs text-muted-foreground hidden md:inline" title={`Provisioned ${new Date(v.provisioned_at).toLocaleString()}${v.provisioned_by ? ` by ${v.provisioned_by}` : ""}`}>
+                      since {fmtDate(v.provisioned_at)}
+                    </span>
+                  )}
+                  {v.orphaned && <span className="text-xs text-status-error border border-status-error/40 rounded px-1.5">orphaned</span>}
+                  {v.orphaned && v.locked ? (
+                    <span className="text-xs text-primary border border-primary/40 rounded px-1.5 inline-flex items-center gap-1">
+                      <Lock className="h-3 w-3" /> pinned
+                    </span>
+                  ) : v.orphaned && v.reap_at ? (
+                    <span className="text-xs text-muted-foreground inline-flex items-center gap-1" title={`Auto-deleted ${new Date(v.reap_at).toLocaleString()}`}>
+                      <Clock className="h-3 w-3" /> {reapIn(v.reap_at)}
+                    </span>
+                  ) : null}
+                  <div className="ml-auto flex items-center gap-1">
+                    {(v.orphaned || v.status === "stopped") && v.mine !== false && (
+                      <button onClick={() => setInspecting(v)}
+                        title="Inspect — open a terminal on this volume (git installed) to browse or recover files"
+                        className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-secondary">
+                        <SquareTerminal className="h-3.5 w-3.5" /> Inspect
+                      </button>
+                    )}
+                    {!v.orphaned && v.mine !== false && RUNNING.has(v.status) && v.id && (
+                      <button onClick={() => onCommit(v)} disabled={busyNs === v.namespace}
+                        title="Commit & push project files to the repo"
+                        className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
+                        <GitCommit className="h-3.5 w-3.5" /> Commit &amp; push
+                      </button>
+                    )}
+                    {v.orphaned && v.mine !== false && (
+                      <button onClick={() => onPin(v)} disabled={busyNs === v.namespace}
+                        title={v.locked ? "Unpin — re-arm the reaper" : "Pin — keep this volume (exempt from the reaper)"}
+                        className={`p-1.5 rounded hover:bg-secondary disabled:opacity-50 ${v.locked ? "text-primary" : "text-muted-foreground"}`}>
+                        {v.locked ? <Lock className="h-4 w-4" /> : <LockOpen className="h-4 w-4" />}
+                      </button>
+                    )}
+                    {v.orphaned && v.mine !== false && (
+                      <button onClick={() => onDelete(v)} disabled={busyNs === v.namespace}
+                        title="Delete orphaned volume now"
+                        className="p-1.5 rounded hover:bg-secondary text-status-error disabled:opacity-50">
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
             </div>
-          <ul className="divide-y">
-            {group.map((v) => (
-              <li key={v.namespace} className="flex items-center gap-2 py-2 text-sm">
-                <HardDrive className={`h-4 w-4 shrink-0 ${v.orphaned ? "text-status-error" : "text-muted-foreground"}`} />
-                <span className="font-mono">{v.instance}</span>
-                {splitProjectRef(v.project_ref).project && (
-                  <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5" title="Project">
-                    {splitProjectRef(v.project_ref).project}
-                  </span>
-                )}
-                <span className="text-xs text-muted-foreground">{v.storage_gb} GiB · {v.status}</span>
-                {v.owner_name && <span className="text-xs text-muted-foreground border rounded-full px-2 py-0.5">{v.owner_name}</span>}
-                {v.provisioned_at && (
-                  <span className="text-xs text-muted-foreground hidden md:inline" title={`Provisioned ${new Date(v.provisioned_at).toLocaleString()}${v.provisioned_by ? ` by ${v.provisioned_by}` : ""}`}>
-                    since {fmtDate(v.provisioned_at)}
-                  </span>
-                )}
-                {v.orphaned && <span className="text-xs text-status-error border border-status-error/40 rounded px-1.5">orphaned</span>}
-                {v.orphaned && v.locked ? (
-                  <span className="text-xs text-primary border border-primary/40 rounded px-1.5 inline-flex items-center gap-1">
-                    <Lock className="h-3 w-3" /> pinned
-                  </span>
-                ) : v.orphaned && v.reap_at ? (
-                  <span className="text-xs text-muted-foreground inline-flex items-center gap-1" title={`Auto-deleted ${new Date(v.reap_at).toLocaleString()}`}>
-                    <Clock className="h-3 w-3" /> {reapIn(v.reap_at)}
-                  </span>
-                ) : null}
-                <div className="ml-auto flex items-center gap-1">
-                  {(v.orphaned || v.status === "stopped") && v.mine !== false && (
-                    <button onClick={() => setInspecting(v)}
-                      title="Inspect — open a terminal on this volume (git installed) to browse or recover files"
-                      className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-secondary">
-                      <SquareTerminal className="h-3.5 w-3.5" /> Inspect
-                    </button>
-                  )}
-                  {!v.orphaned && v.mine !== false && RUNNING.has(v.status) && v.id && (
-                    <button onClick={() => onCommit(v)} disabled={busyNs === v.namespace}
-                      title="Commit & push project files to the repo"
-                      className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
-                      <GitCommit className="h-3.5 w-3.5" /> Commit &amp; push
-                    </button>
-                  )}
-                  {v.orphaned && v.mine !== false && (
-                    <button onClick={() => onPin(v)} disabled={busyNs === v.namespace}
-                      title={v.locked ? "Unpin — re-arm the reaper" : "Pin — keep this volume (exempt from the reaper)"}
-                      className={`p-1.5 rounded hover:bg-secondary disabled:opacity-50 ${v.locked ? "text-primary" : "text-muted-foreground"}`}>
-                      {v.locked ? <Lock className="h-4 w-4" /> : <LockOpen className="h-4 w-4" />}
-                    </button>
-                  )}
-                  {v.orphaned && v.mine !== false && (
-                    <button onClick={() => onDelete(v)} disabled={busyNs === v.namespace}
-                      title="Delete orphaned volume now"
-                      className="p-1.5 rounded hover:bg-secondary text-status-error disabled:opacity-50">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-          </div>
-          ))
-        )}
-      </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
 
       {inspecting && (
         <InspectTerminalModal

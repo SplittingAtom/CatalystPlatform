@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, Check, ExternalLink, Loader2, Rocket, TriangleAlert, X,
 } from "lucide-react";
-import { StatusDot, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, StatusDot, cn, useToast } from "@catalyst/ui";
 import {
   createDeployment, createServedModel, createServingKey, createVersionFromForge,
   createVersionFromRuntime, getDeployment, promoteDeployment, uploadServingVersion,
@@ -296,8 +296,8 @@ export function DeployModelDialog({ owner, repo, runtimes, onClose, onDeployed }
       : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[88vh] flex flex-col">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-2xl max-h-[88vh] flex flex-col")}>
         <div className="flex items-center gap-2 p-3 border-b">
           {step !== "source" && !(step === "deploy" && running) && !succeeded && (
             <button onClick={back} title="Back" className="p-1 rounded hover:bg-secondary">

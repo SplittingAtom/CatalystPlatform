@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn } from "@catalyst/ui";
 import { SquareTerminal, X } from "lucide-react";
 import { inspectStatus, startInspect, stopInspect } from "@/lib/api";
 import { bffWsUrl, getFreshToken } from "@/lib/session";
@@ -87,9 +88,9 @@ export function InspectTerminalModal({ namespace, workload, onClose }:
   }, [namespace]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}
       onClick={onClose}>
-      <div className="bg-card border rounded-lg w-full max-w-4xl flex flex-col"
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-4xl flex flex-col")}
         style={{ height: "72vh" }} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b px-4 py-2">
           <h2 className="text-sm font-semibold flex items-center gap-2">

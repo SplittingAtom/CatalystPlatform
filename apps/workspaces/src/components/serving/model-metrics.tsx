@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { Sparkline } from "@catalyst/ui";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle, Sparkline } from "@catalyst/ui";
 import { streamSse } from "@/lib/metrics-stream";
 
 const QUERIES = "model_request_rate,model_latency,model_error_rate";
@@ -61,27 +61,28 @@ export function ModelMetrics({ owner, repo, slug }: {
   if (denied) return null;
 
   return (
-    <section className="border rounded-lg p-4 bg-card">
-      <h2 className="text-sm font-semibold mb-3">Live metrics
-        <span className="ml-2 text-xs text-muted-foreground font-normal">
-          via the platform metrics proxy
-        </span>
-      </h2>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {METRIC_META.map(({ key, label, format }) => {
-          const buf = buffers.current[key] ?? [];
-          const value = latest?.series?.[key]?.value ?? 0;
-          return (
-            <div key={key} className="rounded border p-3">
-              <div className="flex items-baseline justify-between mb-1">
-                <span className="text-xs text-muted-foreground">{label}</span>
-                <span className="text-sm font-mono">{format(value)}</span>
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2">Live metrics</CardTitle>
+        <CardDescription>via the platform metrics proxy</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          {METRIC_META.map(({ key, label, format }) => {
+            const buf = buffers.current[key] ?? [];
+            const value = latest?.series?.[key]?.value ?? 0;
+            return (
+              <div key={key} className="rounded border p-3">
+                <div className="flex items-baseline justify-between mb-1">
+                  <span className="text-xs text-muted-foreground">{label}</span>
+                  <span className="text-sm font-mono">{format(value)}</span>
+                </div>
+                <Sparkline data={buf.length ? buf : [0, 0]} width={220} height={28} />
               </div>
-              <Sparkline data={buf.length ? buf : [0, 0]} width={220} height={28} />
-            </div>
-          );
-        })}
-      </div>
-    </section>
+            );
+          })}
+        </div>
+      </CardContent>
+    </Card>
   );
 }

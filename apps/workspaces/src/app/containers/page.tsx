@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Boxes, Download, Hammer, Pencil, X, RefreshCw } from "lucide-react";
-import { CodeEditor, StatusDot } from "@catalyst/ui";
+import {
+  Card, CardContent, CodeEditor, DIALOG_OVERLAY, DIALOG_SURFACE, StatusDot, cn,
+} from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import { ContainerDetail, type DetailTab } from "@/components/container-detail";
@@ -73,47 +75,49 @@ export default function ContainersPage() {
         })}
       </div>
 
-      <div className="glow-hover rounded-lg border bg-card p-4">
-        {rows === null ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No containers yet — import or build one.</p>
-        ) : (
-          <ul className="divide-y">
-            {(tab === "all" ? rows : rows.filter((c) => supportsType(c, tab))).map((c) => (
-              <li key={c.id}
-                onClick={() => setDetail({ container: c, tab: "overview" })}
-                className="flex items-center gap-3 py-2 text-sm cursor-pointer hover:bg-secondary/40 rounded px-1 -mx-1">
-                <StatusDot status={c.status === "ready" ? "success" : c.status === "failed" ? "error" : "warning"} />
-                <span className="font-medium">{c.name}</span>
-                <span className="text-xs text-muted-foreground">{c.status}</span>
-                {c.active_version_number != null && (
-                  <span className="text-[11px] font-mono rounded-full border px-1.5 py-0.5 text-muted-foreground"
-                    title="Active version · total versions">
-                    v{c.active_version_number} · {c.version_count ?? 1}
-                  </span>
-                )}
-                <span className="flex items-center gap-1" title="Runtime types this Container can be provisioned as">
-                  {(c.supported_types ?? ["development"]).map((t) => (
-                    <span key={t}
-                      className="text-[10px] uppercase tracking-wide rounded-full border px-1.5 py-0.5 text-muted-foreground">
-                      {t}
+      <Card>
+        <CardContent>
+          {rows === null ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No containers yet — import or build one.</p>
+          ) : (
+            <ul className="divide-y">
+              {(tab === "all" ? rows : rows.filter((c) => supportsType(c, tab))).map((c) => (
+                <li key={c.id}
+                  onClick={() => setDetail({ container: c, tab: "overview" })}
+                  className="flex items-center gap-3 py-2 text-sm cursor-pointer hover:bg-secondary/40 rounded px-1 -mx-1">
+                  <StatusDot status={c.status === "ready" ? "success" : c.status === "failed" ? "error" : "warning"} />
+                  <span className="font-medium">{c.name}</span>
+                  <span className="text-xs text-muted-foreground">{c.status}</span>
+                  {c.active_version_number != null && (
+                    <span className="text-[11px] font-mono rounded-full border px-1.5 py-0.5 text-muted-foreground"
+                      title="Active version · total versions">
+                      v{c.active_version_number} · {c.version_count ?? 1}
                     </span>
-                  ))}
-                </span>
-                <span className="ml-auto text-xs font-mono text-muted-foreground truncate max-w-md">{c.image}</span>
-                <button
-                  onClick={(e) => { e.stopPropagation(); setDetail({ container: c, tab: "dockerfile" }); }}
-                  title="Edit Dockerfile & build a new version"
-                  aria-label={`Edit Dockerfile for ${c.name}`}
-                  className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground">
-                  <Pencil className="h-4 w-4" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+                  )}
+                  <span className="flex items-center gap-1" title="Runtime types this Container can be provisioned as">
+                    {(c.supported_types ?? ["development"]).map((t) => (
+                      <span key={t}
+                        className="text-[10px] uppercase tracking-wide rounded-full border px-1.5 py-0.5 text-muted-foreground">
+                        {t}
+                      </span>
+                    ))}
+                  </span>
+                  <span className="ml-auto text-xs font-mono text-muted-foreground truncate max-w-md">{c.image}</span>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setDetail({ container: c, tab: "dockerfile" }); }}
+                    title="Edit Dockerfile & build a new version"
+                    aria-label={`Edit Dockerfile for ${c.name}`}
+                    className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground">
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
 
       {mode && (
         <ContainerDialog mode={mode} onClose={() => setMode(null)} onDone={() => { setMode(null); load(); }} />
@@ -171,8 +175,8 @@ function ContainerDialog({ mode, onClose, onDone }:
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[90vh] flex flex-col">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-2xl max-h-[90vh] flex flex-col")}>
         <div className="flex items-center gap-2 p-3 border-b">
           {mode === "import" ? <Download className="h-4 w-4 text-primary" /> : <Hammer className="h-4 w-4 text-primary" />}
           <span className="font-semibold">{mode === "import" ? "Import a container image" : "Build a container from a Dockerfile"}</span>

@@ -5,7 +5,9 @@ import {
   ArrowLeft, Boxes, Circle, Cpu, FolderGit2, MemoryStick, Plus,
   Settings as SettingsIcon,
 } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import {
+  Card, CardContent, CardHeader, CardTitle, useToast,
+} from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { RailSection, RailStat } from "@/components/left-rail";
 import { SettingsDialog } from "@/components/settings-dialog";
@@ -56,14 +58,16 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
       </a>
 
       <RailSection title="Workspace" icon={<Boxes />}>
-        <div className="rounded-lg border bg-card p-2 space-y-0.5">
-          <div className="px-2 py-1 font-medium truncate" title={org}>{org}</div>
-          <RailStat label="Projects" value={projects?.length ?? "…"} icon={<FolderGit2 />} />
-          <RailStat label="Running" icon={<Circle className="fill-current text-status-success" />}
-            value={<span className="text-status-success">{running}</span>} />
-          <RailStat label="vCPU" value={totCpu} icon={<Cpu />} />
-          <RailStat label="Memory" value={`${Math.round(totMem / 1024)} GiB`} icon={<MemoryStick />} />
-        </div>
+        <Card className="py-2 gap-0">
+          <CardContent className="px-2 space-y-0.5">
+            <div className="px-2 py-1 font-medium truncate" title={org}>{org}</div>
+            <RailStat label="Projects" value={projects?.length ?? "…"} icon={<FolderGit2 />} />
+            <RailStat label="Running" icon={<Circle className="fill-current text-status-success" />}
+              value={<span className="text-status-success">{running}</span>} />
+            <RailStat label="vCPU" value={totCpu} icon={<Cpu />} />
+            <RailStat label="Memory" value={`${Math.round(totMem / 1024)} GiB`} icon={<MemoryStick />} />
+          </CardContent>
+        </Card>
       </RailSection>
 
       <RailSection title="Actions">
@@ -105,9 +109,11 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
         {projects === null ? (
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : projects.length === 0 ? (
-          <div className="rounded-lg border bg-card p-6 text-sm text-muted-foreground">
-            No projects yet — create one to get started.
-          </div>
+          <Card>
+            <CardContent className="text-sm text-muted-foreground">
+              No projects yet — create one to get started.
+            </CardContent>
+          </Card>
         ) : (
           <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(280px,1fr))]">
             {projects.map((p) => (
@@ -132,22 +138,27 @@ function ProjectTile({ org, project: p, instances }: {
   const stopped = inst.filter((i) => i.status === "stopped").length;
 
   return (
-    <a href={`/projects/${org}/${p.name}`}
-      className="glow-hover flex flex-col rounded-lg border bg-card p-3 hover:border-primary/40">
-      <div className="flex items-center gap-2">
-        <FolderGit2 className="h-5 w-5 text-primary shrink-0" />
-        <span className="font-medium truncate" title={p.name}>{p.name}</span>
-        {p.private && <span className="ml-auto text-[10px] text-muted-foreground border rounded px-1.5 shrink-0">private</span>}
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span>{inst.length} Runtime{inst.length === 1 ? "" : "s"}</span>
-        {run > 0 && (
-          <span className="inline-flex items-center gap-1 text-status-success">
-            <Circle className="h-2 w-2 fill-current" /> {run} running
-          </span>
-        )}
-        {stopped > 0 && <span>◐ {stopped} hibernated</span>}
-      </div>
+    <a href={`/projects/${org}/${p.name}`} className="block">
+      <Card className="h-full py-4 gap-3">
+        <CardHeader className="px-4">
+          <CardTitle className="flex items-center gap-2 min-w-0">
+            <FolderGit2 className="h-5 w-5 text-primary shrink-0" />
+            <span className="truncate" title={p.name}>{p.name}</span>
+            {p.private && <span className="ml-auto text-[10px] font-normal text-muted-foreground border rounded px-1.5 shrink-0">private</span>}
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="px-4">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span>{inst.length} Runtime{inst.length === 1 ? "" : "s"}</span>
+            {run > 0 && (
+              <span className="inline-flex items-center gap-1 text-status-success">
+                <Circle className="h-2 w-2 fill-current" /> {run} running
+              </span>
+            )}
+            {stopped > 0 && <span>◐ {stopped} hibernated</span>}
+          </div>
+        </CardContent>
+      </Card>
     </a>
   );
 }

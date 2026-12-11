@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { KeyRound, X } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, useToast } from "@catalyst/ui";
 import {
   getRuntimeSsh, listWorkspaceSshKeys,
   type RuntimeSshInfo, type WorkspaceSshKey,
@@ -40,8 +40,8 @@ export function SshConnectModal({ workload, onClose }: {
   const noKeys = keys !== null && keys.length === 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-xl max-h-[85vh] flex flex-col">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-xl max-h-[85vh] flex flex-col")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <KeyRound className="h-4 w-4 text-primary" />
           <span className="font-semibold">SSH — {workload.name}</span>
