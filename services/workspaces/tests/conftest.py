@@ -113,8 +113,15 @@ def settings():
 
 
 @pytest.fixture
-def app(settings, fake_forgejo, fake_stream, monkeypatch):
-    application = create_app(settings=settings, stream=fake_stream)
+def session_refusals():
+    """subject or GoTrue session id -> refusal reason (FakeIdentityDB.session_refusal)."""
+    return {}
+
+
+@pytest.fixture
+def app(settings, fake_forgejo, fake_stream, session_refusals, monkeypatch):
+    application = create_app(settings=settings, stream=fake_stream,
+                             identity_db=FakeIdentityDB([], refusals=session_refusals))
 
     from app import forgejo
 
@@ -208,8 +215,17 @@ async def _fake_sudo(fake, method, path, sudo, json=None, params=None):
 
 
 class FakeIdentityDB:
-    def __init__(self, users):
+    def __init__(self, users, refusals=None):
         self.users = users
+        self.refusals = refusals if refusals is not None else {}
+        self.session_checks = []
+
+    async def session_refusal(self, subject, gotrue_session_id, sso_enabled=True):
+        self.session_checks.append((subject, gotrue_session_id))
+        self.sso_enabled_seen = sso_enabled
+        if isinstance(self.refusals, Exception):
+            raise self.refusals
+        return self.refusals.get(gotrue_session_id) or self.refusals.get(subject)
 
     async def list_users(self):
         return self.users

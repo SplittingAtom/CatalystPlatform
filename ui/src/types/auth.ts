@@ -71,6 +71,16 @@ export interface UserSummary {
   role_name: string | null;
   group_names: string[];
   created_at: string;
+  /** SSO fields (CAT-297); optional until the backend includes them. */
+  is_idp_managed?: boolean;
+  setup_super_admin?: boolean;
+  /** User listings: display names of linked SSO providers. */
+  sso_providers?: string[];
+  /** User listings: providers with an open admin-expected link not yet used. */
+  sso_link_pending?: string[];
+  /** Group-membership listings only: provider display name managing this row. */
+  added_via?: string | null;
+  managed_by_provider?: string | null;
 }
 
 // Full user details

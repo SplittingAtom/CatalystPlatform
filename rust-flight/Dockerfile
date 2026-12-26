@@ -4,7 +4,8 @@
 # ============================================================================
 # Build Stage
 # ============================================================================
-FROM rustlang/rust:nightly-bookworm AS builder
+# Pinned stable toolchain (reproducible). MSRV: datafusion 54.2 = 1.88, iceberg 0.11 = 1.95.
+FROM rust:1.100.1-bookworm AS builder
 
 WORKDIR /build
 

@@ -1,5 +1,10 @@
 # SAML 2.0 SSO Technical Specification
 
+> **Superseded (2026-12-04).** Entra ID single sign-on is being built over OIDC instead: see
+> [entra-sso-oidc.md](entra-sso-oidc.md) (Hadron spec 6faf6c44, CAT-297..304; CAT-32 was closed for this
+> new direction). SAML stays out of scope. This document is kept for history.
+
+
 **Status:** Proposed
 **Date:** 2026-02-12
 **GitHub Issue:** #67

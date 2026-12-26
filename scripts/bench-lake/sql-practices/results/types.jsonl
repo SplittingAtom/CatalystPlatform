@@ -1,0 +1,2 @@
+{"ts": 1797004244.679301, "case": "types.ctas_unsigned", "variant_engine": "default", "rep": 0, "note": "", "status": 500, "wall_ms": 1042.2, "engine_ms": null, "rows": null, "engine": null, "routed": null, "error": "Failed to create table due to a server error", "sample": null}
+{"ts": 1797004245.014267, "case": "types.df_read_gold_own", "variant_engine": "datafusion", "rep": 0, "note": "", "status": 200, "wall_ms": 334.5, "engine_ms": 224, "rows": 1, "engine": "datafusion", "routed": "explicit", "error": null, "sample": "{\"t\": 4052230}"}

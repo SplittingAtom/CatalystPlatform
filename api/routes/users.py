@@ -201,8 +201,37 @@ def update_user(
             detail="Cannot remove your own super admin status",
         )
 
-    user = auth_repo.update_user(user_id, update, actor_id=current_user.id)
+    if update.group_ids is not None:
+        _refuse_managed_removal(auth_repo, user_id, existing, set(update.group_ids))
+
+    try:
+        user = auth_repo.update_user(user_id, update, actor_id=current_user.id)
+    except Exception as e:
+        if update.is_active is False:
+            raise _deactivation_failed(user_id, e)
+        raise
     return user
+
+
+def _refuse_managed_removal(auth_repo, user_id: UUID, existing: User, keep: set[UUID]) -> None:
+    """409 managed_membership when an update would drop an IdP-managed row (C7)."""
+    removed = {g.id for g in existing.groups} - keep
+    managed = [g for g in existing.groups if g.id in removed and g.added_via]
+    if managed:
+        raise HTTPException(status_code=409, detail={
+            "code": "managed_membership",
+            "message": "This membership is managed by single sign-on; take it over first.",
+            "group_ids": [str(g.id) for g in managed]})
+
+
+def _deactivation_failed(user_id: UUID, exc: Exception) -> HTTPException:
+    """Deactivation and session revocation share one transaction: on failure
+    nothing changed, and the caller is told so (fail closed, spec §9)."""
+    logger.error("Deactivation of %s failed (sessions not revoked): %s", user_id, type(exc).__name__)
+    return HTTPException(status_code=500, detail={
+        "code": "deactivation_failed",
+        "message": "The user could not be deactivated because their sessions could not be revoked. "
+                   "No change was made; please retry."})
 
 
 @router.put("/{user_id}/password")
@@ -224,6 +253,12 @@ async def admin_set_user_password(
     target = auth_repo.get_user(user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
+    if target.is_idp_managed:
+        # C6: Entra-created users have no local password (a mailbox owner must
+        # not get round Entra).
+        raise HTTPException(status_code=403, detail={
+            "code": "sso_only_account",
+            "message": "This account signs in with single sign-on and has no Catalyst password."})
 
     client = get_supabase_client()
 
@@ -345,7 +380,12 @@ async def delete_user(
 
     # user.deleted (hard) / user.deactivated (soft) is published by
     # core.auth_events after the audit write commits.
-    success = auth_repo.delete_user(user_id, actor_id=current_user.id, hard=hard)
+    try:
+        success = auth_repo.delete_user(user_id, actor_id=current_user.id, hard=hard)
+    except Exception as e:
+        if not hard:
+            raise _deactivation_failed(user_id, e)
+        raise
     if not success:
         raise HTTPException(status_code=404, detail="User not found")
 
