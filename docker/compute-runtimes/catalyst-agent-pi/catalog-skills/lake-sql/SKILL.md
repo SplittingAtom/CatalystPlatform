@@ -96,7 +96,7 @@ shared service for every user. Rules:
 
   ```sql
   SELECT count(*) FILTER (WHERE fare_amount > 150) AS over_150, count(fare_amount) AS n
-  FROM (SELECT fare_amount FROM nyc.taxi_integration.yellowcab LIMIT 100000)
+  FROM (SELECT fare_amount FROM nyc.tlc_raw.yellow_trips LIMIT 100000)
   ```
 - `LIKE`, subqueries, function calls or comments inside a WHERE cancel pushdown
   (falls back to a timestamp-only filter or none). That is fine on small tables and
@@ -229,11 +229,11 @@ WHERE ab > 0
 GROUP BY ALL ORDER BY year_id DESC LIMIT 50
 
 -- Monthly trend on a large table: bounded sample, no WHERE, filter via FILTER/HAVING
-SELECT date_trunc('month', tpep_pickup_datetime) AS month,
+SELECT date_trunc('month', pickup_datetime) AS month,
        count(fare_amount) AS trips,
        avg(fare_amount) FILTER (WHERE fare_amount BETWEEN 0 AND 500) AS avg_fare
-FROM (SELECT tpep_pickup_datetime, fare_amount
-      FROM nyc.taxi_integration.yellowcab LIMIT 200000)
+FROM (SELECT pickup_datetime, fare_amount
+      FROM nyc.tlc_raw.yellow_trips LIMIT 200000)
 GROUP BY 1 HAVING count(fare_amount) > 100 ORDER BY 1
 
 -- Latest row per key
@@ -253,7 +253,7 @@ ORDER BY b.hr DESC LIMIT 25
 -- Distribution of one column
 SELECT quantile_cont(fare_amount, [0.01, 0.25, 0.5, 0.75, 0.99]) AS q,
        approx_count_distinct(fare_amount) AS nd
-FROM (SELECT fare_amount FROM nyc.taxi_integration.yellowcab LIMIT 200000)
+FROM (SELECT fare_amount FROM nyc.tlc_raw.yellow_trips LIMIT 200000)
 
 -- Quick profile of a few columns
 SUMMARIZE (SELECT h, ab, hr FROM mlb.lahman.batting)
@@ -277,6 +277,6 @@ curl -s -X POST "$CATALYST_API_URL/query/sql" \
 - Results reflect *your* access. If the user will run the same SQL under another
   account, say that masks, row filters and denials may differ.
 - Good small tables for trying things: `mlb.lahman.*` (the `batting` table is 128k
-  rows). Known large ones: `nyc.taxi_integration.yellowcab` (327M),
+  rows). Known large ones: `nyc.tlc_raw.yellow_trips` (201M),
   `bench.bench_tpch.lineitem` (60M). Treat anything in a `*_raw` namespace as
   possibly large until counted.
