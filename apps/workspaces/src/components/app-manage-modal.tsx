@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle, Camera, ArrowUpCircle, TerminalSquare } from "lucide-react";
-import { StatusDot, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, StatusDot, useToast } from "@catalyst/ui";
 import {
   createSnapshot, deployRuntime, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
   rollbackRuntime, upgradeRuntime,
@@ -71,8 +71,8 @@ export function AppManageModal({ workload, onClose, onError }:
     ? `https://${workload.subdomain}.app.foundry.atom.splittingatom.io` : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-xl max-h-[85vh] overflow-auto">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-xl max-h-[85vh] overflow-auto")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <Rocket className="h-4 w-4 text-primary" />
           <span className="font-semibold">Manage — {workload.name}</span>

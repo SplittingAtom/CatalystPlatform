@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Boxes, Check, Plus, X } from "lucide-react";
-import { StatusDot, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, StatusDot, useToast } from "@catalyst/ui";
 import {
   getAdminContainers, getContainers, getPackages, getWorkloadQuota, provisionWorkload,
   type AccessTier, type Container, type Package, type WorkloadQuota,
@@ -201,8 +201,8 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   const title = createdId ? `Provisioning ${label}` : "New Workload";
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[88vh] flex flex-col">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-2xl max-h-[88vh] flex flex-col")}>
         <div className="flex items-center gap-2 p-3 border-b">
           {!createdId && step !== "type" && (
             <button onClick={() => setStep(step === "configure" ? "container" : "type")}

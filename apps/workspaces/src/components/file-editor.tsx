@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Save, X, Eye, Pencil } from "lucide-react";
-import { CodeEditor } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, CodeEditor } from "@catalyst/ui";
 import { writeFile } from "@/lib/api";
 
 import { renderMarkdown } from "@/lib/markdown";
@@ -30,8 +30,8 @@ export function FileEditor({ owner, repo, branch, initialPath, initialContent, o
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-5xl flex flex-col" style={{ height: "85vh" }}>
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-5xl flex flex-col")} style={{ height: "85vh" }}>
         <div className="flex items-center gap-2 p-3 border-b">
           <Pencil className="h-4 w-4 text-primary" />
           <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="path/to/file.md"

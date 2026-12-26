@@ -3,6 +3,9 @@
 import { useMemo, useState } from "react";
 import { FlaskConical, Loader2, Play } from "lucide-react";
 import {
+  Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle,
+} from "@catalyst/ui";
+import {
   servingTestInfer, type ServingInferResult, type ServingVersion,
 } from "@/lib/api";
 import {
@@ -84,98 +87,102 @@ export function TestConsole({ owner, repo, slug, version }: {
   };
 
   return (
-    <div className="glow-hover rounded-lg border bg-card p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <FlaskConical className="h-5 w-5 text-primary" />
-        <h2 className="text-lg font-semibold">Test console</h2>
-        <span className="text-xs text-muted-foreground">keyless · via the portal proxy</span>
-        <div className="ml-auto flex items-center gap-2">
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <input type="checkbox" checked={proba} onChange={(e) => setProba(e.target.checked)} />
-            proba (class probabilities)
-          </label>
-          <CopyButton text={curlForPayload()} label="Copy as curl"
-            title="The real external call — swap in your API key" />
-        </div>
-      </div>
-
-      {version == null ? (
-        <p className="text-sm text-muted-foreground">
-          No valid version yet — the console needs a signature to build the form.
-        </p>
-      ) : (
-        <>
-          <div className="flex items-center gap-1 border-b">
-            {(["form", "raw"] as const).map((m) => (
-              <button key={m} onClick={() => setMode(m)}
-                className={`px-3 py-1.5 text-sm border-b-2 -mb-px transition ${
-                  mode === m ? "border-primary text-foreground font-medium"
-                    : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-                {m === "form" ? "Form" : "Raw JSON"}
-              </button>
-            ))}
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2" className="flex items-center gap-2">
+          <FlaskConical className="h-4 w-4 text-primary" /> Test console
+        </CardTitle>
+        <CardDescription>keyless · via the portal proxy</CardDescription>
+        <CardAction>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <input type="checkbox" checked={proba} onChange={(e) => setProba(e.target.checked)} />
+              proba (class probabilities)
+            </label>
+            <CopyButton text={curlForPayload()} label="Copy as curl"
+              title="The real external call — swap in your API key" />
           </div>
+        </CardAction>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {version == null ? (
+          <p className="text-sm text-muted-foreground">
+            No valid version yet — the console needs a signature to build the form.
+          </p>
+        ) : (
+          <>
+            <div className="flex items-center gap-1 border-b">
+              {(["form", "raw"] as const).map((m) => (
+                <button key={m} onClick={() => setMode(m)}
+                  className={`px-3 py-1.5 text-sm border-b-2 -mb-px transition ${
+                    mode === m ? "border-primary text-foreground font-medium"
+                      : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+                  {m === "form" ? "Form" : "Raw JSON"}
+                </button>
+              ))}
+            </div>
 
-          {mode === "form" ? (
-            inputs.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                The signature declares no named inputs — use the Raw JSON tab.
-              </p>
+            {mode === "form" ? (
+              inputs.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  The signature declares no named inputs — use the Raw JSON tab.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-3">
+                  {inputs.map((f, i) => {
+                    const key = f.name ?? `f${i}`;
+                    return (
+                      <label key={key} className="block text-sm">
+                        <span className="block text-muted-foreground mb-1 font-mono text-xs">
+                          {key} <span className="opacity-70">({f.type})</span>
+                        </span>
+                        {isBooleanType(f.type) ? (
+                          <input type="checkbox" checked={Boolean(fieldValue(key, f.type))}
+                            onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.checked }))}
+                            className="h-4 w-4 mt-1.5" />
+                        ) : (
+                          <input type={isNumericType(f.type) ? "number" : "text"}
+                            value={String(fieldValue(key, f.type))} step="any" spellCheck={false}
+                            onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
+                            className="rounded-md border bg-background px-2 py-1 text-sm w-36 font-mono" />
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              )
             ) : (
-              <div className="flex flex-wrap gap-3">
-                {inputs.map((f, i) => {
-                  const key = f.name ?? `f${i}`;
-                  return (
-                    <label key={key} className="block text-sm">
-                      <span className="block text-muted-foreground mb-1 font-mono text-xs">
-                        {key} <span className="opacity-70">({f.type})</span>
-                      </span>
-                      {isBooleanType(f.type) ? (
-                        <input type="checkbox" checked={Boolean(fieldValue(key, f.type))}
-                          onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.checked }))}
-                          className="h-4 w-4 mt-1.5" />
-                      ) : (
-                        <input type={isNumericType(f.type) ? "number" : "text"}
-                          value={String(fieldValue(key, f.type))} step="any" spellCheck={false}
-                          onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
-                          className="rounded-md border bg-background px-2 py-1 text-sm w-36 font-mono" />
-                      )}
-                    </label>
-                  );
-                })}
+              <textarea value={raw} onChange={(e) => setRaw(e.target.value)} rows={6} spellCheck={false}
+                className="w-full rounded-md border bg-background px-2 py-1.5 text-xs font-mono" />
+            )}
+
+            <button onClick={run} disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+              {busy ? "Running…" : "Run inference"}
+            </button>
+
+            {error && (
+              <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error whitespace-pre-wrap">
+                {error}
               </div>
-            )
-          ) : (
-            <textarea value={raw} onChange={(e) => setRaw(e.target.value)} rows={6} spellCheck={false}
-              className="w-full rounded-md border bg-background px-2 py-1.5 text-xs font-mono" />
-          )}
+            )}
 
-          <button onClick={run} disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-            {busy ? "Running…" : "Run inference"}
-          </button>
-
-          {error && (
-            <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error whitespace-pre-wrap">
-              {error}
-            </div>
-          )}
-
-          {result && (
-            <div className="rounded-md border bg-background/60 p-3 space-y-2 text-sm">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                <span>model_version <span className="text-foreground font-mono">{result.model_version}</span></span>
-                <span>request_id <span className="text-foreground font-mono">{result.request_id}</span></span>
-                <span>latency <span className="text-foreground font-mono">{result.latencyMs} ms</span></span>
+            {result && (
+              <div className="rounded-md border bg-background/60 p-3 space-y-2 text-sm">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span>model_version <span className="text-foreground font-mono">{result.model_version}</span></span>
+                  <span>request_id <span className="text-foreground font-mono">{result.request_id}</span></span>
+                  <span>latency <span className="text-foreground font-mono">{result.latencyMs} ms</span></span>
+                </div>
+                <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                  {JSON.stringify(result.predictions, null, 2)}
+                </pre>
               </div>
-              <pre className="text-xs font-mono overflow-x-auto whitespace-pre-wrap">
-                {JSON.stringify(result.predictions, null, 2)}
-              </pre>
-            </div>
-          )}
-        </>
-      )}
-    </div>
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
   );
 }

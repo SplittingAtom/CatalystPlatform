@@ -3,6 +3,7 @@
 /** Forkable Reaction recipes — concrete starting points for the canvas builder. */
 
 import { Activity, AlertTriangle, Bot, GitBranch, ShieldAlert, Sparkles, Workflow } from "lucide-react";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@catalyst/ui";
 import type { ReactionCreate } from "@/lib/reactions";
 
 interface Recipe {
@@ -138,40 +139,48 @@ export function ReactionGallery({ onFork }: { onFork: (recipe: ReactionCreate) =
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
       {RECIPES.map(({ key, name, description, icon: Icon, trigger, agent, output, recipe }) => (
-        <div key={key} className="glow-hover rounded-lg border bg-card p-4 flex flex-col gap-3">
-          <div className="flex items-center gap-2">
-            <Icon className="h-5 w-5 text-primary" />
-            <span className="font-semibold">{name}</span>
-          </div>
-          <p className="text-sm text-muted-foreground flex-1">{description}</p>
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-mono flex-wrap">
-            <span className="truncate">{trigger}</span>
-            <span>→</span>
-            <Bot className="h-3 w-3 flex-shrink-0" />
-            <span className="truncate">{agent}</span>
-            <span>→</span>
-            <span className="text-status-success truncate">{output}</span>
-          </div>
-          <button
-            onClick={() => onFork(recipe)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary"
-          >
-            Fork into builder
-          </button>
-        </div>
+        <Card key={key} className="h-full">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Icon className="h-5 w-5 text-primary" />
+              {name}
+            </CardTitle>
+            <CardDescription>{description}</CardDescription>
+          </CardHeader>
+          <CardContent className="flex-1">
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-mono flex-wrap">
+              <span className="truncate">{trigger}</span>
+              <span>→</span>
+              <Bot className="h-3 w-3 flex-shrink-0" />
+              <span className="truncate">{agent}</span>
+              <span>→</span>
+              <span className="text-status-success truncate">{output}</span>
+            </div>
+          </CardContent>
+          <CardFooter>
+            <button
+              onClick={() => onFork(recipe)}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary"
+            >
+              Fork into builder
+            </button>
+          </CardFooter>
+        </Card>
       ))}
 
-      <div className="rounded-lg border border-dashed bg-card/50 p-4 flex flex-col gap-3 items-center justify-center text-center">
-        <Activity className="h-5 w-5 text-muted-foreground" />
-        <span className="font-semibold">Write your own</span>
-        <p className="text-sm text-muted-foreground">Start from a blank reaction and wire up your own trigger → agent → output.</p>
-        <button
-          onClick={() => onFork(BLANK_RECIPE)}
-          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90"
-        >
-          Start blank
-        </button>
-      </div>
+      <Card className="border-dashed bg-card/50 items-center justify-center text-center">
+        <CardContent className="flex flex-col gap-3 items-center">
+          <Activity className="h-5 w-5 text-muted-foreground" />
+          <span className="font-semibold">Write your own</span>
+          <p className="text-sm text-muted-foreground">Start from a blank reaction and wire up your own trigger → agent → output.</p>
+          <button
+            onClick={() => onFork(BLANK_RECIPE)}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90"
+          >
+            Start blank
+          </button>
+        </CardContent>
+      </Card>
     </div>
   );
 }

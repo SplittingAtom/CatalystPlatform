@@ -5,7 +5,7 @@ import {
   Boxes, FileCode2, GitFork, History, Hammer, Loader2, Power, RefreshCw,
   Save, Trash2, Undo2, X,
 } from "lucide-react";
-import { CodeEditor, StatusDot } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, CodeEditor, StatusDot } from "@catalyst/ui";
 import {
   deleteContainer, forkContainer, getBuildStatus, getContainerDockerfile,
   getContainerLogs, patchContainer, putContainerDockerfile,
@@ -57,8 +57,8 @@ export function ContainerDetail({ container, initialTab = "overview", onClose, o
   }, [onChanged]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[92vh] flex flex-col">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-3xl max-h-[92vh] flex flex-col")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <Boxes className="h-4 w-4 text-primary" />
           <span className="font-semibold">{rt.name}</span>

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, UserPlus, Trash2, Settings } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, useToast } from "@catalyst/ui";
 import {
   addCollaborator, addMember, deleteWorkspace, getCatalystUsers, getCollaborators, getMembers,
   removeCollaborator, removeMember, type CatalystUser,
@@ -61,8 +61,8 @@ export function SettingsDialog({ org, repo, onClose }:
   const levels = isProject ? ["read", "write", "admin"] : ["Member", "Owner"];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-lg">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-lg")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <Settings className="h-4 w-4 text-primary" />
           <span className="font-semibold">

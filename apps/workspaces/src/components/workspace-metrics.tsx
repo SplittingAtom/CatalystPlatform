@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Gauge, Cpu, MemoryStick } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@catalyst/ui";
 import { getWorkspaceRollup, type WorkspaceRollup } from "@/lib/api";
 
 function Bar({ used, total }: { used: number; total: number }) {
@@ -40,50 +41,54 @@ export function WorkspaceMetrics({ org }: { org: string }) {
   const memQuotaGiB = r ? r.quota.memory_bytes / 2 ** 30 : 0;
 
   return (
-    <div className="glow-hover rounded-lg border bg-card p-4">
-      <h2 className="text-lg font-semibold mb-3 flex items-center gap-2">
-        <Gauge className="h-5 w-5 text-primary" /> Metrics
-        {r && <span className="text-xs font-normal text-muted-foreground">· {r.runtime_count} Runtime{r.runtime_count === 1 ? "" : "s"}</span>}
-      </h2>
-      {!r ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <div className="flex items-center gap-2 text-sm mb-1">
-              <Cpu className="h-4 w-4 text-muted-foreground" /> CPU
-              <span className="ml-auto text-xs text-muted-foreground">
-                {r.cpu_cores.toFixed(2)} / {r.quota.cpu_cores || "∞"} cores
-              </span>
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2" className="flex items-center gap-2 text-lg">
+          <Gauge className="h-5 w-5 text-primary" /> Metrics
+          {r && <span className="text-xs font-normal text-muted-foreground">· {r.runtime_count} Runtime{r.runtime_count === 1 ? "" : "s"}</span>}
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        {!r ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-sm mb-1">
+                <Cpu className="h-4 w-4 text-muted-foreground" /> CPU
+                <span className="ml-auto text-xs text-muted-foreground">
+                  {r.cpu_cores.toFixed(2)} / {r.quota.cpu_cores || "∞"} cores
+                </span>
+              </div>
+              <Bar used={r.cpu_cores} total={r.quota.cpu_cores} />
             </div>
-            <Bar used={r.cpu_cores} total={r.quota.cpu_cores} />
+            <div>
+              <div className="flex items-center gap-2 text-sm mb-1">
+                <MemoryStick className="h-4 w-4 text-muted-foreground" /> Memory
+                <span className="ml-auto text-xs text-muted-foreground">
+                  {memUsedGiB.toFixed(1)} / {memQuotaGiB ? memQuotaGiB.toFixed(0) : "∞"} GiB
+                </span>
+              </div>
+              <Bar used={r.memory_bytes} total={r.quota.memory_bytes} />
+            </div>
+            {r.top_runtimes.length > 0 && (
+              <div className="sm:col-span-2">
+                <p className="text-xs uppercase tracking-wide text-muted-foreground mb-1">Top Runtimes by CPU</p>
+                <ul className="space-y-1">
+                  {r.top_runtimes.slice(0, 5).map((t) => (
+                    <li key={t.namespace} className="flex items-center gap-2 text-sm">
+                      <span className="font-mono text-xs truncate max-w-xs">
+                        {t.namespace.replace(/^catalyst-ws-/, "")}
+                      </span>
+                      <span className="ml-auto text-xs text-muted-foreground">{t.cpu_cores.toFixed(2)} cores</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
-          <div>
-            <div className="flex items-center gap-2 text-sm mb-1">
-              <MemoryStick className="h-4 w-4 text-muted-foreground" /> Memory
-              <span className="ml-auto text-xs text-muted-foreground">
-                {memUsedGiB.toFixed(1)} / {memQuotaGiB ? memQuotaGiB.toFixed(0) : "∞"} GiB
-              </span>
-            </div>
-            <Bar used={r.memory_bytes} total={r.quota.memory_bytes} />
-          </div>
-          {r.top_runtimes.length > 0 && (
-            <div className="sm:col-span-2">
-              <p className="text-xs uppercase tracking-wide text-muted-foreground mb-1">Top Runtimes by CPU</p>
-              <ul className="space-y-1">
-                {r.top_runtimes.slice(0, 5).map((t) => (
-                  <li key={t.namespace} className="flex items-center gap-2 text-sm">
-                    <span className="font-mono text-xs truncate max-w-xs">
-                      {t.namespace.replace(/^catalyst-ws-/, "")}
-                    </span>
-                    <span className="ml-auto text-xs text-muted-foreground">{t.cpu_cores.toFixed(2)} cores</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

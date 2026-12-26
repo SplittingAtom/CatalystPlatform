@@ -3,7 +3,7 @@
 import { use, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, BrainCircuit, ChevronRight, FolderGit2, Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { Card, CardContent, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { RailNav, RailSection } from "@/components/left-rail";
 import { WorkloadsSection } from "@/components/workloads-section";
@@ -42,13 +42,15 @@ export default function ProjectPage({ params }:
       </a>
 
       <RailSection title="Project" icon={<FolderGit2 />}>
-        <div className="rounded-lg border bg-card p-3 space-y-2">
-          <div className="flex items-center gap-1.5">
-            <span className="font-medium truncate" title={repo}>{repo}</span>
-            <StarToggle type="project" id={`${owner}/${repo}`} name={repo} size="sm" />
-          </div>
-          <div className="text-xs text-muted-foreground truncate">{owner}/{repo}</div>
-        </div>
+        <Card className="py-4 gap-0">
+          <CardContent className="px-4 space-y-2">
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium truncate" title={repo}>{repo}</span>
+              <StarToggle type="project" id={`${owner}/${repo}`} name={repo} size="sm" />
+            </div>
+            <div className="text-xs text-muted-foreground truncate">{owner}/{repo}</div>
+          </CardContent>
+        </Card>
       </RailSection>
 
       <RailSection title="Build">

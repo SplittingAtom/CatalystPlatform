@@ -12,7 +12,10 @@ export {
   CardFooter,
   CardHeader,
   CardTitle,
+  type CardTitleTag,
   CARD_HOVER,
+  DIALOG_OVERLAY,
+  DIALOG_SURFACE,
 } from "./card";
 export { Tile, type TileProps } from "./tile";
 export { Tooltip, type TooltipProps, type TooltipAlign } from "./tooltip";

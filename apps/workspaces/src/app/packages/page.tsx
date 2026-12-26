@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Package as PackageIcon, Plus, Trash2, Upload, X } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { Card, CardContent, DIALOG_OVERLAY, DIALOG_SURFACE, cn, useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import { parseRequirements, ReqEditor } from "@/components/package-req-editor";
@@ -44,37 +44,39 @@ export default function PackagesPage() {
         Package bundles pip-install into a container at provision. Pick one in the
         provisioning panel on any Project page.
       </p>
-      <div className="glow-hover rounded-lg border bg-card p-4">
-        {rows === null ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No package bundles yet.</p>
-        ) : (
-          <ul className="divide-y">
-            {rows.map((p) => (
-              <li key={p.id}>
-                <div className="flex items-center gap-2 py-2 text-sm">
-                  <button onClick={() => setOpenId(openId === p.id ? null : p.id)}
-                    className="flex items-center gap-2 flex-1 text-left hover:text-primary">
-                    <ChevronRight className={`h-4 w-4 transition-transform ${openId === p.id ? "rotate-90" : ""}`} />
-                    <PackageIcon className="h-4 w-4 text-muted-foreground" />
-                    <span className="font-medium">{p.name}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {p.requirements?.length ?? 0} package{(p.requirements?.length ?? 0) === 1 ? "" : "s"}
-                    </span>
-                  </button>
-                  <button onClick={() => onDelete(p.id)} title="Delete bundle"
-                    className="p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
-                </div>
-                {openId === p.id && (
-                  <BundleEditor pkg={p} onSaved={() => { toast.success("Bundle updated"); load(); }}
-                    onError={(m) => toast.error(m)} />
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <Card>
+        <CardContent>
+          {rows === null ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No package bundles yet.</p>
+          ) : (
+            <ul className="divide-y">
+              {rows.map((p) => (
+                <li key={p.id}>
+                  <div className="flex items-center gap-2 py-2 text-sm">
+                    <button onClick={() => setOpenId(openId === p.id ? null : p.id)}
+                      className="flex items-center gap-2 flex-1 text-left hover:text-primary">
+                      <ChevronRight className={`h-4 w-4 transition-transform ${openId === p.id ? "rotate-90" : ""}`} />
+                      <PackageIcon className="h-4 w-4 text-muted-foreground" />
+                      <span className="font-medium">{p.name}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {p.requirements?.length ?? 0} package{(p.requirements?.length ?? 0) === 1 ? "" : "s"}
+                      </span>
+                    </button>
+                    <button onClick={() => onDelete(p.id)} title="Delete bundle"
+                      className="p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
+                  </div>
+                  {openId === p.id && (
+                    <BundleEditor pkg={p} onSaved={() => { toast.success("Bundle updated"); load(); }}
+                      onError={(m) => toast.error(m)} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
       {creating && (
         <PackageDialog onClose={() => setCreating(false)}
           onDone={() => { setCreating(false); toast.success("Bundle created"); load(); }}
@@ -137,8 +139,8 @@ function PackageDialog({ onClose, onDone, onError }:
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-lg"
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-lg")}
         onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}>

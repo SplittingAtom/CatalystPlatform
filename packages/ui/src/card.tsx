@@ -36,9 +36,20 @@ export function CardHeader({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-export function CardTitle({ className, ...props }: ComponentProps<"div">) {
+export type CardTitleTag = "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
+
+/**
+ * Card heading. Renders a `div` by default (as Catalyst's shadcn CardTitle);
+ * pass `as="h2"` etc. to keep a page's heading outline. Preflight resets
+ * heading styles, so the look is identical either way.
+ */
+export function CardTitle({
+  as: Tag = "div",
+  className,
+  ...props
+}: ComponentProps<"div"> & { as?: CardTitleTag }) {
   return (
-    <div
+    <Tag
       data-slot="card-title"
       className={cn("leading-none font-semibold tracking-wide", className)}
       {...props}
@@ -79,3 +90,13 @@ export function CardFooter({ className, ...props }: ComponentProps<"div">) {
     />
   );
 }
+
+/**
+ * Modal chrome for hand-built dialogs, matching Catalyst's Radix
+ * DialogOverlay / DialogContent: dimmed + blurred backdrop, card surface with
+ * a static glow (dialogs do not hover-glow). Compose with layout classes:
+ * `cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")`. CAT-317.
+ */
+export const DIALOG_OVERLAY = "fixed inset-0 z-50 bg-black/60 backdrop-blur-sm";
+export const DIALOG_SURFACE =
+  "bg-card text-card-foreground rounded-lg border border-border shadow-[0_0_40px_var(--glow-color)]";

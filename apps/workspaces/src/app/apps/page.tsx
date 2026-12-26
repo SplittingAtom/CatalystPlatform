@@ -8,6 +8,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { Card, CardContent } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { listApps, type LauncherApp } from "@/lib/api";
 import { SessionError } from "@/lib/session";
@@ -64,18 +65,22 @@ function AppTile({ app }: { app: LauncherApp }) {
     </>
   );
 
-  const shell = "flex flex-col items-center rounded-lg border bg-card p-4 transition";
+  const shell = "h-full items-center py-4 gap-3 transition";
 
   return live ? (
     <a href={app.url!} target="_blank" rel="noopener noreferrer"
        title={`Open ${app.name} — ${app.url}`}
-       className={`${shell} hover:border-primary hover:shadow-md`}>
-      {inner}
+       className="block">
+      <Card className={shell}>
+        <CardContent className="flex flex-col items-center px-4">{inner}</CardContent>
+      </Card>
     </a>
   ) : (
     <div title={app.status_message || note || app.status || ""}
-         className={`${shell} cursor-not-allowed opacity-55`}>
-      {inner}
+         className="cursor-not-allowed opacity-55">
+      <Card className={`${shell} hover:border-border hover:shadow-none`}>
+        <CardContent className="flex flex-col items-center px-4">{inner}</CardContent>
+      </Card>
     </div>
   );
 }
@@ -142,16 +147,18 @@ export default function AppsLauncherPage() {
         )}
 
         {!error && !loading && shown.length === 0 && (
-          <div className="rounded-lg border bg-card px-6 py-12 text-center">
-            <p className="text-sm font-medium">
-              {apps.length === 0 ? "No applications deployed yet" : "No matches"}
-            </p>
-            <p className="mt-1 text-sm text-muted-foreground">
-              {apps.length === 0
-                ? "Deploy one from a Project's Workloads section and it will appear here."
-                : "Try a different search."}
-            </p>
-          </div>
+          <Card className="max-w-md mx-auto text-center">
+            <CardContent>
+              <p className="text-sm font-medium">
+                {apps.length === 0 ? "No applications deployed yet" : "No matches"}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {apps.length === 0
+                  ? "Deploy one from a Project's Workloads section and it will appear here."
+                  : "Try a different search."}
+              </p>
+            </CardContent>
+          </Card>
         )}
 
         {shown.length > 0 && (

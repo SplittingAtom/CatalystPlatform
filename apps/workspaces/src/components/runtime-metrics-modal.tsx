@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { X, Cpu, MemoryStick, Network, HardDrive, Activity, Timer, AlertTriangle } from "lucide-react";
-import { Sparkline } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, Sparkline } from "@catalyst/ui";
 import { getRuntimeSeries, type AgentMetricQuery, type AppMetricQuery, type MetricQuery, type MetricWindow } from "@/lib/api";
 import { toWorkloads, type Workload } from "@/lib/workload";
 import { streamMetric } from "@/lib/metrics-stream";
@@ -73,8 +73,8 @@ export function RuntimeMetricsModal({ workload, onClose }:
   }, [workload.id, window]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl">
+    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
+      <div className={cn(DIALOG_SURFACE, "w-full max-w-2xl")}>
         <div className="flex items-center gap-2 p-3 border-b">
           <span className="font-semibold">Metrics — {workload.name}</span>
           <div className="ml-auto flex items-center gap-1">
