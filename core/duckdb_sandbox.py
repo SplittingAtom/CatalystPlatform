@@ -58,9 +58,12 @@ def fetch_arrow_table(
     oversized result is never materialized in full.
     """
     relation = con.sql(sql) if params is None else con.sql(sql, params=params)
-    if max_rows is not None:
-        relation = relation.limit(max_rows)
-    return relation.to_arrow_table(batch_size=ARROW_MATERIALIZE_BATCH_SIZE)
+    if max_rows is None:
+        return relation.to_arrow_table(batch_size=ARROW_MATERIALIZE_BATCH_SIZE)
+    limited = relation.limit(max_rows).to_arrow_table(batch_size=ARROW_MATERIALIZE_BATCH_SIZE)
+    # limit() renames duplicate columns (n, n -> n, n_1); keep the query's own
+    # names so a write rejects duplicates instead of storing invented ones.
+    return limited.rename_columns(relation.columns)
 
 
 def _sql_literal(value: str) -> str:

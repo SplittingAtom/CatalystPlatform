@@ -56,6 +56,36 @@ class TestQuerySql:
                 query_sql(catalog, SOURCE_SQL, write_row_limit=SOURCE_ROWS - 1)
         assert setup.call_count == 1
 
+    def test_an_oversized_result_is_not_materialized_in_full(self, catalog, config):
+        with patch.object(query_module, "fetch_arrow_table",
+                          wraps=query_module.fetch_arrow_table) as fetch:
+            with pytest.raises(WriteRowLimitExceeded):
+                query_sql(catalog, SOURCE_SQL, write_row_limit=5)
+        assert fetch.call_args.kwargs["max_rows"] == 6
+
+    def test_fetch_stops_at_max_rows_and_keeps_column_names(self):
+        import duckdb
+
+        from core.duckdb_sandbox import fetch_arrow_table
+
+        sql = "SELECT range AS n, range AS n FROM range(25)"
+        table = fetch_arrow_table(duckdb.connect(), sql, max_rows=6)
+        assert (table.num_rows, table.column_names) == (6, ["n", "n"])
+
+    def test_the_limit_still_applies_after_a_streaming_retry(self, catalog, config):
+        real, calls = query_module.fetch_arrow_table, []
+
+        def flaky(*args, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("single-pass reader scanned twice")
+            return real(*args, **kwargs)
+
+        with patch.object(query_module, "fetch_arrow_table", side_effect=flaky):
+            with pytest.raises(WriteRowLimitExceeded):
+                query_sql(catalog, SOURCE_SQL, write_row_limit=5)
+        assert len(calls) == 2
+
 
 class TestCtas:
     def _run(self, catalog, mode):
@@ -85,6 +115,19 @@ class TestCtas:
         ingest.assert_not_called()
         catalog.drop_table.assert_not_called()
         catalog.create_table_from_arrow.assert_not_called()
+
+    def test_over_the_limit_is_a_400_with_the_reason(self, catalog, config, api_client):
+        config.ctas_max_rows = 20
+        with patch("api.routes.query.get_catalog", return_value=catalog), \
+             patch("api.routes.query.require_lake_read"), \
+             patch("api.routes.query._check_data_policies_with_masking", return_value=([], [])), \
+             patch("api.routes.query._policy_resolver", return_value=None), \
+             patch("api.middleware.auth.is_auth_enabled", return_value=False):
+            response = api_client.post(
+                "/query/ctas", json={"sql": SOURCE_SQL, "target_table": TARGET, "mode": "create"},
+            )
+        assert response.status_code == 400, response.text
+        assert "more than 20 rows" in response.text
 
 
 class TestScheduledQueryJob:
