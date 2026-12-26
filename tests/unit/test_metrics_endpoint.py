@@ -10,8 +10,23 @@ scrape is cheap and no scrape can block the loop.
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 import core.catalog_metrics as cm
 from api.routes import metrics as metrics_route
+
+
+@pytest.fixture(autouse=True)
+def _private_sweep_lock(tmp_path, monkeypatch):
+    """Give each test its own sweep lock file.
+
+    The default lock is machine-wide, so another test run (or a local API) that
+    holds it would stop the daemon under test from ever collecting.
+    """
+    lock = cm.SweepLeaderLock(str(tmp_path / "catalog-sweep.lock"))
+    monkeypatch.setattr(cm, "_sweep_lock", lock)
+    yield
+    lock.release()
 
 
 def test_metrics_route_does_no_catalog_work():
