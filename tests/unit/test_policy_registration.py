@@ -151,7 +151,7 @@ class TestBypassesAreClosed:
             ).fetchall()
             assert names
             for db, schema, name in names:
-                rows = con.execute(f'SELECT * FROM "{db}"."{schema}"."{name}"').fetch_arrow_table()
+                rows = con.sql(f'SELECT * FROM "{db}"."{schema}"."{name}"').to_arrow_table()
                 if "ssn" in rows.column_names:
                     assert not RAW_SSNS & set(rows.column("ssn").to_pylist()), name
                 if "region" in rows.column_names:

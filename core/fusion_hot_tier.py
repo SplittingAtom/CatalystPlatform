@@ -12,6 +12,8 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
+from core.duckdb_sandbox import fetch_arrow_table
+
 logger = logging.getLogger(__name__)
 
 # Iceberg type → DuckDB type mapping
@@ -126,8 +128,7 @@ class FusionHotTier:
         """Read all hot tier data as an Arrow table."""
         con = duckdb.connect(self._db_file, read_only=True)
         try:
-            result = con.execute("SELECT * FROM hot_data")
-            return result.fetch_arrow_table()
+            return fetch_arrow_table(con, "SELECT * FROM hot_data")
         finally:
             con.close()
 
@@ -144,7 +145,7 @@ class FusionHotTier:
         con = duckdb.connect(self._db_file, read_only=True)
         try:
             result = con.execute("SELECT COUNT(*) AS cnt FROM hot_data")
-            return result.fetchone()[0]
+            return result.fetchall()[0][0]
         finally:
             con.close()
 
