@@ -33,6 +33,16 @@ def _get_auth_repository():
     return AuthRepository(conn_string)
 
 
+def _refuse_managed_removal(group: Group, keep: set[UUID]) -> None:
+    """409 managed_membership when a change would drop an IdP-managed row (C7)."""
+    managed = [m for m in group.members if m.id not in keep and m.added_via]
+    if managed:
+        raise HTTPException(status_code=409, detail={
+            "code": "managed_membership",
+            "message": "This membership is managed by single sign-on; take it over first.",
+            "user_ids": [str(m.id) for m in managed]})
+
+
 @router.get("", response_model=GroupListResponse)
 def list_groups(
     current_user: CurrentUser = Depends(require_contributor("user_management")),
@@ -167,6 +177,10 @@ def update_group(
                 detail=f"Role not found: {update.role_id}",
             )
 
+    # IdP-managed memberships can't be removed by hand (C7: take over first)
+    if update.user_ids is not None:
+        _refuse_managed_removal(existing, set(update.user_ids))
+
     # Validate user IDs
     if update.user_ids:
         for user_id in update.user_ids:
@@ -261,6 +275,8 @@ def remove_member(
     member_ids = [m.id for m in group.members]
     if user_id not in member_ids:
         raise HTTPException(status_code=400, detail="User is not a member")
+
+    _refuse_managed_removal(group, set(member_ids) - {user_id})
 
     # Remove from group
     member_ids.remove(user_id)

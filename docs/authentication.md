@@ -170,7 +170,25 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 | `reader` | `GET /config/*`, `GET /feature-flags/*` |
 | `contributor` | `POST /config/*`, `PUT /config/*`, `PUT /feature-flags/*` |
 
-### User Management Module (user_management)
+### Single Sign-On (Microsoft Entra ID)
+
+Catalyst and Foundry can sign people in with Microsoft Entra ID over OpenID Connect, beside
+password sign-in. The API runs the authorization-code flow (PKCE, `state`, `nonce`), validates the
+Entra ID token against the tenant-pinned issuer, maps Entra **app roles** to GBAC groups, and then
+creates an ordinary GoTrue session, so every service that accepts Catalyst tokens accepts SSO users
+unchanged.
+
+- Identity is keyed on Entra `oid`, never email. An existing account is linked only with a password
+  sign-in by its owner or an admin's **Expect SSO link**.
+- Mappings only manage memberships they created (`user_groups.added_via = 'idp:<provider>'`). They
+  never grant super admin, Platform Administrators, or user-management rights.
+- People created through SSO have no Catalyst password. The setup super admin
+  (`users.setup_super_admin`) is a permanent password-only break-glass account.
+- SSO sessions are capped at 12 hours by default; `SSO_ENABLED=false` is the kill switch.
+
+Setup: [sso-entra-setup.md](sso-entra-setup.md). Design: [specs/entra-sso-oidc.md](specs/entra-sso-oidc.md).
+
+## User Management Module (user_management)
 | Access | Endpoints |
 |--------|-----------|
 | `contributor` | `GET /users/*`, `POST /users/*`, `PUT /users/*`, `DELETE /users/*`, `GET /groups/*`, `POST /groups/*`, `PUT /groups/*`, `DELETE /groups/*`, `GET /roles/*`, `POST /roles/*`, `PUT /roles/*`, `DELETE /roles/*`, `GET /service-accounts/*`, `POST /service-accounts/*` |

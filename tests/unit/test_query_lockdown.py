@@ -32,7 +32,7 @@ class TestStatementPolicy:
         "EXPLAIN SELECT 1",
         "DESCRIBE SELECT 1",
         "SELECT 1;",
-        "SELECT * FROM (PIVOT (SELECT 1 a, 2 b) ON a USING sum(b))",
+        "SELECT * FROM (PIVOT (SELECT 1 a, 2 b) ON a IN (1) USING sum(b))",
         f"SELECT * FROM read_text('{HOSTS}')",  # blocked by lock_down, not here
     ])
     def test_non_admin_reads_pass(self, sql):
@@ -52,6 +52,13 @@ class TestStatementPolicy:
         "EXPORT DATABASE '/tmp/x'",
         "DETACH x",
         "CREATE TYPE e AS ENUM ('a'); SELECT 1",
+        # DuckDB 2.0 parses a dynamic PIVOT as one opaque MULTI statement that
+        # can wrap a write; refused for everyone (CAT-289).
+        "SELECT * FROM (PIVOT (SELECT 1 a, 2 b) ON a USING sum(b))",
+        "COPY (PIVOT (SELECT 1 a, 2 b) ON a USING sum(b)) TO '/tmp/x.csv'",
+        "INSERT INTO t SELECT * FROM (PIVOT (SELECT 1 a, 2 b) ON a USING sum(b))",
+        "CREATE TABLE z AS PIVOT (SELECT 1 a, 2 b) ON a USING sum(b)",
+        "PRAGMA show_tables",  # 1.x rewrote read-only PRAGMAs to SELECT; 2.0 does not
     ])
     def test_forbidden_for_everyone(self, sql, is_admin):
         with pytest.raises(ForbiddenStatement):

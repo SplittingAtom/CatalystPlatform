@@ -14,7 +14,7 @@ Usage (the builder owns the connection):
     run = CancellableQueryRun(con, timeout_seconds=1800)
     get_build_run_registry().register(dataset_id, run)
     try:
-        result = run.run(lambda: con.execute(build_sql).arrow())
+        result = run.run(lambda: fetch_arrow_table(con, build_sql))
     finally:
         get_build_run_registry().unregister(dataset_id)
 

@@ -89,6 +89,8 @@ from api.routes import (
     roles,
     scheduler,
     service_accounts,
+    sso,
+    sso_admin,
     storage,
     table_maintenance,
     tables,
@@ -200,6 +202,8 @@ app.include_router(health.router)
 app.include_router(metrics.router)
 app.include_router(auth.router)
 app.include_router(auth_introspect.router)  # POST /auth/introspect (CAT-197)
+app.include_router(sso.router)  # Entra SSO sign-in (CAT-299)
+app.include_router(sso_admin.router)  # Entra SSO admin + self (CAT-298/300/301)
 app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(groups.router)
@@ -345,6 +349,13 @@ async def startup_event():
     from core.ingestion_secrets import verify_startup_key_presence
 
     verify_startup_key_presence(get_app_db_uri())
+
+    # Entra SSO (CAT-298/302): secret-managed providers + kill-switch session purge.
+    # Never raises: password sign-in must keep working whatever SSO's state.
+    if _auth_on():
+        import asyncio as _asyncio
+        from core.sso.bootstrap import run_startup as _sso_startup
+        await _asyncio.to_thread(_sso_startup)
 
     catalog = get_catalog()
     # Default to postgresql - Iceberg catalog always uses PostgreSQL
