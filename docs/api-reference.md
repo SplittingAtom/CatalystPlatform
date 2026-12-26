@@ -1734,6 +1734,7 @@ Create Table As Select - Execute a SQL query and save results to an Iceberg tabl
 | 400 | Table exists (create mode) |
 | 400 | Table not found (append mode) |
 | 400 | Query returned no rows |
+| 400 | Query returns more than `CTAS_MAX_ROWS` rows (default 1,000,000). Nothing is written, and `replace` keeps the existing table |
 | 400 | SQL execution error |
 | 500 | Internal server error |
 

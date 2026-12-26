@@ -25,10 +25,11 @@ applies to it.
 
 | Attempt | Result |
 |---|---|
-| One CTAS of the whole month (4,052,230 rows) | **200 OK, `rows_written: 1000000`, table holds 1,000,000 rows.** 3M rows silently lost. |
+| One CTAS of the whole month (4,052,230 rows), before the fix | **200 OK, `rows_written: 1000000`, table holds 1,000,000 rows.** 3M rows silently lost. |
+| The same CTAS since the CAT-319 fix | 400 error, nothing written |
 | Five chunks (`create` + 4×`append`), each 228k–984k rows | 4,052,230 rows = source, exact |
 
-The DuckDB result cap (1M rows) is applied before the write. Aggregating CTAS is unaffected: the
+One call can write at most 1M rows (`CTAS_MAX_ROWS`). Aggregating CTAS is unaffected: the
 gold build below read 4M rows and wrote 7,338.
 
 **Chunking loop** (what an ETL skill should automate):
@@ -41,8 +42,8 @@ gold build below read 4M rows and wrote 7,338.
    ```
 2. Pack consecutive slices into chunks of **≤ 900k** rows.
 3. First chunk: `mode: "create"` with `partition_by`. Remaining chunks: `mode: "append"`.
-4. After each call: if `rows_written >= 1000000` stop, because the chunk was truncated. Drop the
-   table or delete that slice, then re-split.
+4. If a call returns 400 *"returns more than 1,000,000 rows"*, that chunk wrote nothing: re-split it
+   and retry. Chunks already written are unaffected.
 5. At the end, compare `sum(rows_written)` with the source count from step 1.
 
 ## Rule 2: write the source SELECT so DuckDB can push it down
@@ -173,7 +174,7 @@ rather than `count(DISTINCT (a, b, …))`, which failed with timestamp/double me
 - A count straight after an append returned the **pre-append** total, and one DuckDB pod was still
   stale more than 60 s later. A table created seconds earlier was *"schema does not exist"* on
   another pod.
-- Verify with: the sum of `rows_written` across calls (each < 1,000,000), plus
+- Verify with: the sum of `rows_written` across calls (each at most 1,000,000), plus
   `GET /tables/{catalog.ns}/{table}/snapshots` → last snapshot `summary.total-records`. If you must
   verify by query, wait ≥ 60 s and run it on `engine: "datafusion"`, which was correct
   immediately in our runs.
@@ -186,7 +187,7 @@ rather than `count(DISTINCT (a, b, …))`, which failed with timestamp/double me
 3. Write the source SELECT with a pushable inner WHERE, ISO literals and `LIMIT 2000000000`;
    put cleaning rules outside.
 4. `create` with `partition_by` on the reader's filter column, then `append` the rest.
-   Treat `rows_written >= 1000000` as failure.
+   On a 400 for too many rows, re-split that chunk; it wrote nothing.
 5. Cast hashes and unsigned values to `BIGINT`. Alias every column.
 6. Verify via `rows_written` totals and the snapshots endpoint.
 7. Build gold from silver with aggregating CTAS; keep it to thousands or millions of rows.

@@ -254,6 +254,7 @@ Stores: configuration, users, roles, gists, scheduler jobs, **query history**.
 |----------|----------|---------|-------------|
 | `DUCKDB_MEMORY_LIMIT` | No | `4GB` | Max memory for DuckDB queries (e.g., `4GB`, `16GB`) |
 | `DUCKDB_MAX_RESULT_ROWS` | No | `1000000` | Max rows per query result; 0 = unlimited |
+| `CTAS_MAX_ROWS` | No | `1000000` | Max rows one CTAS or scheduled query job may write; above it the write fails and stores nothing; 0 = unlimited |
 | `DUCKDB_THREADS` | No | `0` | Thread count; 0 = auto-detect from CPU cores |
 | `DUCKDB_TEMP_DIR` | No | `/mnt/duckdb-spillover` | Temp directory for spill-to-disk |
 | `DUCKDB_PROGRESS_BAR` | No | `false` | Enable query progress tracking |

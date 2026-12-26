@@ -134,7 +134,7 @@ on which pod you land on.
 | 500 *"Query execution failed"* on DataFusion | a DuckDB-only function (see [dialect.md](dialect.md)), or a UInt64 column | Use the portable form, or pin DuckDB |
 | A query on a big table takes 60–80 s on DuckDB | pushdown lost: a typed literal, FILTER-before-WHERE, a function or cast in the WHERE | Reshape the WHERE (rule 4) or use DataFusion |
 | A count right after a write is wrong | read-after-write staleness | Wait ≥ 60 s, or check the snapshots endpoint |
-| `rows_written: 1000000` from CTAS | silent truncation (CAT-319) | Chunk the CTAS |
+| 400 *"returns more than 1,000,000 rows"* from CTAS | the write limit (CAT-319); nothing was written | Chunk the CTAS |
 | 502 *Bad Gateway* after 20–30 s on DuckDB | the duckdb-query pod was **OOM-killed**: a multi-table or subquery-in-WHERE query on a big table (everything materialized) | Don't retry. Run it on DataFusion. Tell the user a pod restarted. |
 | 429 | rate limit | Wait for `Retry-After`; don't parallelise |
 | 400 *"Catalog Error: … does not exist"* right after a CTAS | another pod hasn't seen the new table yet | Retry after 30–60 s |

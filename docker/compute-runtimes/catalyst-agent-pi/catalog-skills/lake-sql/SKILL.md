@@ -218,9 +218,10 @@ OOMed**: reshape it, or move it to DataFusion.
 `{sql, target_table: "c.ns.table", mode: create|append|replace, partition_by}` runs the SELECT
 on **DuckDB** and writes an Iceberg table.
 
-- **It silently writes at most 1,000,000 rows per call** and still reports success (CAT-319).
-  Keep each call under ~900k rows, `create` then `append`, and treat `rows_written >= 1000000`
-  as failure. Aggregating CTAS is fine: the cap applies to output rows.
+- **One call writes at most 1,000,000 rows.** Above that it returns 400 and writes nothing. Keep
+  each call under ~900k rows, `create` then `append`. Aggregating CTAS is fine: the limit applies
+  to output rows. A table written before the CAT-319 fix that holds exactly 1,000,000 rows was
+  probably truncated.
 - Write the source SELECT by the DuckDB pushdown rules, or every chunk rescans the whole
   source.
 - Cast hashes and unsigned values to `BIGINT`. An unsigned column makes CTAS fail **after**
@@ -247,7 +248,7 @@ The API often masks the engine error. Match the symptom:
 | 429 | rate limit | Wait for `Retry-After` |
 | 403 | data policy denies the table | Stop and tell the user |
 | A count right after a write is wrong / *"does not exist"* | read-after-write staleness | Wait ~60 s, or check `/snapshots` |
-| `rows_written: 1000000` | CTAS truncation | Re-split into smaller chunks |
+| 400 *"returns more than 1,000,000 rows"* | CTAS write limit; nothing was written | Re-split into smaller chunks |
 | Generic *"check SQL syntax"* | wrong column name (snake_case), Shield policy on a missing column | `describe_table`; run `SELECT <cols> FROM t LIMIT 1` |
 
 ## Recipes (portable unless marked)

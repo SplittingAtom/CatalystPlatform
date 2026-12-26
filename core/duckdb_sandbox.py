@@ -45,16 +45,21 @@ _BUSY_CLOSE_RETRY_SECONDS = 0.05
 ARROW_MATERIALIZE_BATCH_SIZE = 1_000_000
 
 
-def fetch_arrow_table(con: Any, sql: str, params: Optional[Any] = None) -> pa.Table:
+def fetch_arrow_table(
+    con: Any, sql: str, params: Optional[Any] = None, max_rows: Optional[int] = None,
+) -> pa.Table:
     """Run ``sql`` on ``con`` and materialize the whole result as Arrow.
 
     The DuckDB 2.0 replacement for the removed execute()-result Arrow fetch.
     Goes through ``con.sql()`` (a relation), not ``execute()``: Arrow output on
     a DB-API execute() result makes an extra copy of every row in 2.0 (~2x the
     transient peak; CAT-289). ``con`` may be a raw connection or a
-    SandboxedConnection.
+    SandboxedConnection. ``max_rows`` stops DuckDB after that many rows, so an
+    oversized result is never materialized in full.
     """
     relation = con.sql(sql) if params is None else con.sql(sql, params=params)
+    if max_rows is not None:
+        relation = relation.limit(max_rows)
     return relation.to_arrow_table(batch_size=ARROW_MATERIALIZE_BATCH_SIZE)
 
 

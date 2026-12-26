@@ -1068,11 +1068,24 @@ def _result_columns(con, sql: str) -> set[str]:
     return columns
 
 
+class WriteRowLimitExceeded(ValueError):
+    """A query feeding a table write returned more rows than one write may store."""
+
+    def __init__(self, limit: int):
+        super().__init__(
+            f"The query returns more than {limit:,} rows, the most one write can store. "
+            "Nothing was written. Split it into smaller queries (for example one per "
+            "month): create the table with the first, then append the rest."
+        )
+        self.limit = limit
+
+
 def query_sql(
     catalog: Catalog,
     sql: str,
     read_only: bool = False,
     policy_resolver: Optional[PolicyResolver] = None,
+    write_row_limit: Optional[int] = None,
 ) -> pa.Table:
     """
     Execute a SQL query using DuckDB against the catalog.
@@ -1115,6 +1128,11 @@ def query_sql(
 
         policy_resolver: Shield row filters/masks applied at table
         registration (CAT-216); see _setup_duckdb_with_tables.
+
+        write_row_limit: pass this whenever the result will be stored in a
+        table (CAT-319). Interactive results are cut to max_result_rows; a
+        write source must be complete, so it is returned whole or
+        WriteRowLimitExceeded is raised. 0 means no limit.
     """
     from config.settings import get_duckdb_config
 
@@ -1127,7 +1145,15 @@ def query_sql(
 
     duckdb_config = get_duckdb_config()
 
-    def _limit(result: pa.Table) -> pa.Table:
+    def _fetch(con: Any, expanded_sql: str) -> pa.Table:
+        if write_row_limit is not None:
+            # One row past the limit is enough to know the result is too big.
+            fetch_rows = write_row_limit + 1 if write_row_limit > 0 else None
+            result = fetch_arrow_table(con, expanded_sql, max_rows=fetch_rows)
+            if fetch_rows is not None and result.num_rows > write_row_limit:
+                raise WriteRowLimitExceeded(write_row_limit)
+            return result
+        result = fetch_arrow_table(con, expanded_sql)
         if (
             duckdb_config.max_result_rows > 0
             and result.num_rows > duckdb_config.max_result_rows
@@ -1145,7 +1171,9 @@ def query_sql(
     )
     try:
         try:
-            return _limit(fetch_arrow_table(con, expanded_sql))
+            return _fetch(con, expanded_sql)
+        except WriteRowLimitExceeded:
+            raise  # the result is too big however it is read
         except Exception as e:
             import duckdb
 
@@ -1164,7 +1192,7 @@ def query_sql(
                 catalog, sql, streaming=False, read_only=read_only,
                 policy_resolver=policy_resolver,
             )
-            return _limit(fetch_arrow_table(con, expanded_sql))
+            return _fetch(con, expanded_sql)
     finally:
         con.close()
 
