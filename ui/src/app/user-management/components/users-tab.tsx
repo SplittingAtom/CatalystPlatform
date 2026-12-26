@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { UserSsoSection } from "@/components/sso/user-sso-section";
 import {
   listUsers,
   createUser,
@@ -237,11 +238,45 @@ export function UsersTab() {
               <TableRow key={user.id}>
                 <TableCell className="font-medium">{user.email}</TableCell>
                 <TableCell>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {user.display_name || "-"}
                     {user.is_super_admin && (
                       <Badge variant="secondary" className="text-xs">
                         SA
+                      </Badge>
+                    )}
+                    {(user.sso_providers ?? []).map((provider) => (
+                      <span
+                        key={`sso-${provider}`}
+                        role="img"
+                        aria-label={`${provider} SSO`}
+                        title={`Signs in with ${provider} single sign-on`}
+                        className="inline-flex shrink-0 text-sky-500 dark:text-sky-400"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                    ))}
+                    {(user.sso_link_pending ?? [])
+                      .filter((provider) => !(user.sso_providers ?? []).includes(provider))
+                      .map((provider) => (
+                        <span
+                          key={`sso-pending-${provider}`}
+                          role="img"
+                          aria-label={`${provider} SSO pending`}
+                          title={`${provider} SSO pending: links at this user's next ${provider} sign-in`}
+                          className="inline-flex shrink-0 text-muted-foreground"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
+                      ))}
+                    {user.is_idp_managed && (
+                      <Badge variant="outline" className="text-xs" title="SSO-only account: no local password">
+                        SSO only
+                      </Badge>
+                    )}
+                    {user.setup_super_admin && (
+                      <Badge variant="outline" className="text-xs">
+                        Break-glass account
                       </Badge>
                     )}
                   </div>
@@ -275,7 +310,11 @@ export function UsersTab() {
                         <Pencil className="h-4 w-4 mr-2" />
                         Edit
                       </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => openPasswordDialog(user)}>
+                      <DropdownMenuItem
+                        onClick={() => openPasswordDialog(user)}
+                        disabled={user.is_idp_managed}
+                        title={user.is_idp_managed ? "SSO-only account: no local password" : undefined}
+                      >
                         <KeyRound className="h-4 w-4 mr-2" />
                         Set Password
                       </DropdownMenuItem>
@@ -376,6 +415,7 @@ export function UsersTab() {
                 )}
               </div>
             </div>
+            {editingUser && <UserSsoSection userId={editingUser.id} />}
             <div className="flex items-center space-x-2">
               <Checkbox
                 id="is_super_admin"

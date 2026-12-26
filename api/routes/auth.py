@@ -330,6 +330,92 @@ def _log_login_audit(
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+
+async def _consume_sso_link(http_request: Request, confirmed: bool, subject: Optional[str]) -> bool:
+    """After a successful password login: consume the browser's link cookie and,
+    when the user ticked the confirmation AND signed in as the link's target
+    user, write the identity link (local proof). Otherwise the intent is
+    discarded. Never fails the password login."""
+    import asyncio
+
+    from api.routes import sso_common
+    from core.sso.config import LINK_TOKEN_TTL_SECONDS
+    from core.sso.linking import LINK_TOKEN_KIND, link_by_local_proof
+
+    try:
+        config = sso_common.get_config()
+        token = sso_common.read_bound_cookie(http_request, sso_common.LINK_COOKIE, config)
+        if not token:
+            return False
+        payload = sso_common.get_one_time_store(config).take(LINK_TOKEN_KIND, token, LINK_TOKEN_TTL_SECONDS)
+        if not payload or not confirmed or not subject or not config.enabled:
+            return False
+        repo = sso_common.get_repo()
+        user = await asyncio.to_thread(repo.get_sso_user_by_external_id, subject)
+        return await asyncio.to_thread(link_by_local_proof, repo, payload, user)
+    except Exception as e:  # a link failure never fails the password login
+        logger.warning("SSO link on password login failed: %s", type(e).__name__)
+        return False
+
+
+_SSO_SESSION_EXPIRED = {
+    "error": "sso_session_expired",
+    "error_description": "Your single sign-on session has ended. Please sign in again.",
+    "detail": {"code": "sso_session_expired",
+               "message": "Your single sign-on session has ended. Please sign in again."},
+}
+
+
+async def _sso_refresh_refusal(result: SessionResult) -> Optional[dict]:
+    """The 401 body when the refreshed session is an SSO session past its cap,
+    of a disabled provider, or under the kill switch (its GoTrue session is
+    deleted). None otherwise. Fails closed: if the check cannot run, the
+    refresh is refused with 503 (retryable) rather than letting a possibly
+    capped or kill-switched SSO session refresh."""
+    import asyncio
+
+    from api.routes import sso_common
+    from core.sso.sessions import enforce_refresh
+
+    access_token = result.body.get("access_token")
+    if not isinstance(access_token, str):
+        return None
+    try:
+        validation = get_identity_provider().validate_token(access_token)
+        session_id = validation.claims.get("session_id") if validation.active else None
+        if not session_id:
+            return None
+        reason = await asyncio.to_thread(
+            enforce_refresh, sso_common.get_repo(), str(session_id), sso_common.get_config())
+    except Exception as e:
+        logger.error("SSO refresh check failed: %s", type(e).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "sso_check_unavailable",
+                    "message": "Could not verify the session right now. Please retry."},
+            headers={"Retry-After": "5"},
+        ) from e
+    return dict(_SSO_SESSION_EXPIRED) if reason else None
+
+
+async def _refuse_sso_only(user_id: UUID) -> None:
+    """403 sso_only_account for Entra-created users (C6). Fails closed."""
+    import asyncio
+
+    from api.routes import sso_common
+
+    if not get_app_db_uri():
+        return  # no application database: no SSO-provisioned users can exist
+    try:
+        managed = await asyncio.to_thread(sso_common.get_repo().is_idp_managed, str(user_id))
+    except Exception as e:
+        logger.error("SSO-only check failed: %s", type(e).__name__)
+        raise HTTPException(status_code=503, detail="Authentication service unavailable")
+    if managed:
+        raise HTTPException(status_code=403, detail={
+            "code": "sso_only_account",
+            "message": "This account signs in with single sign-on and has no Catalyst password."})
+
 _PROVIDER_UNAVAILABLE_DETAIL = "Authentication service unavailable"
 
 
@@ -361,10 +447,17 @@ class SyncUserResponse(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    """Login request with email and password."""
+    """Login request with email and password.
+
+    ``sso_link_confirm`` (CAT-301): the user confirmed linking the Microsoft
+    account named by ``GET /auth/sso/link-intent``. The link token itself is
+    read only from the browser-bound ``catalyst-sso-link`` cookie (send the
+    login with credentials); a token in the body is ignored.
+    """
 
     email: EmailStr
     password: str
+    sso_link_confirm: bool = False
 
 
 class RefreshRequest(BaseModel):
@@ -411,6 +504,9 @@ async def login(request: LoginRequest, http_request: Request):
     # Check lockout before rate limit (locked accounts get fast rejection)
     _check_lockout(email)
     _check_login_rate_limit(email, ip)
+    if request.sso_link_confirm:
+        from api.routes.sso_common import LINK_PER_MINUTE, check_rate_limit
+        check_rate_limit(http_request, "link", LINK_PER_MINUTE)
 
     tracker = _get_lockout_tracker()
 
@@ -430,6 +526,13 @@ async def login(request: LoginRequest, http_request: Request):
             user_id=str(user_id),
         )
         # user.login is published by core.auth_events from the LOGIN_SUCCESS audit write.
+        linked = await _consume_sso_link(http_request, request.sso_link_confirm, result.subject)
+        response = JSONResponse(status_code=result.status_code,
+                                content={**dict(result.body), "sso_linked": linked})
+        if any(name.endswith("catalyst-sso-link") for name in http_request.cookies):
+            from api.routes.sso_common import LINK_COOKIE, clear_bound_cookie
+            clear_bound_cookie(response, LINK_COOKIE)
+        return response
     else:
         # Failure: record and log
         tracker.record_failure(email)
@@ -457,6 +560,10 @@ async def refresh_token(request: RefreshRequest):
         result = await get_identity_provider().refresh_session(request.refresh_token)
     except IdentityProviderUnavailableError as e:
         raise _provider_unavailable(e)
+    if result.ok:
+        refusal = await _sso_refresh_refusal(result)
+        if refusal is not None:
+            return JSONResponse(status_code=401, content=refusal)
     return _session_response(result)
 
 
@@ -639,6 +746,7 @@ async def change_own_password(
                 "password cannot be changed here."
             ),
         )
+    await _refuse_sso_only(user.id)
     if payload.current_password == payload.new_password:
         raise HTTPException(
             status_code=400,
