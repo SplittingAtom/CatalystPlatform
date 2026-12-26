@@ -1,32 +1,12 @@
 @import "tailwindcss";
 /* Catalyst design tokens (Style Dictionary, packages/tokens) — shared look */
 @import "../../../../packages/tokens/dist/web/index.css";
+/*
+ * Shared Catalyst base layer — the same border/ring tokens, body type,
+ * ambient background, glow utilities (incl. .glow-hover) and themed
+ * scrollbars as the Data Lake (CAT-315).
+ */
+@import "../../../../packages/ui/styles/base.css";
 
 /* Scan the shared component library for Tailwind classes */
 @source "../../../../packages/ui/src";
-
-@custom-variant dark (&:is(.dark *));
-
-@layer base {
-  body {
-    @apply bg-background text-foreground;
-    -webkit-font-smoothing: antialiased;
-  }
-}
-
-/* Rehoboam ambient background (dark themes) — matches the Data Lake */
-.dark body,
-.tokyo-night body {
-  background-image:
-    radial-gradient(ellipse 80% 60% at 50% -10%, var(--glow-color) 0%, transparent 60%);
-  background-attachment: fixed;
-}
-
-/* Panel hover-glow: cards/panels glow in the active theme glow-color on hover */
-.glow-hover {
-  transition: box-shadow 0.2s ease, border-color 0.2s ease;
-}
-.glow-hover:hover {
-  border-color: var(--primary);
-  box-shadow: var(--glow-md);
-}

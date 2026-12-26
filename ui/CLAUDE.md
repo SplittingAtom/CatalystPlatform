@@ -244,6 +244,12 @@ Theme colors are design tokens owned by `packages/tokens` (Style Dictionary).
 do not edit by hand — edit `packages/tokens/tokens/` and run `npm run build`
 there, which re-syncs it).
 
+The base layer (token borders/focus rings, body type, `dark`/`tokyo-night`
+variants, ambient background, glow utilities, themed scrollbars) lives in
+`packages/ui/styles/base.css` and is shared with Foundry; the Card family
+lives in `@catalyst/ui` (`components/ui/card.tsx` re-exports it). Change
+either there so both products stay identical.
+
 | Theme | Icon | Description |
 |-------|------|-------------|
 | Light | Sun | White backgrounds |
