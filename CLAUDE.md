@@ -497,6 +497,7 @@ All data endpoints return JSON with columnar data:
 | [docs/monitoring.md](docs/monitoring.md) | Prometheus metrics, Grafana dashboards, alerting |
 | [docs/catalog-health.md](docs/catalog-health.md) | Catalog health checks and auto-repair |
 | [docs/query.md](docs/query.md) | SQL query execution |
+| [docs/lake-sql/](docs/lake-sql/README.md) | **Writing lake SQL** — benchmarked best practices for DuckDB + DataFusion (routing, pushdown literal rules, BI recipes, bronze→silver→gold CTAS chunking, dialect portability); source for agent skills |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
 | [docs/workspaces/](docs/workspaces/README.md) | Catalyst Foundry (standalone product): overview, getting started, developer guide for lake access |
 | [docs/workspaces/model-serving.md](docs/workspaces/model-serving.md) | Model Serving: deploy models as versioned REST endpoints (`model` Runtime type, serving router, inference log) |
