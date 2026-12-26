@@ -125,12 +125,12 @@ GROUP BY entry_id HAVING count(*) > 1 ORDER BY n DESC LIMIT 10
 
 -- What sits beyond p99, on a large table: no WHERE, sort the bounded sample instead
 SELECT fare_amount, count(*) AS n
-FROM (SELECT fare_amount FROM nyc.taxi_integration.yellowcab LIMIT 100000)
+FROM (SELECT fare_amount FROM nyc.tlc_raw.yellow_trips LIMIT 100000)
 GROUP BY 1 ORDER BY 1 DESC LIMIT 20
 
 -- How many rows cross a threshold, on a large table
 SELECT count(*) FILTER (WHERE fare_amount > 150) AS over_150, count(fare_amount) AS nn
-FROM (SELECT fare_amount FROM nyc.taxi_integration.yellowcab LIMIT 100000)
+FROM (SELECT fare_amount FROM nyc.tlc_raw.yellow_trips LIMIT 100000)
 
 -- Rows per month for a time column
 SELECT date_trunc('month', ts) AS month, count(ts) AS n

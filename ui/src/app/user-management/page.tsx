@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Key,
+  LogIn,
   Loader2,
   Shield,
   ShieldAlert,
@@ -19,6 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useAuth } from "@/components/auth/auth-provider";
 import { RequireSuperAdmin } from "@/components/auth/permission-gate";
+import { SsoAdminTab } from "@/components/sso/sso-admin-tab";
 import {
   UsersTab,
   RolesTab,
@@ -121,7 +123,7 @@ export default function UserManagementPage() {
               }
             >
               <Tabs defaultValue="users" className="space-y-4">
-                <TabsList className="grid w-full grid-cols-4">
+                <TabsList className="grid w-full grid-cols-5">
                   <TabsTrigger value="users" className="flex items-center gap-2">
                     <UserPlus className="h-4 w-4" />
                     Users
@@ -138,6 +140,10 @@ export default function UserManagementPage() {
                     <Key className="h-4 w-4" />
                     Service Accounts
                   </TabsTrigger>
+                  <TabsTrigger value="sso" className="flex items-center gap-2">
+                    <LogIn className="h-4 w-4" />
+                    Single sign-on
+                  </TabsTrigger>
                 </TabsList>
 
                 <Card>
@@ -153,6 +159,9 @@ export default function UserManagementPage() {
                     </TabsContent>
                     <TabsContent value="service-accounts" className="mt-0">
                       <ServiceAccountsTab />
+                    </TabsContent>
+                    <TabsContent value="sso" className="mt-0">
+                      <SsoAdminTab />
                     </TabsContent>
                   </CardContent>
                 </Card>

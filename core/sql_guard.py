@@ -35,8 +35,19 @@ ALWAYS_FORBIDDEN = frozenset({
 })
 
 # What a non-admin may run. DuckDB classifies DESCRIBE, SHOW, SUMMARIZE,
-# VALUES, FROM-first and read-only PRAGMAs as SELECT.
+# VALUES and FROM-first as SELECT. (DuckDB 1.x also rewrote read-only PRAGMAs
+# to SELECT; 2.0 reports them as PRAGMA, which is forbidden — CAT-289.)
 NON_ADMIN_ALLOWED = frozenset({ST.SELECT, ST.EXPLAIN})
+
+# DuckDB 2.0 returns a dynamic PIVOT (no IN list) as ONE opaque MULTI
+# statement wrapping its generated CREATE TYPE plus the user's statement —
+# which may be a SELECT, but also an INSERT, COPY or CREATE TABLE AS. DuckDB
+# 1.x returned the parts separately. The wrapped statement's type is not
+# visible, so a MULTI is refused for every caller (fail closed, CAT-289).
+_DYNAMIC_PIVOT_MESSAGE = (
+    "PIVOT without an explicit IN list is not allowed; list the pivot values "
+    "(PIVOT ... ON col IN ('a', 'b') ...)"
+)
 
 
 class ForbiddenStatement(ValueError):
@@ -95,6 +106,8 @@ def require_single_statement(sql: str) -> Any:
             f"Exactly one SQL statement is allowed per request, got {len(statements)}"
         )
     statement_type = statements[0].type
+    if statement_type == ST.MULTI:
+        raise ForbiddenStatement(_DYNAMIC_PIVOT_MESSAGE)
     if statement_type in ALWAYS_FORBIDDEN:
         raise ForbiddenStatement(
             f"{statement_type.name} statements are not allowed"
@@ -132,6 +145,12 @@ def require_single_select(sql: str) -> None:
             f"Expected exactly one SELECT statement, got {len(statements)}"
         )
     statement_type = statements[0].type
+    if statement_type == ST.MULTI:
+        # 1.x saw a dynamic PIVOT's CREATE TYPE + SELECT as two statements.
+        raise ReadOnlyViolation(
+            "Expected exactly one SELECT statement; a PIVOT without an IN list "
+            "expands to several"
+        )
     if statement_type != ST.SELECT:
         raise ReadOnlyViolation(
             f"Only SELECT queries are allowed (got {statement_type.name})"
@@ -270,7 +289,7 @@ def _referenced_names(sql: str) -> tuple[set[str], set[str]]:
     con = duckdb.connect()
     try:
         lock_down(con)
-        tree = json.loads(con.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()[0])
+        tree = json.loads(con.execute("SELECT json_serialize_sql(?)", [sql]).fetchall()[0][0])
         if tree.get("error"):
             return _token_names(con, sql)
         functions: set[str] = set()
@@ -305,7 +324,7 @@ def reject_pivot_without_in(sql: str) -> None:
     statements carry no source text (see ``_user_statements``).
     """
     statements = parse_statements(sql)
-    if any(s.type == ST.CREATE and not s.query for s in statements):
+    if any(s.type == ST.MULTI or (s.type == ST.CREATE and not s.query) for s in statements):
         raise ForbiddenStatement(
             "PIVOT in a view needs an explicit IN list (PIVOT ... ON col IN ('a', 'b') ...); "
             "otherwise its columns are taken from the data"

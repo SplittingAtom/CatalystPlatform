@@ -331,6 +331,7 @@ NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
 sudo kubectl set image deployment/api api=$NEW -n catalyst
 sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
 sudo kubectl set image deployment/compute compute=$NEW -n catalyst
+sudo kubectl set image deployment/duckdb-query duckdb-query=$NEW -n catalyst   # also digest-pinned on the api image
 sudo kubectl rollout status deployment/api -n catalyst
 sudo kubectl rollout status deployment/compute -n catalyst
 
@@ -346,6 +347,9 @@ sudo kubectl rollout restart deployment/ui -n catalyst
 #   sudo kubectl set image deployment/flight-rust flight-rust=localhost:30500/catalyst/flight-rust@sha256:<digest> -n catalyst
 # Never `kubectl apply` k8s/data/flight-rust.yaml as-is: its image is :latest —
 # substitute the live digest first (sed) or the apply reverts the image.
+# Entra SSO: the api env needs SSO_ENCRYPTION_KEY from Secret catalyst-sso-key (created 2026-12-05;
+# rotating it makes stored provider client secrets unreadable). The workspaces-bff and workspaces-app
+# deployments are digest-pinned too (container names bff / workspaces-app).
 # Other images: shield (./shield), flight-rust (-f rust-flight/Dockerfile),
 # terminal (-f docker/terminal/Dockerfile)
 ```
@@ -493,10 +497,12 @@ All data endpoints return JSON with columnar data:
 | [docs/datalake-storage.md](docs/datalake-storage.md) | Multi-bucket S3 storage and file browser |
 | [docs/authentication.md](docs/authentication.md) | Auth system and permissions |
 | [docs/personal-api-keys.md](docs/personal-api-keys.md) | Self-service API keys for automation |
+| [docs/sso-entra-setup.md](docs/sso-entra-setup.md) | Microsoft Entra ID single sign-on (OIDC): app registration, app-role → GBAC mappings, break-glass, troubleshooting; design in [docs/specs/entra-sso-oidc.md](docs/specs/entra-sso-oidc.md) |
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |
 | [docs/monitoring.md](docs/monitoring.md) | Prometheus metrics, Grafana dashboards, alerting |
 | [docs/catalog-health.md](docs/catalog-health.md) | Catalog health checks and auto-repair |
 | [docs/query.md](docs/query.md) | SQL query execution |
+| [docs/lake-sql/](docs/lake-sql/README.md) | **Writing lake SQL** — benchmarked best practices for DuckDB + DataFusion (routing, pushdown literal rules, BI recipes, bronze→silver→gold CTAS chunking, dialect portability); source for agent skills |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
 | [docs/workspaces/](docs/workspaces/README.md) | Catalyst Foundry (standalone product): overview, getting started, developer guide for lake access |
 | [docs/workspaces/model-serving.md](docs/workspaces/model-serving.md) | Model Serving: deploy models as versioned REST endpoints (`model` Runtime type, serving router, inference log) |

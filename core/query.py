@@ -25,6 +25,7 @@ from core.data_policies.enforcement import (
     filter_columns,
     policy_for,
 )
+from core.duckdb_sandbox import fetch_arrow_table
 from core.query_registration import register_lake_table
 from core.sequential_scan import count_only_projection, sequential_batch_reader
 from core.ttl_cache import TTLCache
@@ -1043,6 +1044,30 @@ def _setup_duckdb_with_tables(
         raise
 
 
+def _first_row(con, sql: str) -> Optional[tuple]:
+    """First row of ``sql`` with the result fully drained (or None).
+
+    DuckDB 2.0 keeps a partially fetched execute() result open on the
+    connection and then refuses register()/sql()/unregister() with
+    ResourceInUseException. Every caller here wants a single aggregate row,
+    so draining costs nothing and leaves the connection reusable.
+    """
+    rows = con.execute(sql).fetchall()
+    return rows[0] if rows else None
+
+
+def _result_columns(con, sql: str) -> set[str]:
+    """Column names of ``sql``'s result, leaving the connection reusable.
+
+    The result is drained after reading ``description`` for the same reason
+    as _first_row (callers pass a LIMIT 0 query, so this is free).
+    """
+    result = con.execute(sql)
+    columns = {desc[0] for desc in result.description}
+    result.fetchall()
+    return columns
+
+
 def query_sql(
     catalog: Catalog,
     sql: str,
@@ -1120,7 +1145,7 @@ def query_sql(
     )
     try:
         try:
-            return _limit(con.execute(expanded_sql).fetch_arrow_table())
+            return _limit(fetch_arrow_table(con, expanded_sql))
         except Exception as e:
             import duckdb
 
@@ -1139,7 +1164,7 @@ def query_sql(
                 catalog, sql, streaming=False, read_only=read_only,
                 policy_resolver=policy_resolver,
             )
-            return _limit(con.execute(expanded_sql).fetch_arrow_table())
+            return _limit(fetch_arrow_table(con, expanded_sql))
     finally:
         con.close()
 
@@ -1183,15 +1208,14 @@ def query_sql_paginated(
     try:
         # Get total count
         count_sql = f"SELECT COUNT(*) AS _total FROM ({expanded_sql}) AS _q"
-        total_count = con.execute(count_sql).fetchone()[0]
+        total_count = _first_row(con, count_sql)[0]
 
         # Build paginated query
         order_clause = ""
         if sort_column:
             # Validate sort_column exists in query result schema
             schema_sql = f"SELECT * FROM ({expanded_sql}) AS _q LIMIT 0"
-            schema_result = con.execute(schema_sql).description
-            valid_columns = {desc[0] for desc in schema_result}
+            valid_columns = _result_columns(con, schema_sql)
             if sort_column not in valid_columns:
                 raise ValueError(
                     f"Invalid sort column: '{sort_column}'. "
@@ -1207,7 +1231,7 @@ def query_sql_paginated(
             f"{order_clause} LIMIT {limit} OFFSET {offset}"
         )
 
-        result = con.execute(paginated_sql).fetch_arrow_table()
+        result = fetch_arrow_table(con, paginated_sql)
         return result, total_count
     finally:
         con.close()
@@ -1235,8 +1259,7 @@ def query_column_stats(
     try:
         # Validate column exists in query result schema
         schema_sql = f"SELECT * FROM ({expanded_sql}) AS _q LIMIT 0"
-        schema_result = con.execute(schema_sql).description
-        valid_columns = {desc[0] for desc in schema_result}
+        valid_columns = _result_columns(con, schema_sql)
         if column not in valid_columns:
             raise ValueError(
                 f"Column '{column}' not found in query result. "
@@ -1250,7 +1273,7 @@ def query_column_stats(
 
         # Get column type
         type_sql = f"{base_cte} SELECT typeof({quoted_col}) FROM _stats_base LIMIT 1"
-        type_result = con.execute(type_sql).fetchone()
+        type_result = _first_row(con, type_sql)
         if not type_result:
             return {"column": column, "data_type": "unknown", "count": 0}
 
@@ -1264,7 +1287,7 @@ def query_column_stats(
             f"COUNT(DISTINCT {quoted_col}) AS distinct_count "
             f"FROM _stats_base"
         )
-        common_result = con.execute(common_sql).fetchone()
+        common_result = _first_row(con, common_sql)
         total_count = common_result[0]
         non_null_count = common_result[1]
         null_count = total_count - non_null_count
@@ -1298,7 +1321,7 @@ def query_column_stats(
                 f"AVG({quoted_col}::DOUBLE), STDDEV({quoted_col}::DOUBLE) "
                 f"FROM _stats_base"
             )
-            num_result = con.execute(num_sql).fetchone()
+            num_result = _first_row(con, num_sql)
             min_val = num_result[0]
             max_val = num_result[1]
             stats["min"] = float(min_val) if min_val is not None else None

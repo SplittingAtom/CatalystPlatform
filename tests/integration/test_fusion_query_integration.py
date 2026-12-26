@@ -301,7 +301,7 @@ class TestQueryMerge:
                     )
 
             try:
-                result = con.execute("SELECT * FROM test.ns.data").fetch_arrow_table()
+                result = con.sql("SELECT * FROM test.ns.data").to_arrow_table()
                 assert result.num_rows == 5  # 3 cold + 2 hot
                 values = sorted(result.column("value").to_pylist())
                 assert values == ["cold1", "cold2", "cold3", "hot1", "hot2"]
@@ -336,7 +336,7 @@ class TestQueryMerge:
                 )
 
         try:
-            result = con.execute("SELECT * FROM test.ns.plain").fetch_arrow_table()
+            result = con.sql("SELECT * FROM test.ns.plain").to_arrow_table()
             assert result.num_rows == 2
         finally:
             con.close()
@@ -372,7 +372,7 @@ class TestQueryMerge:
                 )
 
         try:
-            result = con.execute("SELECT * FROM test.ns.data").fetch_arrow_table()
+            result = con.sql("SELECT * FROM test.ns.data").to_arrow_table()
             # Should still have cold data despite hot tier failure
             assert result.num_rows == 3
         finally:

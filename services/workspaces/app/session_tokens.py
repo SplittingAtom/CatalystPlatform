@@ -46,6 +46,12 @@ def carried_claims(payload: dict) -> dict:
     }
 
 
+def gotrue_session_id(payload: dict) -> str | None:
+    """GoTrue ``session_id`` of a GoTrue token, or the ``gsid`` a session carries."""
+    value = payload.get("gsid") or payload.get("session_id")
+    return str(value) if value else None
+
+
 def create_session_token(
     payload: dict, session_key: str, ttl_seconds: int,
     max_lifetime_seconds: int, now: int | None = None,
@@ -60,6 +66,10 @@ def create_session_token(
     auth_at = int(payload.get("auth_at") or now)
     claims = {
         **carried_claims(payload),
+        # The GoTrue session this BFF session extends (SSO cap / revocation
+        # checks at refresh). Kept in the session cookie only, never re-emitted
+        # on minted access tokens.
+        **({"gsid": gsid} if (gsid := gotrue_session_id(payload)) else {}),
         "aud": SESSION_AUDIENCE,
         "iss": ISSUER,
         "jti": payload.get("jti") or uuid.uuid4().hex,
