@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Loader2, MoreHorizontal, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Loader2, MoreHorizontal, Pencil, Plus, Trash2, UserCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,6 +45,8 @@ import {
   listRoles,
   listUsers,
 } from "@/lib/api";
+import { takeOverMembership } from "@/lib/api/sso";
+import { adminErrorMessage } from "@/lib/sso";
 import type { GroupSummary, Role, Permission, UserSummary } from "@/types/auth";
 import { PermissionMatrix } from "./permission-matrix";
 
@@ -66,6 +68,8 @@ export function GroupsTab() {
   const [error, setError] = useState<string | null>(null);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [membersOnly, setMembersOnly] = useState(false);
+  // user id -> provider display name, for memberships managed by Entra
+  const [managedMembers, setManagedMembers] = useState<Record<string, string>>({});
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -99,6 +103,7 @@ export function GroupsTab() {
   const openEditDialog = async (group: GroupSummary, onlyMembers = false) => {
     setEditingGroup(group);
     setMembersOnly(onlyMembers);
+    setManagedMembers({});
     setFormData({
       name: group.name,
       description: group.description || "",
@@ -115,6 +120,13 @@ export function GroupsTab() {
       const res = await getGroup(group.id);
       if (res.data) {
         const groupData = res.data;
+        setManagedMembers(
+          Object.fromEntries(
+            groupData.members
+              .filter((m: UserSummary) => m.managed_by_provider)
+              .map((m: UserSummary) => [m.id, m.managed_by_provider as string]),
+          ),
+        );
         setFormData((prev) => ({
           ...prev,
           permissions: groupData.permissions || [],
@@ -161,6 +173,24 @@ export function GroupsTab() {
       setError("Failed to save group");
     }
     setSaving(false);
+  };
+
+  const handleTakeOver = async (userId: string) => {
+    if (!editingGroup) return;
+    if (
+      !confirm(
+        "Take over this membership? Entra will no longer add or remove this user in this group; it becomes a manual membership.",
+      )
+    )
+      return;
+    const res = await takeOverMembership(userId, editingGroup.id);
+    if (res.error) {
+      setError(adminErrorMessage(res.error));
+      return;
+    }
+    setManagedMembers((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([id]) => id !== userId)),
+    );
   };
 
   const handleDelete = async (groupId: string) => {
@@ -370,21 +400,40 @@ export function GroupsTab() {
                         const user = users.find((u) => u.id === userId);
                         return (
                           <div key={userId} className="flex items-center justify-between">
-                            <span className="text-sm">
+                            <span className="flex items-center gap-2 text-sm">
                               {user?.display_name || user?.email || userId}
+                              {managedMembers[userId] && (
+                                <Badge variant="outline" className="text-xs">
+                                  Managed by {managedMembers[userId]}
+                                </Badge>
+                              )}
                             </span>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-6 w-6"
-                              onClick={() => setFormData({
-                                ...formData,
-                                user_ids: formData.user_ids.filter((id) => id !== userId),
-                              })}
-                              aria-label="Remove user"
-                            >
-                              <X className="h-3 w-3" />
-                            </Button>
+                            <div className="flex items-center gap-1">
+                              {managedMembers[userId] && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 px-2 text-xs"
+                                  onClick={() => handleTakeOver(userId)}
+                                >
+                                  <UserCheck className="mr-1 h-3 w-3" />
+                                  Take over
+                                </Button>
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6"
+                                disabled={!!managedMembers[userId]}
+                                onClick={() => setFormData({
+                                  ...formData,
+                                  user_ids: formData.user_ids.filter((id) => id !== userId),
+                                })}
+                                aria-label="Remove user"
+                              >
+                                <X className="h-3 w-3" />
+                              </Button>
+                            </div>
                           </div>
                         );
                       })

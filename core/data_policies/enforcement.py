@@ -23,7 +23,7 @@ import duckdb
 import pyarrow as pa
 
 from core.data_policies.models import MaskingDirective, RowFilterDirective
-from core.duckdb_sandbox import SandboxedConnection, open_connection
+from core.duckdb_sandbox import SandboxedConnection, fetch_arrow_table, open_connection
 from core.sql_guard import lock_down
 
 logger = logging.getLogger(__name__)
@@ -184,10 +184,11 @@ def apply_policy(
     try:
         staging.register("src", source)
         lock_down(staging)
-        result = staging.execute(sql, params)
         if streaming:
-            return _closing_reader(table_id, policy, result.to_arrow_reader(), staging)
-        table = result.fetch_arrow_table()
+            # 2.0 default batch (131,072 rows): peak stays ~one batch (CAT-289).
+            reader = staging.sql(sql, params=params).to_arrow_reader()
+            return _closing_reader(table_id, policy, reader, staging)
+        table = fetch_arrow_table(staging, sql, params)
     except duckdb.Error as exc:
         staging.close()
         raise _policy_error(table_id, policy, exc) from exc

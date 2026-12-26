@@ -71,7 +71,7 @@ def _seed_behavior(sql_catalog) -> None:
 
 
 def _checksum(con, sql: str) -> tuple[int, str]:
-    result = con.execute(sql).fetch_arrow_table()
+    result = con.sql(sql).to_arrow_table()
     rows = sorted(map(tuple, zip(*[c.to_pylist() for c in result.columns])))
     digest = hashlib.sha256(repr(rows).encode()).hexdigest()
     return result.num_rows, digest

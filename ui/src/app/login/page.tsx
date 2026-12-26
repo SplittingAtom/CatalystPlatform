@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState, useEffect, useCallback } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,23 +15,70 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Loader2, AlertCircle } from "lucide-react";
+import { Loader2, AlertCircle, Link2 } from "lucide-react";
 import { CatalystLogo } from "@/components/catalyst-logo";
+import { SsoSignInButtons } from "@/components/sso/sso-sign-in-buttons";
+import { Checkbox } from "@/components/ui/checkbox";
+import { setPendingSsoLinkConfirm } from "@/lib/supabase/client";
+import { discardSsoLinkIntent, getSsoLinkIntent } from "@/lib/api/sso";
+import {
+  isAbsoluteUrl,
+  safeReturnTo,
+  ssoErrorMessage,
+  ssoLinkBanner,
+} from "@/lib/sso";
+import type { SsoLinkIntent } from "@/types/sso";
 
-export default function LoginPage() {
+function LoginPageInner() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawReturnTo = searchParams.get("returnTo");
+  const returnTo = safeReturnTo(rawReturnTo);
+  const ssoError = ssoErrorMessage(searchParams.get("sso_error"));
+  // sso_link=1 is only a flag: the link token is an HttpOnly cookie on the API host.
+  const ssoLinkPending = searchParams.get("sso_link") === "1";
   const { user, isLoading, authEnabled, login } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [linkIntent, setLinkIntent] = useState<SsoLinkIntent | null>(null);
+  const [linkConfirmed, setLinkConfirmed] = useState(false);
+
+  useEffect(() => {
+    if (!ssoLinkPending) return;
+    let cancelled = false;
+    getSsoLinkIntent().then((intent) => {
+      if (cancelled) return;
+      setLinkIntent(intent);
+      if (intent) setEmail((current) => current || intent.email);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ssoLinkPending]);
+
+  const cancelLink = async () => {
+    await discardSsoLinkIntent();
+    setLinkIntent(null);
+    setLinkConfirmed(false);
+  };
+
+  const navigateAfterLogin = useCallback(() => {
+    // Foundry passes an absolute URL: needs a full navigation off this origin.
+    if (isAbsoluteUrl(returnTo)) {
+      window.location.assign(returnTo);
+    } else {
+      router.push(returnTo);
+    }
+  }, [returnTo, router]);
 
   // Redirect if already logged in or auth is disabled
   useEffect(() => {
     if (!isLoading && (user || !authEnabled)) {
-      router.push("/");
+      navigateAfterLogin();
     }
-  }, [user, isLoading, authEnabled, router]);
+  }, [user, isLoading, authEnabled, navigateAfterLogin]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -39,11 +86,12 @@ export default function LoginPage() {
     setIsSubmitting(true);
 
     try {
+      setPendingSsoLinkConfirm(Boolean(linkIntent) && linkConfirmed);
       const result = await login(email, password);
       if (result.error) {
         setError(result.error);
       } else {
-        router.push("/");
+        navigateAfterLogin();
       }
     } catch {
       setError("An unexpected error occurred. Please try again.");
@@ -83,6 +131,40 @@ export default function LoginPage() {
         </CardHeader>
         <form onSubmit={handleSubmit}>
           <CardContent className="space-y-4">
+            {linkIntent && (
+              <Alert>
+                <Link2 className="h-4 w-4" />
+                <AlertDescription className="space-y-3">
+                  <p>{ssoLinkBanner(linkIntent)}</p>
+                  <div className="flex items-start gap-2">
+                    <Checkbox
+                      id="sso-link-confirm"
+                      checked={linkConfirmed}
+                      onCheckedChange={(value) => setLinkConfirmed(value === true)}
+                      disabled={isSubmitting}
+                    />
+                    <Label htmlFor="sso-link-confirm" className="text-sm font-normal leading-snug">
+                      Link {linkIntent.provider_name} account <strong>{linkIntent.email}</strong> to my
+                      Catalyst account
+                    </Label>
+                  </div>
+                  <button
+                    type="button"
+                    className="text-xs underline text-muted-foreground"
+                    onClick={cancelLink}
+                    disabled={isSubmitting}
+                  >
+                    Don&apos;t link
+                  </button>
+                </AlertDescription>
+              </Alert>
+            )}
+            {ssoError && !error && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>{ssoError}</AlertDescription>
+              </Alert>
+            )}
             {error && (
               <Alert variant="destructive">
                 <AlertCircle className="h-4 w-4" />
@@ -133,7 +215,22 @@ export default function LoginPage() {
             </Button>
           </CardFooter>
         </form>
+        <SsoSignInButtons returnTo={rawReturnTo} />
       </Card>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center">
+          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+        </div>
+      }
+    >
+      <LoginPageInner />
+    </Suspense>
   );
 }
