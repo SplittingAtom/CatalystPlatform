@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { iconsOf, monogram, openable, openedOf, statusNote } from "../src/foundry/apps/model";
+import {
+  actionFor, iconsOf, isTransitional, lifecycleOf, mergeIcons, monogram, openable, openedOf, statusNote, withStatus,
+  type PickerApp,
+} from "../src/foundry/apps/model";
 
 const A = "3f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 const B = "4f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
@@ -64,5 +67,47 @@ describe("monogram and status", () => {
     expect(statusNote({ id: A, name: "d", status: "stopped" })).toBe("Hibernated");
     expect(statusNote({ id: A, name: "d", status: "ready", url: "https://d.example.io" })).toBe("");
     expect(statusNote({ id: A, name: "d", status: "ready" })).toBe("No URL yet");
+  });
+});
+
+describe("start/stop model", () => {
+  const app = (over: Partial<PickerApp> = {}): PickerApp => ({ id: A, name: "dash", status: "ready", workspaceRef: "acme", ...over });
+
+  it("reads workspace_ref only when well formed", () => {
+    const o = openedOf({ apps: [
+      { runtime_id: A, name: "a", status: "ready", workspace_ref: "acme" },
+      { runtime_id: B, name: "b", status: "ready", workspace_ref: "../etc" },
+    ] });
+    expect(o?.apps.map((a) => a.workspaceRef)).toEqual(["acme", undefined]);
+  });
+
+  it("offers start for stopped/paused, stop for ready, nothing otherwise or without a workspace", () => {
+    expect(actionFor(app({ status: "stopped" }))).toBe("start");
+    expect(actionFor(app({ status: "paused" }))).toBe("start");
+    expect(actionFor(app())).toBe("stop");
+    for (const s of ["starting", "provisioning", "stopping", "error", "unknown"]) expect(actionFor(app({ status: s }))).toBeNull();
+    expect(actionFor(app({ workspaceRef: undefined }))).toBeNull();
+    expect(isTransitional(app({ status: "starting" }))).toBe(true);
+    expect(isTransitional(app())).toBe(false);
+  });
+
+  it("reads a lifecycle result only for the same runtime", () => {
+    expect(lifecycleOf({ runtime: { id: A, status: "starting", status_message: "pulling" } }, A))
+      .toEqual({ status: "starting", statusMessage: "pulling" });
+    expect(lifecycleOf({ runtime: { id: B, status: "starting" } }, A)).toBeNull();
+    expect(lifecycleOf({ runtime: { id: A, status: "<b>" } }, A)).toBeNull();
+    expect(lifecycleOf(null, A)).toBeNull();
+  });
+
+  it("replaces one status and merges icons without mutating inputs", () => {
+    const apps = [app(), app({ id: B, name: "b" })];
+    const next = withStatus(apps, B, { status: "stopping" });
+    expect(next[1]?.status).toBe("stopping");
+    expect(apps[1]?.status).toBe("ready");
+    expect(next[0]).toBe(apps[0]);
+    const older = new Map([[A, PNG]]);
+    const merged = mergeIcons(older, new Map([[B, PNG]]));
+    expect([...merged.keys()]).toEqual([A, B]);
+    expect(older.size).toBe(1);
   });
 });

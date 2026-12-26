@@ -33,7 +33,9 @@ const (
 		"error when the Runtime is not visible in the workspace or compute's metrics route failed. Only Runtimes you can " +
 		"see in the workspace are ever sampled. Figures come from the metrics server and can be a few seconds old."
 	descOpenApplicationPicker = "Open the Application Picker, a list of every Foundry application deployed in your " +
-		"workspaces, each shown with its logo and name; clicking a ready application opens it in a new browser tab. " +
+		"workspaces, each shown with its logo and name (greyed out when it is not running); clicking a running " +
+		"application opens it in a new browser tab, and each row has a play/stop control that starts or stops it " +
+		"(through start_runtime / stop_runtime, a stop confirmed first). " +
 		"Takes no arguments. The output lists each application's name, workspace, project, status and https URL " +
 		"(ready ones first; agent Runtimes are never shown). Hosts that render MCP Apps show the picker; others " +
 		"receive the application list."
