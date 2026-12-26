@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { openedOf, queryContextFor, queryResultOf, sendToChatText, toolInputSql } from "../src/query/model";
+import { LAKE_QUERY_MAX_ROWS, formatMs, rowCountText, openedOf, queryContextFor, queryResultOf, sendToChatText, toolInputSql } from "../src/query/model";
 
 describe("query model", () => {
-  it("lifts total_count and execution time, and caps the grid at 200 rows", () => {
-    const data = { a: Array.from({ length: 500 }, (_, i) => i) };
-    const r = queryResultOf({ schema: [{ name: "a", type: "int" }], data, row_count: 500, total_count: 9000, execution_time_ms: 3.2 });
-    expect(r.row_count).toBe(200);
+  it("lifts total_count and execution time, and keeps up to 1000 rows (sort/filter/chart work on these)", () => {
+    expect(LAKE_QUERY_MAX_ROWS).toBe(1000);
+    const data = { a: Array.from({ length: 1500 }, (_, i) => i) };
+    const r = queryResultOf({ schema: [{ name: "a", type: "int" }], data, row_count: 1500, total_count: 9000, execution_time_ms: 3.2 });
+    expect(r.row_count).toBe(1000);
     expect(r.total).toBe(9000);
     expect(r.elapsedMs).toBe(3.2);
   });
@@ -66,5 +67,20 @@ describe("engines", () => {
     expect(ctx.structuredContent.engine).toBe("datafusion");
     expect(ctx.text).toContain("on DataFusion");
     expect(queryContextFor({ state: "idle" }, "SELECT 1").structuredContent.engine).toBe("duckdb");
+  });
+
+  it("formats durations as ms under a second and seconds above", () => {
+    expect(formatMs(12.4)).toBe("12 ms");
+    expect(formatMs(999.4)).toBe("999 ms");
+    expect(formatMs(1234)).toBe("1.23 s");
+    expect(formatMs(65000)).toBe("65.0 s");
+  });
+
+  it("words the row count: loaded, capped and filtered", () => {
+    expect(rowCountText(1, 1)).toBe("1 row");
+    expect(rowCountText(2, 2, 2)).toBe("2 rows");
+    expect(rowCountText(2, 2, 50)).toBe("first 2 of 50 rows");
+    expect(rowCountText(1, 2, 50)).toBe("1 shown · first 2 of 50 rows");
+    expect(rowCountText(1000, 1000, 59986052)).toBe("first 1,000 of 59,986,052 rows");
   });
 });

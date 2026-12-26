@@ -1,6 +1,6 @@
 // Pure model of Lake Query (CAT-242): the tool results it consumes and the
 // two messages it sends the host. No DOM, no bridge: unit-testable.
-import { MAX_GRID_ROWS, TOOLS, previewOf, type ModelContext, type Preview } from "../model";
+import { TOOLS, previewOf, type ModelContext, type Preview } from "../model";
 
 /** Longest SQL the editor sends (the server caps the request body at 1 MiB). */
 export const MAX_SQL_LENGTH = 64 * 1024;
@@ -8,11 +8,27 @@ export const MAX_SQL_LENGTH = 64 * 1024;
 export const TYPING_PUBLISH_MS = 400;
 /** Most of the SQL carried into model context. */
 export const MAX_CONTEXT_SQL = 4 * 1024;
+/**
+ * Most rows Lake Query keeps from a result (CAT-296). Sorting, filtering and the
+ * chart work on these, so it matches query_sql_datafusion's default row cap
+ * rather than the Explorer preview's 200.
+ */
+export const LAKE_QUERY_MAX_ROWS = 1000;
+
+/** A duration for the results bar: "12 ms" under a second, "1.23 s" / "65.0 s" above. */
+export function formatMs(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  const s = ms / 1000;
+  return `${s < 10 ? s.toFixed(2) : s.toFixed(1)} s`;
+}
 
 export interface QueryResult extends Preview {
-  /** Rows the lake reported, when it told us (the grid shows at most MAX_GRID_ROWS). */
+  /** Rows the lake reported, when it told us (the app keeps at most LAKE_QUERY_MAX_ROWS). */
   total?: number;
+  /** Server-side execution time the engine reported (execution_time_ms). */
   elapsedMs?: number;
+  /** Round trip the app measured around tools/call (absent for a host pre-run). */
+  totalMs?: number;
   /** DataFusion stopped at its row cap: more rows matched than came back. */
   truncated?: boolean;
 }
@@ -38,7 +54,12 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 /** A /query/sql body as the grid consumes it; never throws on hostile input. */
 export function queryResultOf(v: unknown): QueryResult {
-  const preview = previewOf(v);
+  // previewOf keeps the full columns but caps row_count at the Explorer's 200;
+  // Lake Query keeps up to LAKE_QUERY_MAX_ROWS of them instead.
+  const base = previewOf(v);
+  const longest = Math.max(0, ...Object.values(base.data).map((a) => a.length));
+  const claimedRows = isObject(v) && typeof v.row_count === "number" && Number.isFinite(v.row_count) ? Math.max(0, Math.floor(v.row_count)) : 0;
+  const preview = { ...base, row_count: Math.min(claimedRows, longest, LAKE_QUERY_MAX_ROWS) };
   const claimed = isObject(v) && typeof v.row_count === "number" && Number.isFinite(v.row_count) ? Math.max(0, Math.floor(v.row_count)) : undefined;
   const totalCount = isObject(v) && typeof v.total_count === "number" && Number.isFinite(v.total_count) ? Math.max(0, Math.floor(v.total_count)) : undefined;
   const total = totalCount !== undefined ? Math.max(totalCount, claimed ?? 0) : claimed;
@@ -105,7 +126,7 @@ export function queryContextFor(run: RunState, editorSql: string, engine: Engine
   const sql = editorSql.slice(0, MAX_CONTEXT_SQL);
   const on = engine === DEFAULT_ENGINE ? "" : ` on ${ENGINE_LABELS[engine]}`;
   if (run.state === "ready") {
-    const shown = Math.min(run.result.row_count, MAX_GRID_ROWS);
+    const shown = Math.min(run.result.row_count, LAKE_QUERY_MAX_ROWS);
     const total = run.result.total ?? run.result.row_count;
     const columns = run.result.schema.map((c) => ({ name: c.name, type: c.type }));
     const more = run.result.truncated ? " (more rows matched; the engine stopped at its row cap)" : "";
@@ -123,4 +144,12 @@ export function queryContextFor(run: RunState, editorSql: string, engine: Engine
 /** The exact ui/message text of "Send to chat": the SQL as a fenced block. */
 export function sendToChatText(sql: string): string {
   return "```sql\n" + sql.trim() + "\n```";
+}
+
+const count = (n: number): string => n.toLocaleString("en-US");
+
+/** The results bar's row count: "3 rows", "first 1,000 of 59,986,052 rows", "2 shown · 3 rows". */
+export function rowCountText(shown: number, loaded: number, total?: number): string {
+  const base = total !== undefined && total > loaded ? `first ${count(loaded)} of ${count(total)} rows` : `${count(loaded)} ${loaded === 1 ? "row" : "rows"}`;
+  return shown === loaded ? base : `${count(shown)} shown · ${base}`;
 }
