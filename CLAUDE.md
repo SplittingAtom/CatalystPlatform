@@ -68,7 +68,7 @@ ticket in `in_review` (a human moves it to done).
 
 ### Deployment
 
-Catalyst runs on a **4-node k3s cluster** at `*.atom.splittingatom.io` (migrated from Docker Compose on 2026-04-16). All services run in the `catalyst` namespace; Traefik handles ingress with a Let's Encrypt wildcard cert. See `k3sdocs/` for full details.
+Catalyst runs on a **7-node k3s cluster** at `*.atom.splittingatom.io` (migrated from Docker Compose on 2026-04-16). All services run in the `catalyst` namespace; Traefik handles ingress with a Let's Encrypt wildcard cert. See `k3sdocs/` for full details.
 
 | Node | IP | Role |
 |------|-----|------|
@@ -76,6 +76,11 @@ Catalyst runs on a **4-node k3s cluster** at `*.atom.splittingatom.io` (migrated
 | compute2.atom.splittingatom.io | 192.168.1.81 | Agent |
 | compute3.atom.splittingatom.io | 192.168.1.82 | Agent |
 | compute4.atom.splittingatom.io | 192.168.1.83 | Agent |
+| compute5.atom.splittingatom.io | 192.168.1.84 | Agent (12 CPU, joined 2026-11-25) |
+| compute6.atom.splittingatom.io | 192.168.1.85 | Agent (12 CPU, joined 2026-11-25) |
+| compute7.atom.splittingatom.io | 192.168.1.86 | Agent (12 CPU, joined 2026-11-25) |
+
+> **Adding a node:** create `/etc/rancher/k3s/registries.yaml` on it (copy from any existing node) and `systemctl restart k3s-agent` *before* Catalyst pods land there — without it, every `localhost:30500` / `registry.catalyst.local:30500` pull fails (HTTPS vs plain-HTTP registry). Existing pods never move on their own: `kubectl rollout restart` the stateless deployments to rebalance. Give the node its own DNS record too: without one, the `*.atom` wildcard resolves its name to compute1 (.80).
 
 k3s v1.34.6+k3s1 on Ubuntu 24.04. Pre-installed: Longhorn (default StorageClass), Traefik, cert-manager, Rancher (`rancher.atom.splittingatom.io`), wildcard TLS for `*.atom.splittingatom.io`.
 
