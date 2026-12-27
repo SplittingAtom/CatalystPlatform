@@ -90,4 +90,7 @@ kube-prometheus-stack:
         provider:
           foldersFromFilesStructure: true
           allowUiUpdates: false
-          disableDelete: true
+          # false: a dashboard disappears from Grafana when its ConfigMap is
+          # removed. With true, Grafana keeps an orphan that only an admin can
+          # delete by hand.
+          disableDelete: false
