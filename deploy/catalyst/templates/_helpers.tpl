@@ -6,6 +6,20 @@ app.kubernetes.io/part-of: catalyst
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
+{{/*
+Image ref for the services that run the shared api image. With a digest it
+renders repository@digest (how the live deployments are pinned, the tag is
+ignored); without one it falls back to repository:tag.
+Usage: {{ include "catalyst.apiImage" .Values.serving.image }}
+*/}}
+{{- define "catalyst.apiImage" -}}
+{{- if .digest -}}
+{{ .repository }}@{{ .digest }}
+{{- else -}}
+{{ .repository }}:{{ .tag }}
+{{- end -}}
+{{- end }}
+
 {{/* Image ref pinned by tag AND digest (forgejo convention). */}}
 {{- define "catalyst.models.image" -}}
 {{- with .Values.models.image -}}

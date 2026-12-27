@@ -29,7 +29,7 @@ spec:
       serviceAccountName: catalyst-serving
       containers:
         - name: serving
-          image: {{ $s.image.repository }}:{{ $s.image.tag }}
+          image: {{ include "catalyst.apiImage" $s.image }}
           imagePullPolicy: Always
           command:
             - python3

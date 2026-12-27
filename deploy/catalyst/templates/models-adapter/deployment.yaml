@@ -29,7 +29,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: adapter
-          image: {{ $a.image.repository }}:{{ $a.image.tag }}
+          image: {{ include "catalyst.apiImage" $a.image }}
           imagePullPolicy: Always
           command:
             - python3

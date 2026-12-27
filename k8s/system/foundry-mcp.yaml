@@ -16,8 +16,8 @@
 # /healthz, /readyz and /metrics are exempt from the host check.)
 #
 # Deploy like api and mcp: build, push, then pin the Deployment to the digest
-# (`:latest` below is only the bootstrap tag; `rollout restart` would redeploy
-# the stale image):
+# and update the digest below in the same change, so this file matches the
+# live deployment (`rollout restart` alone redeploys the pinned image):
 #   sudo docker build --build-arg BINARY=foundry-mcp --build-arg GIT_SHA=<sha> \
 #     -t localhost:30500/catalyst/foundry-mcp:latest ./mcp
 #   sudo docker push localhost:30500/catalyst/foundry-mcp:latest   # note sha256 digest
@@ -88,7 +88,7 @@ spec:
                     app.kubernetes.io/name: foundry-mcp
       containers:
         - name: foundry-mcp
-          image: localhost:30500/catalyst/foundry-mcp:latest
+          image: localhost:30500/catalyst/foundry-mcp@sha256:20b53946eb623b5d1827474901ca1c7ed5e1098c90cbeac3784258d5c4311c54
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8820

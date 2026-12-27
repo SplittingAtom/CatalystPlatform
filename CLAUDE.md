@@ -350,8 +350,9 @@ sudo kubectl rollout restart deployment/ui -n catalyst
 # flight-rust is ALSO digest-pinned and runs 3–6 replicas under an HPA (CAT-258).
 # Build context is ./rust-flight; deploy with
 #   sudo kubectl set image deployment/flight-rust flight-rust=localhost:30500/catalyst/flight-rust@sha256:<digest> -n catalyst
-# Never `kubectl apply` k8s/data/flight-rust.yaml as-is: its image is :latest —
-# substitute the live digest first (sed) or the apply reverts the image.
+# The k8s/ manifests for the digest-pinned deployments carry the live digest
+# (pinned 2026-12-27); after `kubectl set image`, update the manifest's digest
+# in the same change, or a later `kubectl apply` reverts the image.
 # Entra SSO: the api env needs SSO_ENCRYPTION_KEY from Secret catalyst-sso-key (created 2026-12-05;
 # rotating it makes stored provider client secrets unreadable). The workspaces-bff and workspaces-app
 # deployments are digest-pinned too (container names bff / workspaces-app).
