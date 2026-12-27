@@ -6,8 +6,10 @@ Cluster access for the atom cluster is by SSH to the control plane; `helm` there
 
 ## Query Prometheus as an operator
 
-Prometheus accepts connections only from its own namespace and from reader namespaces, so
-`kubectl get --raw .../services/prometheus:9090/proxy/...` is refused. Use Grafana, or:
+Pods outside the stack's namespace cannot reach Prometheus unless their namespace carries the
+reader label. The policy does not stop traffic that originates on a node, so the API server's
+service proxy (`kubectl get --raw .../services/prometheus:9090/proxy/...`) still works, as
+does any hostNetwork pod. Use Grafana, or:
 
 ```bash
 kubectl -n monitoring port-forward svc/prometheus 19090:9090 &

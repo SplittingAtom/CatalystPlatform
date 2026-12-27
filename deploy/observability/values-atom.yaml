@@ -8,8 +8,11 @@
 #   - namespace selection of monitors, rules, probes ... ON  (CAT-339)
 #   - dashboards from listed namespaces, folders ....... ON  (CAT-339)
 #   - Prometheus reader NetworkPolicy .................. ON  (CAT-340)
-#   - Alertmanager ..................................... OFF (CAT-341)
-# Delete an override below to switch that default on.
+#   - Alertmanager ..................................... ON  (CAT-341)
+# Alertmanager's default receiver is `null`: nothing is notified until a
+# product ships an AlertmanagerConfig. KubeCPUQuotaOvercommit and
+# KubeMemoryQuotaOvercommit are disabled because Foundry workspace quotas
+# overcommit the cluster by design.
 #
 # Namespaces that must carry `splittingatom.io/monitoring: "true"` BEFORE this
 # file is applied: monitoring, kobe-gate1. Adding a product: RUNBOOK.md.
@@ -18,20 +21,49 @@
 
 # Reader namespaces (label `splittingatom.io/metrics-reader: "true"`): none yet.
 # Checked 2026-12-27: no release outside `monitoring` queries this Prometheus
-# (Kaiju's systemHealth.prometheus.url is empty). Operators use Grafana or
-# `kubectl port-forward`; the API server's service proxy is not admitted.
+# (Kaiju's systemHealth.prometheus.url is empty). NetworkPolicy does not stop
+# traffic that originates on a node, so the API server's service proxy and
+# hostNetwork pods still reach Prometheus.
 
 kube-prometheus-stack:
   alertmanager:
-    enabled: false
+    alertmanagerSpec:
+      affinity: &id001
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                - compute5.atom.splittingatom.io
+                - compute6.atom.splittingatom.io
+                - compute7.atom.splittingatom.io
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 128Mi
+      storage:
+        volumeClaimTemplate:
+          spec:
+            accessModes:
+            - ReadWriteOnce
+            storageClassName: longhorn
+            resources:
+              requests:
+                storage: 1Gi
   defaultRules:
     rules:
-      alertmanager: false
       etcd: false
       kubeControllerManager: false
       kubeProxy: false
       kubeSchedulerAlerting: false
       kubeSchedulerRecording: false
+    disabled:
+      KubeCPUQuotaOvercommit: true
+      KubeMemoryQuotaOvercommit: true
   grafana:
     admin:
       existingSecret: grafana-admin
@@ -80,9 +112,6 @@ kube-prometheus-stack:
         label: grafana_dashboard
         labelValue: '1'
         searchNamespace: monitoring,kobe-gate1
-      datasources:
-        alertmanager:
-          enabled: false
       resources:
         limits:
           memory: 256Mi
@@ -178,17 +207,7 @@ kube-prometheus-stack:
                   - compute5.atom.splittingatom.io
                   - compute6.atom.splittingatom.io
                   - compute7.atom.splittingatom.io
-    affinity:
-      nodeAffinity:
-        requiredDuringSchedulingIgnoredDuringExecution:
-          nodeSelectorTerms:
-          - matchExpressions:
-            - key: kubernetes.io/hostname
-              operator: In
-              values:
-              - compute5.atom.splittingatom.io
-              - compute6.atom.splittingatom.io
-              - compute7.atom.splittingatom.io
+    affinity: *id001
     resources:
       limits:
         memory: 256Mi
