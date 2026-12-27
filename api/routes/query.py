@@ -31,6 +31,7 @@ from api.query_routing import (
     table_size,
 )
 from core.query import (
+    WriteRowLimitExceeded,
     _extract_table_references,
     count_rows,
     query_column_stats,
@@ -1148,9 +1149,14 @@ def _execute_ctas_sync(
             )
 
     # Execute the SQL query to get result data
+    from config.settings import get_duckdb_config
+
     try:
-        result_table = query_sql(catalog, sql, policy_resolver=policy_resolver)
-    except PermissionError:
+        result_table = query_sql(
+            catalog, sql, policy_resolver=policy_resolver,
+            write_row_limit=get_duckdb_config().ctas_max_rows,
+        )
+    except (PermissionError, WriteRowLimitExceeded):
         raise
     except Exception as e:
         logger.error(f"CTAS source query failed: {e}")

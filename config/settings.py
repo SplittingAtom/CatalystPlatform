@@ -291,6 +291,11 @@ class DuckDBConfig:
     # Set to 0 to disable (use with caution)
     max_result_rows: int = int(os.getenv("DUCKDB_MAX_RESULT_ROWS", "1000000"))
 
+    # Most rows one CTAS or scheduled query job may write (CAT-319). The source
+    # result is held in memory, so this protects the pod. Above it the write
+    # fails and nothing is stored; it is never truncated. 0 disables the limit.
+    ctas_max_rows: int = int(os.getenv("CTAS_MAX_ROWS", "1000000"))
+
     # Enable query progress tracking
     enable_progress_bar: bool = os.getenv("DUCKDB_PROGRESS_BAR", "false").lower() == "true"
 

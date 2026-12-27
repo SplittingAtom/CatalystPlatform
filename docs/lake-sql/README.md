@@ -76,10 +76,11 @@ Monthly trend over the full history: 15 s from bronze (31 s with `date_trunc`) a
 from a gold rollup. If a dashboard query runs more than a few times a day, build the gold table
 ([etl-medallion.md](etl-medallion.md)).
 
-### 8. CTAS writes at most 1M rows per call, silently (CAT-319)
-`/query/ctas` truncates its result at 1,000,000 rows and still reports success. Chunk large loads
-(create, then append) so each call stays well under 1M, and treat `rows_written == 1000000` as a
-failure. Aggregating CTAS is unaffected: the cap applies to output rows, not input rows.
+### 8. CTAS writes at most 1M rows per call (CAT-319)
+Above 1,000,000 output rows (`CTAS_MAX_ROWS`), `/query/ctas` returns a 400 and writes nothing. Chunk
+large loads (create, then append). Before the CAT-319 fix it truncated silently and reported
+success, so check older tables that hold exactly 1,000,000 rows. Aggregating CTAS is unaffected:
+the limit applies to output rows, not input rows.
 
 ### 9. Verify writes from the write response, not an immediate count (CAT-323)
 After a write, other query pods can serve the old snapshot for more than 60 s. Check `rows_written`,
@@ -117,7 +118,7 @@ CTE refusal, literal formats or the CTAS cap. Suggested skill split:
 
 | Ticket | Severity | Summary |
 |---|---|---|
-| CAT-319 | critical | `/query/ctas` silently truncates at 1M rows (data loss) |
+| CAT-319 | critical | Fixed: `/query/ctas` silently truncated at 1M rows (data loss); it now returns a 400 |
 | CAT-320 | high | DataFusion refuses every CTE |
 | CAT-321 | high | DuckDB pushdown: bind errors become HTTP 500s; common shapes silently full-scan (related: CAT-93) |
 | CAT-322 | medium | CTAS with unsigned columns 500s and leaves an empty table; `nyc.tlc` gold tables unreadable on DataFusion (UInt64) |
