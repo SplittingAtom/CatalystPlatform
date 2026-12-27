@@ -7,7 +7,7 @@
 # Contract defaults from values.yaml, and where each stands here:
 #   - namespace selection of monitors, rules, probes ... ON  (CAT-339)
 #   - dashboards from listed namespaces, folders ....... ON  (CAT-339)
-#   - Prometheus reader NetworkPolicy .................. OFF (CAT-340)
+#   - Prometheus reader NetworkPolicy .................. ON  (CAT-340)
 #   - Alertmanager ..................................... OFF (CAT-341)
 # Delete an override below to switch that default on.
 #
@@ -16,9 +16,10 @@
 #
 # No secrets: Grafana's admin account is the existing Secret `grafana-admin`.
 
-# ---- contract defaults still held off ---------------------------------------
-networkPolicy:
-  enabled: false          # on once every reader namespace carries the reader label
+# Reader namespaces (label `splittingatom.io/metrics-reader: "true"`): none yet.
+# Checked 2026-12-27: no release outside `monitoring` queries this Prometheus
+# (Kaiju's systemHealth.prometheus.url is empty). Operators use Grafana or
+# `kubectl port-forward`; the API server's service proxy is not admitted.
 
 kube-prometheus-stack:
   alertmanager:

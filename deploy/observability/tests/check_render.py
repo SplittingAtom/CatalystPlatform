@@ -90,14 +90,10 @@ for render_name, objs in (("default", default), ("atom", atom)):
         check("allow_sign_up = false" in text, f"{render_name}: sign-up off")
 
 # --- atom render: hold-offs must be declared ---------------------------------
-def held_off(marker):
-    return marker in atom_values_text.split("kube-prometheus-stack:")[0]
-
 aprom = one(atom, "Prometheus")
 if aprom and aprom["spec"].get("serviceMonitorNamespaceSelector") != MON:
     check(False, "atom: namespace selection must stay on (CAT-339)")
-if ("NetworkPolicy", "prometheus-readers") not in atom:
-    check(held_off("networkPolicy:"), "atom: reader policy is off but not declared in the hold-off section")
+check(("NetworkPolicy", "prometheus-readers") in atom, "atom: the reader policy must stay on (CAT-340)")
 
 for name in ("password:", "token:", "apiKey:", "secretKey:"):
     check(name not in atom_values_text, f"values-atom.yaml must not contain '{name}'")
