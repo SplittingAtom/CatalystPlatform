@@ -18,7 +18,7 @@ from pyiceberg.partitioning import (
 )
 from pyiceberg.schema import Schema
 from pyiceberg.serializers import ToOutputFile
-from pyiceberg.table import CreateTableTransaction, StagedTable
+from pyiceberg.table import StagedTable, Transaction
 from pyiceberg.table.locations import load_location_provider
 from pyiceberg.table.metadata import new_table_metadata
 from pyiceberg.table.sorting import UNSORTED_SORT_ORDER
@@ -767,6 +767,8 @@ class Catalog:
         The replacement is written in full while the old table stays in place,
         then swapped in with one catalog update. If anything fails before that
         update, the old table is unchanged. Creates the table when absent.
+        Last writer wins: rows appended or a drop made while the replacement is
+        being written are superseded by it.
         Snapshot history is not carried over, and the old table's files stay in
         storage, as with a plain drop.
         """
@@ -788,7 +790,9 @@ class Catalog:
             )
             # The staged table is never registered under a temporary name: data
             # policies are keyed by table name and would not cover it.
-            staged = CreateTableTransaction(new_table)
+            # A plain Transaction: CreateTableTransaction would add the schema,
+            # partition spec and sort order a second time.
+            staged = Transaction(new_table)
             staged.append(data)
             ToOutputFile.table_metadata(
                 staged.table_metadata, new_table.io.new_output(new_table.metadata_location)

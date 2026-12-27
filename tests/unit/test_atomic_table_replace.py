@@ -52,6 +52,25 @@ def test_replaces_schema_rows_properties_and_partitioning(catalog):
     assert catalog.catalog.list_tables(NS) == [("c", "n", "t")]
 
 
+def test_metadata_matches_a_normal_create_and_append(catalog):
+    day = [PartitionField(source_column="day", transform=PartitionTransform.IDENTITY)]
+    catalog.create_table_from_arrow(NS, "normal", NEW.schema, {"k": "v"}, partition_by=day)
+    catalog.catalog.load_table(f"{NS}.normal").append(NEW)
+    replace_dataframe(catalog, NS, NAME, NEW, properties={"k": "v"}, partition_by=day)
+
+    def structure(name):
+        meta = catalog.catalog.load_table(f"{NS}.{name}").metadata
+        dump = meta.model_dump(include={
+            "format_version", "schemas", "current_schema_id", "partition_specs", "default_spec_id",
+            "last_partition_id", "sort_orders", "default_sort_order_id", "properties",
+            "last_column_id", "last_sequence_number",
+        })
+        return {**dump, "snapshots": len(meta.snapshots), "refs": list(meta.refs)}
+
+    assert structure(NAME) == structure("normal")
+    assert len(structure(NAME)["schemas"]) == 1
+
+
 def test_the_replaced_table_accepts_further_writes(catalog):
     replace_dataframe(catalog, NS, NAME, NEW)
     catalog.catalog.load_table(TABLE).append(NEW)
