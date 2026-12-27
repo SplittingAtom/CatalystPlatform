@@ -1,0 +1,22 @@
+{{- if .Values.prometheusAlias.enabled }}
+# Stable read address for products (CONTRACT.md): the upstream chart names its
+# Service after the release, which a product cannot know.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.prometheusAlias.name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: prometheus-alias
+    app.kubernetes.io/part-of: observability
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- toYaml .Values.prometheusAlias.selector | nindent 4 }}
+  ports:
+    - name: http-web
+      port: {{ .Values.prometheusAlias.port }}
+      targetPort: 9090
+      protocol: TCP
+{{- end }}

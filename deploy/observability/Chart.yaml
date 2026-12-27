@@ -1,0 +1,15 @@
+apiVersion: v2
+name: observability
+description: >-
+  Shared monitoring stack for the cluster: Prometheus Operator, Prometheus,
+  Alertmanager, Grafana, kube-state-metrics and node-exporter, from the
+  upstream kube-prometheus-stack chart, plus the pieces of the Splittingatom
+  product contract that upstream does not provide. Owned by no product; see
+  README.md and CONTRACT.md.
+type: application
+version: 0.1.0
+appVersion: "94.2.2"
+dependencies:
+  - name: kube-prometheus-stack
+    version: 94.2.2
+    repository: https://prometheus-community.github.io/helm-charts
