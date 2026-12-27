@@ -1,0 +1,203 @@
+# Values for the atom cluster (*.atom.splittingatom.io).
+#
+# STAGE: ADOPTION. The kube-prometheus-stack block below is the release's
+# user-supplied values as read from the cluster on 2026-12-27 (CAT-333), so
+# that `helm upgrade kube-prometheus-stack deploy/observability -n monitoring
+# -f values.yaml -f values-atom.yaml` changes nothing but adding the
+# `prometheus` alias Service. The overrides in the first section hold the
+# chart's contract defaults OFF until each is switched on by its own ticket;
+# delete an override to switch the default on.
+#
+# No secrets: Grafana's admin account is the existing Secret `grafana-admin`.
+
+# ---- contract defaults held off during adoption -----------------------------
+networkPolicy:
+  enabled: false          # on once kobe-gate1 and catalyst carry the reader label
+
+kube-prometheus-stack:
+  alertmanager:
+    enabled: false
+  defaultRules:
+    rules:
+      alertmanager: false
+      etcd: false
+      kubeControllerManager: false
+      kubeProxy: false
+      kubeSchedulerAlerting: false
+      kubeSchedulerRecording: false
+  grafana:
+    admin:
+      existingSecret: grafana-admin
+      passwordKey: admin-password
+      userKey: admin-user
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+              - compute5.atom.splittingatom.io
+              - compute6.atom.splittingatom.io
+              - compute7.atom.splittingatom.io
+    grafana.ini:
+      auth.anonymous:
+        enabled: false
+      server:
+        root_url: https://kaiju-grafana.atom.splittingatom.io
+      users:
+        allow_sign_up: false
+    ingress:
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-prod
+        traefik.ingress.kubernetes.io/router.entrypoints: websecure
+        traefik.ingress.kubernetes.io/router.tls: 'true'
+      enabled: true
+      hosts:
+      - kaiju-grafana.atom.splittingatom.io
+      ingressClassName: traefik
+      tls:
+      - hosts:
+        - kaiju-grafana.atom.splittingatom.io
+        secretName: kaiju-grafana-atom-tls
+    resources:
+      limits:
+        memory: 512Mi
+      requests:
+        cpu: 50m
+        memory: 128Mi
+    sidecar:
+      dashboards:
+        enabled: true
+        label: grafana_dashboard
+        labelValue: '1'
+        searchNamespace: ALL
+        folderAnnotation: null
+        provider:
+          foldersFromFilesStructure: false
+          allowUiUpdates: false
+          disableDelete: false
+      datasources:
+        alertmanager:
+          enabled: false
+      resources:
+        limits:
+          memory: 256Mi
+        requests:
+          cpu: 10m
+          memory: 64Mi
+  kube-state-metrics:
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+              - compute5.atom.splittingatom.io
+              - compute6.atom.splittingatom.io
+              - compute7.atom.splittingatom.io
+    resources:
+      limits:
+        memory: 256Mi
+      requests:
+        cpu: 20m
+        memory: 64Mi
+  kubeControllerManager:
+    enabled: false
+  kubeEtcd:
+    enabled: false
+  kubeProxy:
+    enabled: false
+  kubeScheduler:
+    enabled: false
+  nodeExporter:
+    enabled: false
+  prometheus:
+    prometheusSpec:
+      additionalScrapeConfigs:
+      - job_name: node-exporter
+        kubernetes_sd_configs:
+        - role: node
+        relabel_configs:
+        - regex: ([^:]+):.*
+          replacement: ${1}:9100
+          source_labels:
+          - __address__
+          target_label: __address__
+        - source_labels:
+          - __meta_kubernetes_node_name
+          target_label: instance
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values:
+                - compute5.atom.splittingatom.io
+                - compute6.atom.splittingatom.io
+                - compute7.atom.splittingatom.io
+      podMonitorSelectorNilUsesHelmValues: false
+      probeSelectorNilUsesHelmValues: false
+      resources:
+        limits:
+          memory: 3Gi
+        requests:
+          cpu: 200m
+          memory: 1Gi
+      retention: 7d
+      retentionSize: 9GB
+      ruleSelectorNilUsesHelmValues: false
+      serviceMonitorSelectorNilUsesHelmValues: false
+      storageSpec:
+        volumeClaimTemplate:
+          spec:
+            accessModes:
+            - ReadWriteOnce
+            resources:
+              requests:
+                storage: 10Gi
+            storageClassName: longhorn
+      serviceMonitorNamespaceSelector:
+        matchLabels: null
+      podMonitorNamespaceSelector:
+        matchLabels: null
+      ruleNamespaceSelector:
+        matchLabels: null
+      probeNamespaceSelector:
+        matchLabels: null
+  prometheusOperator:
+    admissionWebhooks:
+      patch:
+        affinity:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+              - matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: In
+                  values:
+                  - compute5.atom.splittingatom.io
+                  - compute6.atom.splittingatom.io
+                  - compute7.atom.splittingatom.io
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+          - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+              - compute5.atom.splittingatom.io
+              - compute6.atom.splittingatom.io
+              - compute7.atom.splittingatom.io
+    resources:
+      limits:
+        memory: 256Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi

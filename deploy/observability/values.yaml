@@ -1,0 +1,93 @@
+# Shared observability chart: defaults for a clean k3s cluster.
+#
+# NO SECRETS IN THIS FILE OR ANY VALUES FILE. Grafana's admin account comes
+# from an existing Secret (see README.md).
+#
+# The product contract (CONTRACT.md) is implemented by the values below:
+# namespaces opt in with the label `splittingatom.io/monitoring: "true"`,
+# readers of Prometheus with `splittingatom.io/metrics-reader: "true"`.
+
+# A stable in-cluster read address, http://prometheus.<namespace>.svc:9090,
+# whatever the release is called (R-CONTRACT-6).
+prometheusAlias:
+  enabled: true
+  name: prometheus
+  port: 9090
+  # Selects the Prometheus pods the operator creates (R-CONTRACT-5).
+  selector:
+    app.kubernetes.io/name: prometheus
+
+# Who may query Prometheus (R-ACCESS-6). Any pod in this namespace (Grafana,
+# the operator, Prometheus itself) and pods in namespaces carrying readerLabel.
+networkPolicy:
+  enabled: true
+  readerLabel:
+    splittingatom.io/metrics-reader: "true"
+  # Extra NetworkPolicyPeer entries allowed to reach port 9090.
+  extraFrom: []
+
+kube-prometheus-stack:
+  # k3s runs these inside the k3s binary; there is nothing separate to scrape.
+  kubeControllerManager: { enabled: false }
+  kubeScheduler: { enabled: false }
+  kubeProxy: { enabled: false }
+  kubeEtcd: { enabled: false }
+  defaultRules:
+    rules:
+      etcd: false
+      kubeControllerManager: false
+      kubeProxy: false
+      kubeSchedulerAlerting: false
+      kubeSchedulerRecording: false
+
+  prometheus:
+    prometheusSpec:
+      retention: 15d
+      # Pick up monitors and rules by namespace label only, never by a
+      # `release` label on the object (R-CONTRACT-1).
+      serviceMonitorSelectorNilUsesHelmValues: false
+      podMonitorSelectorNilUsesHelmValues: false
+      ruleSelectorNilUsesHelmValues: false
+      probeSelectorNilUsesHelmValues: false
+      serviceMonitorNamespaceSelector: &monitored
+        matchLabels:
+          splittingatom.io/monitoring: "true"
+      podMonitorNamespaceSelector: *monitored
+      ruleNamespaceSelector: *monitored
+      probeNamespaceSelector: *monitored
+      storageSpec:
+        volumeClaimTemplate:
+          spec:
+            accessModes: [ReadWriteOnce]
+            resources:
+              requests:
+                storage: 15Gi
+
+  alertmanager:
+    alertmanagerSpec:
+      # AlertmanagerConfig objects from opted-in namespaces; each one's routes
+      # match only alerts from its own namespace (R-CONTRACT-2).
+      alertmanagerConfigNamespaceSelector: *monitored
+      alertmanagerConfigSelector: {}
+
+  grafana:
+    admin:
+      existingSecret: grafana-admin
+      userKey: admin-user
+      passwordKey: admin-password
+    grafana.ini:
+      auth.anonymous: { enabled: false }
+      users: { allow_sign_up: false }
+    sidecar:
+      dashboards:
+        enabled: true
+        label: grafana_dashboard
+        labelValue: "1"
+        # The sidecar cannot select namespaces by label: list the opted-in
+        # namespaces here, comma-separated (R-CONTRACT-3).
+        searchNamespace: null
+        folderAnnotation: grafana_folder
+        provider:
+          foldersFromFilesStructure: true
+          allowUiUpdates: false
+          disableDelete: true
