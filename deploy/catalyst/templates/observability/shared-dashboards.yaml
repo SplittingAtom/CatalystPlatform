@@ -6,8 +6,10 @@ with their data source uid switched to the contract's `prometheus`; the sixth,
 the data lake monitor from the Docker Compose era, already uses it.
 */ -}}
 {{- $folders := .Values.observability.shared.dashboards.folders }}
+{{- $exclude := .Values.observability.shared.dashboards.exclude | default list }}
 {{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
 {{- $name := base $path | trimSuffix ".json" }}
+{{- if not (has $name $exclude) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -22,6 +24,7 @@ metadata:
 data:
   {{ base $path }}: |
 {{ $.Files.Get $path | replace "catalyst-prom" "prometheus" | indent 4 }}
+{{- end }}
 {{- end }}
 {{- range $path, $_ := .Files.Glob "dashboards-shared/*.json" }}
 {{- $name := base $path | trimSuffix ".json" }}
