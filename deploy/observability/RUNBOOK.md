@@ -83,3 +83,17 @@ were added on a 4-node cluster.
 `helm uninstall` leaves the CRDs and the Prometheus volume in place. Products keep running;
 their monitors and rules stay as inert objects. Remove CRDs and the claim by hand only when
 the stack is not coming back.
+
+## Resizing the Prometheus volume
+
+Do not rely on expanding the volume in place on this cluster. On 2026-12-27 an expansion from
+10Gi to 50Gi never completed: Longhorn (v1.8.1) grew the replicas, then failed to rescan the
+iSCSI device (`nsenter: cannot open /host/proc/<pid>/ns/mnt` in the node's `instance-manager`
+log). While an expansion is pending the volume stays attached to its node, so neither scaling
+Prometheus to zero nor moving the pod to another node clears it. Keep `retentionSize` below
+the real filesystem size until the PersistentVolumeClaim reports the new capacity.
+
+If the expansion sticks and the history can be lost: set the Prometheus object's `replicas` to
+0, delete the PersistentVolumeClaim, set `replicas` back to 1. The operator creates a new claim
+at the size in the values file. Deleting the claim deletes the metrics; get the owner's
+agreement first.
