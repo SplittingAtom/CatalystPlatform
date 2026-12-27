@@ -4,6 +4,16 @@ Cluster access for the atom cluster is by SSH to the control plane; `helm` there
 `--kubeconfig /etc/rancher/k3s/k3s.yaml`. Every change below is a `helm upgrade` preceded by
 `--dry-run`, and is undone with `helm rollback kube-prometheus-stack -n monitoring`.
 
+## Query Prometheus as an operator
+
+Prometheus accepts connections only from its own namespace and from reader namespaces, so
+`kubectl get --raw .../services/prometheus:9090/proxy/...` is refused. Use Grafana, or:
+
+```bash
+kubectl -n monitoring port-forward svc/prometheus 19090:9090 &
+curl -s localhost:19090/api/v1/targets | head
+```
+
 ## Add a product
 
 1. Label its namespace: `kubectl label namespace <ns> splittingatom.io/monitoring=true`.
