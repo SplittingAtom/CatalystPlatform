@@ -148,10 +148,12 @@ Tests run the app in-process with `httpx.ASGITransport`. The MCP SDK client uses
 ## Build / deploy (k3s)
 
 ```bash
-# from the repo root on compute1 (after rsync of tests/e2e/mcp-test-server and k8s/system)
+# on compute5, the build host (after rsync of tests/e2e/mcp-test-server)
 cd ~/catalyst-src/tests/e2e/mcp-test-server
 sudo docker build -t localhost:30500/catalyst/mcp-test-server:latest .
 sudo docker push localhost:30500/catalyst/mcp-test-server:latest
+
+# on compute1 (after rsync of k8s/system)
 
 sudo kubectl create secret generic mcp-test-server-secrets -n catalyst \
   --from-literal=API_KEY="$(openssl rand -hex 24)" --from-literal=ADMIN_KEY="$(openssl rand -hex 24)"

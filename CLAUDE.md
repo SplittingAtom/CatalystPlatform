@@ -76,7 +76,7 @@ Catalyst runs on a **7-node k3s cluster** at `*.atom.splittingatom.io` (migrated
 | compute2.atom.splittingatom.io | 192.168.1.81 | Agent |
 | compute3.atom.splittingatom.io | 192.168.1.82 | Agent |
 | compute4.atom.splittingatom.io | 192.168.1.83 | Agent |
-| compute5.atom.splittingatom.io | 192.168.1.84 | Agent (12 CPU, joined 2026-11-25) |
+| compute5.atom.splittingatom.io | 192.168.1.84 | Agent + image build host (12 CPU, joined 2026-11-25) |
 | compute6.atom.splittingatom.io | 192.168.1.85 | Agent (12 CPU, joined 2026-11-25) |
 | compute7.atom.splittingatom.io | 192.168.1.86 | Agent (12 CPU, joined 2026-11-25) |
 
@@ -298,7 +298,8 @@ CatalystPlatform/
 # SSH to the control plane node
 ssh claude@compute1.atom.splittingatom.io
 
-# All kubectl commands require sudo
+# All kubectl commands require sudo. kubectl works ONLY on compute1: the
+# other nodes are agents with no kubeconfig.
 sudo kubectl get pods -n catalyst
 sudo kubectl logs -f deployment/api -n catalyst
 sudo kubectl rollout restart deployment/api -n catalyst
@@ -307,13 +308,16 @@ sudo kubectl rollout restart deployment/api -n catalyst
 ### Deploying Code Changes
 
 ```bash
-# 1. Sync source to compute1
+# 1. Sync source to the BUILD HOST, compute5 (455 GB root disk, Docker 29.4).
+#    Do not build on compute1: its 115 GB root fills with build leftovers and
+#    DiskPressure on the control plane stalls the whole cluster.
 rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
   --exclude='__pycache__' --exclude='.env' \
-  ./ claude@compute1.atom.splittingatom.io:~/catalyst-src/
+  ./ claude@compute5.atom.splittingatom.io:~/catalyst-src/
 
-# 2. On compute1, rebuild and push the relevant image, then roll it out:
-ssh claude@compute1.atom.splittingatom.io
+# 2. On compute5, rebuild and push the relevant image. `localhost:30500` is a
+#    NodePort, so the same image name and digest work from every node.
+ssh claude@compute5.atom.splittingatom.io
 cd ~/catalyst-src
 
 # API (the scheduler-worker AND compute deployments share this image)
@@ -323,6 +327,9 @@ sudo docker build --build-arg GIT_SHA=<git-rev-parse-HEAD> \
   -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
 
+# 3. Roll out from compute1 (kubectl is only there):
+#      ssh claude@compute1.atom.splittingatom.io
+#
 # ⚠️ The api, scheduler-worker, AND compute deployments are pinned to an image
 # DIGEST, not :latest — `kubectl rollout restart` silently redeploys the OLD
 # image, so you MUST set the new digest explicitly on each. compute runs

@@ -1,8 +1,10 @@
 #!/bin/bash
 # Deploy the Compute (Workspaces) module to the k3s cluster.
 #
-# Run this on the compute1 control-plane node after rsync'ing the source.
-# It is idempotent — safe to re-run.
+# Runs in three phases on two hosts, because images are built on compute5 (the
+# build host, large root disk) and kubectl only works on compute1 (the control
+# plane; agents have no kubeconfig). rsync the source to BOTH hosts first.
+# Every phase is idempotent — safe to re-run.
 #
 # Prereqs (already true for existing Catalyst deployments):
 #   * catalyst namespace exists
@@ -19,10 +21,16 @@
 #   6. Rebuild + push the UI image (new Workspaces tab + Compute admin page)
 #   7. Rollout-restart api and ui
 #
-# Usage:
-#   ssh claude@compute1.atom.splittingatom.io
-#   cd ~/catalyst-src   # or wherever you rsync'd to
-#   ./scripts/deploy-compute-module.sh
+# Usage (from the dev machine, after rsync to ~/catalyst-src on both hosts):
+#   K=claude@compute1.atom.splittingatom.io   # kubectl
+#   B=claude@compute5.atom.splittingatom.io   # docker
+#   ssh $K 'cd ~/catalyst-src && ./scripts/deploy-compute-module.sh prep'      # steps 1-3
+#   ANON_KEY=$(ssh $K "sudo kubectl get secret catalyst-secrets -n catalyst \
+#     -o jsonpath='{.data.SUPABASE_ANON_KEY}' | base64 -d")
+#   ssh $B "cd ~/catalyst-src && ANON_KEY='$ANON_KEY' ./scripts/deploy-compute-module.sh build"  # steps 4-6
+#   ssh $K 'cd ~/catalyst-src && ./scripts/deploy-compute-module.sh rollout'   # step 7
+#
+# `all` runs every phase on one host that has both docker and kubectl.
 
 set -euo pipefail
 
@@ -35,8 +43,16 @@ KUBECTL="sudo kubectl"
 # docker must be logged in: sudo docker login git.atom.splittingatom.io
 REGISTRY="${RUNTIME_REGISTRY:-git.atom.splittingatom.io/catalyst-containers}"
 
+PHASE="${1:-}"
+case "$PHASE" in
+  prep|build|rollout|all) ;;
+  *) echo "usage: $0 prep|build|rollout|all   (prep + rollout on compute1, build on compute5)" >&2; exit 2 ;;
+esac
+
 echo "==> Using source root: ${SRC_ROOT}"
 cd "$SRC_ROOT"
+
+phase_prep() {
 
 # -------------------------------------------------------------------------
 # Sanity checks
@@ -85,6 +101,9 @@ echo ""
 echo "==> Applying compute RBAC + builds namespace…"
 ${KUBECTL} apply -f "$SRC_ROOT/k8s/system/compute-controller-rbac.yaml"
 
+}
+
+phase_build() {
 # -------------------------------------------------------------------------
 # 4. Build + push built-in workspace runtime images
 # -------------------------------------------------------------------------
@@ -114,8 +133,17 @@ sudo docker push "${REGISTRY}/catalyst/api:latest"
 # 6. Rebuild UI image with the new Workspaces tab + Compute admin page
 # -------------------------------------------------------------------------
 
-ANON_KEY=$(${KUBECTL} get secret catalyst-secrets -n "${NAMESPACE}" \
-  -o jsonpath='{.data.SUPABASE_ANON_KEY}' | base64 -d)
+# The build host has no cluster access, so the anon key (baked into the UI
+# bundle) comes in through the environment; `all` reads it from the cluster.
+if [ -z "${ANON_KEY:-}" ]; then
+  if [ "$PHASE" = all ]; then
+    ANON_KEY=$(${KUBECTL} get secret catalyst-secrets -n "${NAMESPACE}" \
+      -o jsonpath='{.data.SUPABASE_ANON_KEY}' | base64 -d)
+  else
+    echo "FATAL: set ANON_KEY (see Usage at the top of this script)." >&2
+    exit 1
+  fi
+fi
 
 echo ""
 echo "==> Rebuilding UI image…"
@@ -127,6 +155,9 @@ sudo docker build \
   -t "${REGISTRY}/catalyst/ui:latest" "$SRC_ROOT/ui"
 sudo docker push "${REGISTRY}/catalyst/ui:latest"
 
+}
+
+phase_rollout() {
 # -------------------------------------------------------------------------
 # 7. Apply updated API deployment (new env vars + ServiceAccount) + rollout
 # -------------------------------------------------------------------------
@@ -191,3 +222,11 @@ Troubleshooting:
       sudo kubectl get secret -n catalyst-ws-<slug> wildcard-atom-tls
 
 EOF
+}
+
+case "$PHASE" in
+  prep)    phase_prep ;;
+  build)   phase_build ;;
+  rollout) phase_rollout ;;
+  all)     phase_prep; phase_build; phase_rollout ;;
+esac

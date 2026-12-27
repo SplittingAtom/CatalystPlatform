@@ -53,9 +53,10 @@ sudo kubectl exec -it supabase-db-0 -n catalyst -- psql -U supabase -d supabase
 When code changes are pushed:
 
 ```bash
-# On compute1, sync source and rebuild
+# rsync the source from the dev machine to compute5 (the build host), then
+# build and push ON COMPUTE5; run the kubectl lines ON COMPUTE1.
+ssh claude@compute5.atom.splittingatom.io
 cd ~/catalyst-src
-# rsync from dev machine, then:
 
 sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest

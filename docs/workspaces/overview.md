@@ -252,7 +252,8 @@ Reaped instances are stamped `Auto-hibernated (idle)`. Admin UI on the
 
 ## Deploy
 
-Sync source to compute1 (`~/catalyst-src`), then:
+Sync source to compute5, the build host (`~/catalyst-src`), build and push
+there, then roll out with `kubectl` on compute1:
 
 | Component | Build | Rollout |
 |---|---|---|
