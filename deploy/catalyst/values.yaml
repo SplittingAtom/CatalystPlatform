@@ -299,6 +299,22 @@ observability:
     ingress:
       enabled: true
 
+  # Catalyst and Foundry's objects for the cluster's SHARED monitoring stack
+  # (deploy/observability, spec "Shared observability"): PodMonitors for the
+  # workload jobs and dashboard ConfigMaps. Off by default: needs the
+  # Prometheus Operator CRDs and a namespace labelled
+  # splittingatom.io/monitoring=true. Independent of the in-chart Prometheus
+  # and Grafana above, which keep running until cutover.
+  shared:
+    enabled: false
+    interval: 15s
+    dashboards:
+      enabled: true
+      # Grafana folder per dashboard file name; others default to Foundry
+      # (dashboards/) or Catalyst (dashboards-shared/).
+      folders:
+        cluster-overview: Catalyst
+
   traefik:
     # Own the k3s Traefik HelmChartConfig (kube-system) from this chart. Turn
     # off if Traefik is managed elsewhere. Name kept for compatibility: this

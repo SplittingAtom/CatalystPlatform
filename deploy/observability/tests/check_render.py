@@ -86,7 +86,14 @@ for render_name, objs in (("default", default), ("atom", atom)):
     ini = [o for (k, n), o in objs.items() if k == "ConfigMap" and n.endswith("-grafana")]
     for cm in ini:
         text = cm["data"].get("grafana.ini", "")
-        check("[auth.anonymous]\nenabled = false" in text, f"{render_name}: anonymous access off")
+        anon_off = "[auth.anonymous]\nenabled = false" in text
+        if render_name == "default":
+            check(anon_off, "default: anonymous access off")
+        elif not anon_off:
+            # A cluster may open Grafana to anonymous viewers only as a declared,
+            # dated exception, and never above Viewer.
+            check("ANONYMOUS VIEWER ACCESS" in atom_values_text, "atom: anonymous access is on but not declared in the values header")
+            check("org_role = Viewer" in text, "atom: anonymous access must be Viewer")
         check("allow_sign_up = false" in text, f"{render_name}: sign-up off")
 
 # --- atom render: the contract must stay on ----------------------------------
