@@ -41,8 +41,9 @@ spec:
               memory: 32Mi
               cpu: 50m
             limits:
+            # No CPU limit: with one it was throttled in 25 to 85% of CFS periods
+            # (bursts across all cores on each scrape) at 100m and at 500m (CAT-341).
               memory: 64Mi
-              cpu: 500m
       volumes:
         - name: rootfs
           hostPath:
