@@ -31,7 +31,7 @@ spec:
       enableServiceLinks: false
       containers:
         - name: router
-          image: {{ .Values.serving.image.repository }}:{{ .Values.serving.image.tag }}
+          image: {{ include "catalyst.apiImage" .Values.serving.image }}
           imagePullPolicy: Always
           command:
             - python3

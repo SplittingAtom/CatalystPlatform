@@ -14,9 +14,10 @@
 # own credential on every request; NetworkPolicy admits only api, prometheus and
 # Traefik (CAT-271: external /query/* is routed straight here by the ingress).
 #
-# Image is digest-pinned in practice like api — deploy with
+# Image is digest-pinned like api — deploy with
 #   kubectl set image deployment/duckdb-query duckdb-query=localhost:30500/catalyst/api@sha256:<digest>
-# Never kubectl apply as-is (image is :latest); sed in the digest first.
+# and update the digest below in the same change, so this file matches the
+# live deployment and is safe to kubectl apply.
 apiVersion: v1
 kind: Service
 metadata:
@@ -81,7 +82,7 @@ spec:
                 - compute7.atom.splittingatom.io
       containers:
       - name: duckdb-query
-        image: localhost:30500/catalyst/api:latest
+        image: localhost:30500/catalyst/api@sha256:e0f31d7d875ab2b9a3f3c50a58c94f959e4deb15b14f43bd50f26a69d84cb215
         command:
         - python
         - -m
