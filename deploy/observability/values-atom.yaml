@@ -1,18 +1,24 @@
 # Values for the atom cluster (*.atom.splittingatom.io).
 #
-# STAGE: ADOPTION. The kube-prometheus-stack block below is the release's
-# user-supplied values as read from the cluster on 2026-12-27 (CAT-333), so
-# that `helm upgrade kube-prometheus-stack deploy/observability -n monitoring
-# -f values.yaml -f values-atom.yaml` changes nothing but adding the
-# `prometheus` alias Service. The overrides in the first section hold the
-# chart's contract defaults OFF until each is switched on by its own ticket;
-# delete an override to switch the default on.
+# The kube-prometheus-stack block below began as the release's user-supplied
+# values as read from the cluster on 2026-12-27 (CAT-333); the release was
+# adopted by this chart the same day (CAT-338, Helm revision 4).
+#
+# Contract defaults from values.yaml, and where each stands here:
+#   - namespace selection of monitors, rules, probes ... ON  (CAT-339)
+#   - dashboards from listed namespaces, folders ....... ON  (CAT-339)
+#   - Prometheus reader NetworkPolicy .................. OFF (CAT-340)
+#   - Alertmanager ..................................... OFF (CAT-341)
+# Delete an override below to switch that default on.
+#
+# Namespaces that must carry `splittingatom.io/monitoring: "true"` BEFORE this
+# file is applied: monitoring, kobe-gate1. Adding a product: RUNBOOK.md.
 #
 # No secrets: Grafana's admin account is the existing Secret `grafana-admin`.
 
-# ---- contract defaults held off during adoption -----------------------------
+# ---- contract defaults still held off ---------------------------------------
 networkPolicy:
-  enabled: false          # on once kobe-gate1 and catalyst carry the reader label
+  enabled: false          # on once every reader namespace carries the reader label
 
 kube-prometheus-stack:
   alertmanager:
@@ -72,12 +78,7 @@ kube-prometheus-stack:
         enabled: true
         label: grafana_dashboard
         labelValue: '1'
-        searchNamespace: ALL
-        folderAnnotation: null
-        provider:
-          foldersFromFilesStructure: false
-          allowUiUpdates: false
-          disableDelete: false
+        searchNamespace: monitoring,kobe-gate1
       datasources:
         alertmanager:
           enabled: false
@@ -162,14 +163,6 @@ kube-prometheus-stack:
               requests:
                 storage: 10Gi
             storageClassName: longhorn
-      serviceMonitorNamespaceSelector:
-        matchLabels: null
-      podMonitorNamespaceSelector:
-        matchLabels: null
-      ruleNamespaceSelector:
-        matchLabels: null
-      probeNamespaceSelector:
-        matchLabels: null
   prometheusOperator:
     admissionWebhooks:
       patch:
