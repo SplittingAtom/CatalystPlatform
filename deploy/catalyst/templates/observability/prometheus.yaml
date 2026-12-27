@@ -104,6 +104,9 @@ spec:
             - --storage.tsdb.path=/prometheus
             - --storage.tsdb.retention.time={{ $o.retention }}
             - --web.enable-lifecycle
+            {{- if $o.retentionSize }}
+            - --storage.tsdb.retention.size={{ $o.retentionSize }}
+            {{- end }}
           ports:
             - containerPort: 9090
               name: http

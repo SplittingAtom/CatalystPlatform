@@ -256,6 +256,12 @@ observability:
     image: prom/prometheus:v2.48.0
     # TSDB retention — Helm-configurable, default 15 days (D20).
     retention: 15d
+    # Size cap alongside the time cap; whichever is hit first prunes. Set live
+    # by hand on 2026-11-27 and absorbed here (CAT-336). Empty = no size cap.
+    retentionSize: 25GB
+    # volumeClaimTemplates are immutable: this stays 15Gi to match the live
+    # StatefulSet. The PVC data-prometheus-0 itself was expanded in place to
+    # 30Gi; a fresh install should set 30Gi here.
     storage: 15Gi
     storageClass: longhorn
     nodePort: 30090          # external Grafana reads Prometheus here
@@ -294,22 +300,28 @@ observability:
       enabled: true
 
   traefik:
-    # Enable Traefik Prometheus metrics with per-router labels via a k3s
-    # HelmChartConfig (kube-system). Turn off if Traefik is managed elsewhere.
+    # Own the k3s Traefik HelmChartConfig (kube-system) from this chart. Turn
+    # off if Traefik is managed elsewhere. Name kept for compatibility: this
+    # no longer adds a metrics block (see valuesContent).
     metrics: true
     # Full valuesContent for the Traefik HelmChartConfig. HelmChartConfig
     # REPLACES (not merges) the Traefik values, so this must reproduce every
-    # cluster setting AND the metrics block. providers.kubernetescrd is required
-    # by the Forgejo/Workspaces cross-namespace IngressRoutes.
+    # cluster setting. Kept identical to the live object and to
+    # k8s/ingress/traefik-helmchartconfig.yaml (CAT-336):
+    #   - providers.kubernetescrd.allowCrossNamespace: required by the
+    #     Forgejo/Workspaces cross-namespace IngressRoutes.
+    #   - service.spec.externalTrafficPolicy: Local: preserves the client
+    #     source IP (k3sdocs/operations.md).
+    # No metrics block: k3s Traefik already serves service- and entrypoint-level
+    # metrics on its `metrics` port, which is all the dashboards and the metrics
+    # proxy query. Per-router labels were never enabled on the cluster.
     valuesContent: |
       providers:
         kubernetescrd:
           allowCrossNamespace: true
-      metrics:
-        prometheus:
-          addEntryPointsLabels: true
-          addRoutersLabels: true
-          addServicesLabels: true
+      service:
+        spec:
+          externalTrafficPolicy: Local
 
 # ---------------------------------------------------------------------------
 # Applications (Foundry Runtime type v1.3, spec 1f94d8b3 D7/D8/D9).
