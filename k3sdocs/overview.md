@@ -8,10 +8,10 @@ The Catalyst AI Datalake was migrated from a single-host Docker Compose deployme
 
 | Node | Hostname | IP | Role | Hardware |
 |------|----------|----|------|----------|
-| compute1 | compute1.atom.splittingatom.io | 192.168.1.80 | Server (control plane) | i7-6700T, 16GB RAM, 57GB disk |
-| compute2 | compute2.atom.splittingatom.io | 192.168.1.81 | Agent | i7-6700T, 16GB RAM, 57GB disk |
-| compute3 | compute3.atom.splittingatom.io | 192.168.1.82 | Agent | i7-6700T, 16GB RAM, 57GB disk |
-| compute4 | compute4.atom.splittingatom.io | 192.168.1.83 | Agent | i7-6700T, 16GB RAM, 57GB disk |
+| compute1 | compute1.atom.splittingatom.io | 192.168.1.80 | Server (control plane) | i7-6700T, 16GB RAM, 115GB disk |
+| compute2 | compute2.atom.splittingatom.io | 192.168.1.81 | Agent | i7-6700T, 16GB RAM, 115GB disk |
+| compute3 | compute3.atom.splittingatom.io | 192.168.1.82 | Agent | i7-6700T, 16GB RAM, 115GB disk |
+| compute4 | compute4.atom.splittingatom.io | 192.168.1.83 | Agent | i7-6700T, 16GB RAM, 115GB disk |
 | compute5 | compute5.atom.splittingatom.io | 192.168.1.84 | Agent | 12 CPU, 16GB RAM, 98GB disk (added 2026-11-25) |
 | compute6 | compute6.atom.splittingatom.io | 192.168.1.85 | Agent | 12 CPU, 16GB RAM, 98GB disk (added 2026-11-25) |
 | compute7 | compute7.atom.splittingatom.io | 192.168.1.86 | Agent | 12 CPU, 16GB RAM, 98GB disk (added 2026-11-25) |
@@ -25,7 +25,7 @@ The Catalyst AI Datalake was migrated from a single-host Docker Compose deployme
 These were already installed before the Catalyst migration:
 
 - **Longhorn** — Distributed block storage (default StorageClass)
-- **Traefik** — Ingress controller (LoadBalancer on all 4 nodes, ports 80/443)
+- **Traefik** — Ingress controller (one pod; load-balancer pods on all 7 nodes, service address 192.168.1.80, ports 80/443)
 - **cert-manager** — TLS certificate management with Let's Encrypt
 - **Rancher** — Cluster management UI at `rancher.atom.splittingatom.io`
 - **Wildcard TLS Certificate** — `*.atom.splittingatom.io` via Let's Encrypt (ClusterIssuer: `letsencrypt-prod`)
