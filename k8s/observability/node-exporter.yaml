@@ -42,7 +42,7 @@ spec:
               cpu: 50m
             limits:
               memory: 64Mi
-              cpu: 100m
+              cpu: 500m
       volumes:
         - name: rootfs
           hostPath:

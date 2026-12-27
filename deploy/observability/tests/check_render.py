@@ -89,7 +89,12 @@ for render_name, objs in (("default", default), ("atom", atom)):
         check("[auth.anonymous]\nenabled = false" in text, f"{render_name}: anonymous access off")
         check("allow_sign_up = false" in text, f"{render_name}: sign-up off")
 
-# --- atom render: hold-offs must be declared ---------------------------------
+# --- atom render: the contract must stay on ----------------------------------
+aam = one(atom, "Alertmanager")
+check(aam is not None, "atom: Alertmanager must stay on (CAT-341)")
+if aam:
+    check(aam["spec"].get("alertmanagerConfigNamespaceSelector") == MON, "atom: AlertmanagerConfig namespace selector")
+
 aprom = one(atom, "Prometheus")
 if aprom and aprom["spec"].get("serviceMonitorNamespaceSelector") != MON:
     check(False, "atom: namespace selection must stay on (CAT-339)")

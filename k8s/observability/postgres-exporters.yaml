@@ -57,7 +57,7 @@ spec:
               cpu: 50m
             limits:
               memory: 64Mi
-              cpu: 100m
+              cpu: 500m
 ---
 # Postgres Exporter - Supabase App DB
 apiVersion: v1
@@ -120,4 +120,4 @@ spec:
               cpu: 50m
             limits:
               memory: 64Mi
-              cpu: 100m
+              cpu: 500m
