@@ -316,29 +316,33 @@ rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
 ssh claude@compute1.atom.splittingatom.io
 cd ~/catalyst-src
 
-# API (the scheduler-worker AND compute deployments share this image)
+# API image, shared by SEVEN deployments: api, scheduler-worker, compute, duckdb-query,
+# serving, models and catalyst-serving-router
 # GIT_SHA feeds GET /health/build (the header Platform Status dialog);
 # ~/catalyst-src has no .git, so compute the sha locally and substitute it:
 sudo docker build --build-arg GIT_SHA=<git-rev-parse-HEAD> \
   -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
 
-# ⚠️ The api, scheduler-worker, AND compute deployments are pinned to an image
+# ⚠️ All seven deployments are pinned to an image
 # DIGEST, not :latest — `kubectl rollout restart` silently redeploys the OLD
 # image, so you MUST set the new digest explicitly on each. compute runs
 # services.compute.main (the Foundry control plane) from this same api image;
 # it was digest-pinned after a stray `:latest` rebuild reintroduced a /metrics
 # event-loop crashloop (WS 7c7fcef6) — pinning stops any `:latest` push from
 # silently regressing it on the next restart.
-# Take the sha256 digest printed by `docker push` and set it explicitly
-# (container names: api → "api", scheduler-worker → "worker", compute → "compute"):
+# serving, models and catalyst-serving-router were pinned on 2026-12-27, after the
+# two router pods had drifted onto different `:latest` builds.
+# The manifests in k8s/system and the chart in deploy/catalyst still say `:latest`, so
+# re-applying either one undoes the pin: set the digest again afterwards.
+# Take the sha256 digest printed by `docker push` and set it on every deployment, one
+# at a time (each pair is deployment:container; stops at the first failed rollout):
 NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
-sudo kubectl set image deployment/api api=$NEW -n catalyst
-sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
-sudo kubectl set image deployment/compute compute=$NEW -n catalyst
-sudo kubectl set image deployment/duckdb-query duckdb-query=$NEW -n catalyst   # also digest-pinned on the api image
-sudo kubectl rollout status deployment/api -n catalyst
-sudo kubectl rollout status deployment/compute -n catalyst
+for dc in duckdb-query:duckdb-query scheduler-worker:worker compute:compute \
+          serving:serving models:adapter catalyst-serving-router:router api:api; do
+  sudo kubectl set image deployment/${dc%%:*} ${dc##*:}=$NEW -n catalyst &&
+  sudo kubectl rollout status deployment/${dc%%:*} -n catalyst --timeout=300s || break
+done
 
 # UI uses :latest with imagePullPolicy Always, so a restart is enough.
 # UI requires NEXT_PUBLIC_* build args (see k3sdocs/dockerfiles.md) and
