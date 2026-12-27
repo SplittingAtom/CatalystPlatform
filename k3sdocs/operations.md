@@ -57,16 +57,19 @@ When code changes are pushed:
 cd ~/catalyst-src
 # rsync from dev machine, then:
 
-sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
+sudo docker build --build-arg GIT_SHA=<git-rev-parse-HEAD> \
+  -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
 
-# ⚠️ api and scheduler-worker are pinned to an image DIGEST, so a plain
-# `rollout restart` redeploys the OLD image. Set the digest printed by
-# `docker push` explicitly (container names: "api" and "worker"):
+# ⚠️ Seven deployments share this image and are pinned to its DIGEST, so a plain
+# `rollout restart` redeploys the OLD image. Set the digest printed by `docker push`
+# on each, one at a time (each pair is deployment:container; stops at the first failure):
 NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
-sudo kubectl set image deployment/api api=$NEW -n catalyst
-sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
-sudo kubectl rollout status deployment/api -n catalyst
+for dc in duckdb-query:duckdb-query scheduler-worker:worker compute:compute \
+          serving:serving models:adapter catalyst-serving-router:router api:api; do
+  sudo kubectl set image deployment/${dc%%:*} ${dc##*:}=$NEW -n catalyst &&
+  sudo kubectl rollout status deployment/${dc%%:*} -n catalyst --timeout=300s || break
+done
 
 # For UI changes (requires rebuild with build args; ui uses :latest, so a
 # rollout restart is sufficient). Context is the REPO ROOT (monorepo
