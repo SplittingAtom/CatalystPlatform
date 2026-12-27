@@ -95,7 +95,7 @@ def held_off(marker):
 
 aprom = one(atom, "Prometheus")
 if aprom and aprom["spec"].get("serviceMonitorNamespaceSelector") != MON:
-    check("STAGE: ADOPTION" in atom_values_text, "atom: namespace selection is off but the header does not declare the adoption stage")
+    check(False, "atom: namespace selection must stay on (CAT-339)")
 if ("NetworkPolicy", "prometheus-readers") not in atom:
     check(held_off("networkPolicy:"), "atom: reader policy is off but not declared in the hold-off section")
 
