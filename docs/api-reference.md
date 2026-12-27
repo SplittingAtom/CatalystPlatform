@@ -1702,7 +1702,7 @@ Create Table As Select - Execute a SQL query and save results to an Iceberg tabl
 | Mode | Behavior |
 |------|----------|
 | `create` | Creates new table (fails if exists) |
-| `replace` | Drops existing table, creates new with query results |
+| `replace` | Replaces the table with the query results in one step; if it fails, the existing table is kept. Snapshot history is not carried over |
 | `append` | Adds rows to existing table (fails if not exists) |
 
 **Table Name Format:**

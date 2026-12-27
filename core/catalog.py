@@ -9,9 +9,19 @@ from typing import Any, Optional
 
 import pyarrow as pa
 from pyiceberg.catalog import load_catalog
-from pyiceberg.catalog.sql import SqlCatalog
-from pyiceberg.partitioning import PartitionField as IcebergPartitionField, PartitionSpec
+from pyiceberg.catalog.sql import IcebergTables, SqlCatalog
+from pyiceberg.io import load_file_io
+from pyiceberg.partitioning import (
+    UNPARTITIONED_PARTITION_SPEC,
+    PartitionField as IcebergPartitionField,
+    PartitionSpec,
+)
 from pyiceberg.schema import Schema
+from pyiceberg.serializers import ToOutputFile
+from pyiceberg.table import StagedTable, Transaction
+from pyiceberg.table.locations import load_location_provider
+from pyiceberg.table.metadata import new_table_metadata
+from pyiceberg.table.sorting import UNSORTED_SORT_ORDER
 from pyiceberg.transforms import (
     BucketTransform,
     DayTransform,
@@ -33,6 +43,8 @@ from pyiceberg.types import (
     StringType,
     TimestampType,
 )
+from sqlalchemy import update
+from sqlalchemy.orm import Session
 
 from config import get_settings
 from config.settings import get_app_db_uri, get_worker_config
@@ -725,6 +737,135 @@ class Catalog:
             force: Skip existence check (use after dropping a table)
             partition_by: Optional list of PartitionField objects for partitioning
         """
+        target_catalog, tier = self._arrow_table_target(namespace, tier)
+        full_name = f"{namespace}.{table_name}"
+
+        # Check if table exists (skip if force=True)
+        if not force:
+            existing_tables = [t[2] for t in target_catalog.list_tables(namespace)]
+            if table_name in existing_tables:
+                return full_name
+
+        target_catalog.create_table(
+            **self._arrow_table_definition(
+                namespace, table_name, arrow_schema, properties, tier, partition_by
+            )
+        )
+        return full_name
+
+    @track_operation()
+    def replace_table_from_arrow(
+        self,
+        namespace: str,
+        table_name: str,
+        data: pa.Table,
+        properties: Optional[dict[str, str]] = None,
+        partition_by: Optional[list[PartitionField]] = None,
+    ) -> str:
+        """Replace a table (schema, partitioning, properties and rows) atomically.
+
+        The replacement is written in full while the old table stays in place,
+        then swapped in with one catalog update. If anything fails before that
+        update, the old table is unchanged. Creates the table when absent.
+        Last writer wins: rows appended or a drop made while the replacement is
+        being written are superseded by it.
+        Snapshot history is not carried over, and the old table's files stay in
+        storage, as with a plain drop.
+        """
+        full_name = f"{namespace}.{table_name}"
+        start_time = time.perf_counter()
+        audit: dict[str, Any] = {
+            "operation": CatalogOperationType.UPDATE_TABLE,
+            "resource_type": CatalogResourceType.TABLE,
+            "resource_id": full_name,
+            "metadata": {"action": "replace", "rows": data.num_rows},
+        }
+        try:
+            target_catalog, tier = self._arrow_table_target(namespace, None)
+            new_table = self._stage_table(
+                target_catalog, namespace, table_name,
+                self._arrow_table_definition(
+                    namespace, table_name, data.schema, properties, tier, partition_by
+                ),
+            )
+            # The staged table is never registered under a temporary name: data
+            # policies are keyed by table name and would not cover it.
+            # A plain Transaction: CreateTableTransaction would add the schema,
+            # partition spec and sort order a second time.
+            staged = Transaction(new_table)
+            staged.append(data)
+            ToOutputFile.table_metadata(
+                staged.table_metadata, new_table.io.new_output(new_table.metadata_location)
+            )
+            self._swap_table_metadata(
+                target_catalog, namespace, table_name, new_table.metadata_location
+            )
+        except Exception as e:
+            self._audit_log(
+                **audit,
+                status=AuditStatus.ERROR,
+                error_message=str(e),
+                duration_ms=int((time.perf_counter() - start_time) * 1000),
+            )
+            raise
+        self._cache_invalidate()
+        self._audit_log(**audit, duration_ms=int((time.perf_counter() - start_time) * 1000))
+        return full_name
+
+    @staticmethod
+    def _stage_table(
+        target_catalog: SqlCatalog, namespace: str, table_name: str, definition: dict[str, Any]
+    ) -> StagedTable:
+        """Build an unregistered table where SqlCatalog.create_table would put it.
+
+        SqlCatalog.create_table_transaction would do this, but it rejects
+        "catalog.namespace" (hierarchical) identifiers.
+        """
+        properties = definition["properties"]
+        location = target_catalog._resolve_table_location(None, namespace, table_name)
+        metadata_location = load_location_provider(
+            table_location=location, table_properties=properties
+        ).new_table_metadata_file_location()
+        return StagedTable(
+            identifier=(*namespace.split("."), table_name),
+            metadata=new_table_metadata(
+                location=location,
+                schema=definition["schema"],
+                partition_spec=definition.get("partition_spec", UNPARTITIONED_PARTITION_SPEC),
+                sort_order=UNSORTED_SORT_ORDER,
+                properties=properties,
+            ),
+            metadata_location=metadata_location,
+            io=load_file_io(properties=target_catalog.properties, location=metadata_location),
+            catalog=target_catalog,
+        )
+
+    def _swap_table_metadata(
+        self, target_catalog: SqlCatalog, namespace: str, table_name: str, metadata_location: str
+    ) -> None:
+        """Point a table at new metadata in one statement, or register it if absent."""
+        with Session(target_catalog.engine) as session:
+            swapped = session.execute(
+                update(IcebergTables)
+                .where(
+                    IcebergTables.catalog_name == target_catalog.name,
+                    IcebergTables.table_namespace == namespace,
+                    IcebergTables.table_name == table_name,
+                )
+                .values(
+                    previous_metadata_location=IcebergTables.metadata_location,
+                    metadata_location=metadata_location,
+                )
+                .execution_options(synchronize_session=False)
+            ).rowcount
+            session.commit()
+        if not swapped:
+            target_catalog.register_table(f"{namespace}.{table_name}", metadata_location)
+
+    def _arrow_table_target(
+        self, namespace: str, tier: Optional[StorageTier]
+    ) -> tuple[SqlCatalog, StorageTier]:
+        """Resolve the catalog and tier for a new table, creating its namespace."""
         # Determine tier from namespace or default to bronze
         if tier is None:
             # Try to extract tier from namespace (e.g., "baseball.bronze" -> bronze)
@@ -747,15 +888,18 @@ class Catalog:
             target_catalog.create_namespace(namespace, properties={})
         except NamespaceAlreadyExistsError:
             pass
+        return target_catalog, tier
 
-        full_name = f"{namespace}.{table_name}"
-
-        # Check if table exists (skip if force=True)
-        if not force:
-            existing_tables = [t[2] for t in target_catalog.list_tables(namespace)]
-            if table_name in existing_tables:
-                return full_name
-
+    def _arrow_table_definition(
+        self,
+        namespace: str,
+        table_name: str,
+        arrow_schema: pa.Schema,
+        properties: Optional[dict[str, str]],
+        tier: StorageTier,
+        partition_by: Optional[list[PartitionField]],
+    ) -> dict[str, Any]:
+        """Build the PyIceberg create-table arguments for an Arrow schema."""
         # Convert Arrow schema to Iceberg schema. Parse through PyIceberg
         # (core/iceberg_types.py) rather than the primitive-only TYPE_MAP so
         # parameterized types — notably decimal(p, s) — survive inference
@@ -802,15 +946,13 @@ class Catalog:
 
         # Create table with optional partition spec
         create_kwargs: dict[str, Any] = {
-            "identifier": full_name,
+            "identifier": f"{namespace}.{table_name}",
             "schema": schema,
             "properties": table_properties,
         }
         if partition_spec:
             create_kwargs["partition_spec"] = partition_spec
-
-        target_catalog.create_table(**create_kwargs)
-        return full_name
+        return create_kwargs
 
     @track_operation()
     def get_table(self, table_identifier: str, use_cache: bool = False):
