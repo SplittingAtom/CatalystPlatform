@@ -15,9 +15,20 @@
 # overcommit the cluster by design.
 #
 # Namespaces that must carry `splittingatom.io/monitoring: "true"` BEFORE this
-# file is applied: monitoring, kobe-gate1. Adding a product: RUNBOOK.md.
+# file is applied: monitoring, kobe-gate1, catalyst. Adding a product: RUNBOOK.md.
 #
 # No secrets: Grafana's admin account is the existing Secret `grafana-admin`.
+#
+# ANONYMOUS VIEWER ACCESS (owner's decision, 2026-12-27, "for now"): anyone who
+# can reach Grafana's hostname sees every dashboard and can query Prometheus
+# through Grafana, as a Viewer, without signing in. The hostname resolves to a
+# LAN address only. This is a temporary departure from spec R-ACCESS-3; it ends
+# at cutover (CAT-345), when Grafana goes behind forward-auth. Admin still
+# signs in with the `grafana-admin` Secret.
+#
+# Sized for Kaiju plus Catalyst and Foundry (CAT-344): 15 days, 50Gi, 6Gi.
+# Catalyst's four runtime labels are exposed by kube-state-metrics for
+# Foundry's per-Runtime joins. Traefik is scraped here for the App dashboards.
 
 # Reader namespaces (label `splittingatom.io/metrics-reader: "true"`): none yet.
 # Checked 2026-12-27: no release outside `monitoring` queries this Prometheus
@@ -82,7 +93,8 @@ kube-prometheus-stack:
               - compute7.atom.splittingatom.io
     grafana.ini:
       auth.anonymous:
-        enabled: false
+        enabled: true
+        org_role: Viewer
       server:
         root_url: https://kaiju-grafana.atom.splittingatom.io
       users:
@@ -111,7 +123,7 @@ kube-prometheus-stack:
         enabled: true
         label: grafana_dashboard
         labelValue: '1'
-        searchNamespace: monitoring,kobe-gate1
+        searchNamespace: monitoring,kobe-gate1,catalyst
       resources:
         limits:
           memory: 256Mi
@@ -136,6 +148,8 @@ kube-prometheus-stack:
       requests:
         cpu: 20m
         memory: 64Mi
+    metricLabelsAllowlist:
+    - pods=[catalyst.io/runtime-id,catalyst.io/runtime-type,catalyst.io/workspace,catalyst.io/project]
   kubeControllerManager:
     enabled: false
   kubeEtcd:
@@ -161,6 +175,21 @@ kube-prometheus-stack:
         - source_labels:
           - __meta_kubernetes_node_name
           target_label: instance
+      - job_name: traefik
+        kubernetes_sd_configs:
+        - role: pod
+          namespaces:
+            names:
+            - kube-system
+        relabel_configs:
+        - source_labels:
+          - __meta_kubernetes_pod_label_app_kubernetes_io_name
+          regex: traefik
+          action: keep
+        - source_labels:
+          - __meta_kubernetes_pod_container_port_name
+          regex: metrics
+          action: keep
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -175,13 +204,13 @@ kube-prometheus-stack:
       podMonitorSelectorNilUsesHelmValues: false
       probeSelectorNilUsesHelmValues: false
       resources:
-        limits:
-          memory: 3Gi
         requests:
           cpu: 200m
-          memory: 1Gi
-      retention: 7d
-      retentionSize: 9GB
+          memory: 2Gi
+        limits:
+          memory: 6Gi
+      retention: 15d
+      retentionSize: 45GB
       ruleSelectorNilUsesHelmValues: false
       serviceMonitorSelectorNilUsesHelmValues: false
       storageSpec:
@@ -191,7 +220,7 @@ kube-prometheus-stack:
             - ReadWriteOnce
             resources:
               requests:
-                storage: 10Gi
+                storage: 50Gi
             storageClassName: longhorn
   prometheusOperator:
     admissionWebhooks:
