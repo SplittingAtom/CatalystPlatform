@@ -95,7 +95,7 @@ being up, and the executor can't drift underneath us.
 ### Refreshing the pinned executor
 
 ```bash
-# on compute1
+# on compute5 (the build host)
 sudo docker pull registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug
 sudo docker run --rm registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug version
 sudo docker tag  registry.gitlab.com/gitlab-ci-utils/container-images/kaniko:debug \
@@ -137,7 +137,7 @@ cost is a cold next build.
 |---|---|
 | Build fails: `failed to get fileinfo for /workspace/<file>` | Dockerfile uses `COPY`/`ADD` from context — inline the file (`RUN printf` or a base64 `RUN` write; see rules above) |
 | Build pod `ImagePullBackOff` on the **kaniko** image | `COMPUTE_KANIKO_IMAGE` digest doesn't match what the in-cluster registry serves — re-run the refresh procedure and pin the registry-reported digest |
-| Build pod evicted (ephemeral storage) | Node disk pressure — prune Docker build cache on compute1 first (`sudo docker builder prune -f`); build large images sequentially |
+| Build pod evicted (ephemeral storage) | Node disk pressure — prune Docker build cache on the affected node first (compute5 is the build host; compute1 may still hold old cache) (`sudo docker builder prune -f`); build large images sequentially |
 | Build stuck `building` forever | Check `kubectl get pods -n catalyst-compute-builds` and the Job logs; the reconciler only flips status when the Job reaches a terminal state |
 | Fork/rebuild of a builtin fails on a `COPY` | The row was seeded before the auto-inlining fix — `PUT /compute/runtimes/{id}/dockerfile` (rebuild `false`) with the transformed content, or edit the Dockerfile tab by hand |
 

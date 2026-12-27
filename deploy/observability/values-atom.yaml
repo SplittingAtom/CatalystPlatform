@@ -27,6 +27,9 @@
 # signs in with the `grafana-admin` Secret.
 #
 # Sized for Kaiju plus Catalyst and Foundry (CAT-344): 15 days, 50Gi, 6Gi.
+# The volume is still 10Gi: Longhorn has not completed the expansion to 50Gi
+# (stuck at the engine's frontend step, 2026-12-27), so retentionSize stays at
+# 9GB until the filesystem really is 50Gi. Then set it to 45GB.
 # Catalyst's four runtime labels are exposed by kube-state-metrics for
 # Foundry's per-Runtime joins. Traefik is scraped here for the App dashboards.
 
@@ -210,7 +213,7 @@ kube-prometheus-stack:
         limits:
           memory: 6Gi
       retention: 15d
-      retentionSize: 45GB
+      retentionSize: 9GB
       ruleSelectorNilUsesHelmValues: false
       serviceMonitorSelectorNilUsesHelmValues: false
       storageSpec:

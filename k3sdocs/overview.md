@@ -12,9 +12,9 @@ The Catalyst AI Datalake was migrated from a single-host Docker Compose deployme
 | compute2 | compute2.atom.splittingatom.io | 192.168.1.81 | Agent | i7-6700T, 16GB RAM, 115GB disk |
 | compute3 | compute3.atom.splittingatom.io | 192.168.1.82 | Agent | i7-6700T, 16GB RAM, 115GB disk |
 | compute4 | compute4.atom.splittingatom.io | 192.168.1.83 | Agent | i7-6700T, 16GB RAM, 115GB disk |
-| compute5 | compute5.atom.splittingatom.io | 192.168.1.84 | Agent | 12 CPU, 16GB RAM, 98GB disk (added 2026-11-25) |
-| compute6 | compute6.atom.splittingatom.io | 192.168.1.85 | Agent | 12 CPU, 16GB RAM, 98GB disk (added 2026-11-25) |
-| compute7 | compute7.atom.splittingatom.io | 192.168.1.86 | Agent | 12 CPU, 16GB RAM, 98GB disk (added 2026-11-25) |
+| compute5 | compute5.atom.splittingatom.io | 192.168.1.84 | Agent, image build host (Docker) | 12 CPU, 16GB RAM, 455GB disk (added 2026-11-25) |
+| compute6 | compute6.atom.splittingatom.io | 192.168.1.85 | Agent | 12 CPU, 16GB RAM, 466GB disk (added 2026-11-25) |
+| compute7 | compute7.atom.splittingatom.io | 192.168.1.86 | Agent | 12 CPU, 16GB RAM, 466GB disk (added 2026-11-25) |
 
 **k3s Version:** v1.34.6+k3s1
 **OS:** Ubuntu 24.04 LTS

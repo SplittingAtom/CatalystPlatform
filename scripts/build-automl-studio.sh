@@ -5,8 +5,9 @@
 # Multi-stage build: the React frontend is built in a node stage and served
 # by the FastAPI backend, so the image needs no build args.
 #
-# Run on the compute1 control-plane node after rsync'ing the source:
-#   ssh claude@compute1.atom.splittingatom.io
+# Run on the build host, compute5, after rsync'ing the source there (it has
+# the large root disk; do not build on compute1, the control plane):
+#   ssh claude@compute5.atom.splittingatom.io
 #   cd ~/catalyst-src
 #   ./scripts/build-automl-studio.sh
 #
