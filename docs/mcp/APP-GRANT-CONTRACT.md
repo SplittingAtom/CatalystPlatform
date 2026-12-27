@@ -28,7 +28,7 @@ A team admin may grant **one app** permission to call **one write tool**. The gr
 e.g. `(t, foundry-mcp, ui://foundry/runtimes, stop_runtime)`. Ungranted writes stay refused,
 exactly as today.
 
-Binding to the template, not only the connector, matters: foundry-mcp serves four templates on one
+Binding to the template, not only the connector, matters: foundry-mcp serves several templates on one
 connector. A grant for the Runtimes app does not let the Storage or Cluster Stats app call
 `stop_runtime`.
 
@@ -82,8 +82,8 @@ No server change is required. Notes for app authors:
   confirm is the member's.
 - A refused call returns the host's reason. Apps show it inline and leave state unchanged (the
   Runtimes app already does this).
-- Expected grants for the shipped apps: `ui://foundry/runtimes` → `start_runtime`, `stop_runtime`.
-  No other shipped app calls a write tool.
+- Expected grants for the shipped apps: `ui://foundry/runtimes` and `ui://foundry/application-picker`
+  → `start_runtime`, `stop_runtime`. No other shipped app calls a write tool.
 
 ## Acceptance (Kobe side)
 
