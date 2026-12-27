@@ -12,7 +12,7 @@ How to build cleaned (silver) and business-ready (gold) tables from raw (bronze)
 |---|---|---|
 | Create table from a SELECT | `POST /query/ctas` `{sql, target_table, mode: "create", partition_by}` | Fails if the table exists |
 | Append a SELECT's rows | `POST /query/ctas` `{…, mode: "append"}` | Fails if the table is missing; `partition_by` ignored |
-| Drop + recreate | `POST /query/ctas` `{…, mode: "replace"}` | Drops snapshot history and Feature Store pins (CAT-151). Ask before using it. |
+| Replace whole table | `POST /query/ctas` `{…, mode: "replace"}` | A failure keeps the old table. Drops snapshot history and Feature Store pins (CAT-151). Ask before using it. |
 | Delete rows | `DELETE /tables/{catalog.ns}/{table}/data` `{filter, confirm: true}` | PyIceberg filter expression (the literal rules below apply) |
 | Upsert from files | `POST /ingest/bulk/merge?mode=upsert&key_columns=…` | No SQL MERGE exists |
 

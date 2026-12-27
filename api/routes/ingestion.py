@@ -50,6 +50,7 @@ from core.ingestion import (
     UpsertKeyError,
     arrow_to_iceberg_type,
     normalize_column_name,
+    replace_dataframe,
     write_dataframe,
 )
 from core.ingestion_rejects import (
@@ -946,49 +947,47 @@ async def bulk_merge_import(
     table_identifier = f"{domain}.{database}.{table_name}"
     table_exists = catalog.table_exists(table_identifier)
 
-    if mode == "overwrite" and table_exists:
-        # Drop existing table to allow schema changes
-        catalog.drop_table(table_identifier)
-        # Use create_table_from_arrow with force=True to skip stale cache check
+    table_properties = {
+        "description": "",
+        "domain": domain,
+        "database": database,
+        "quality": quality,
+    }
+    replacing = mode == "overwrite" and table_exists
+    if not table_exists:
         table_identifier = catalog.create_table_from_arrow(
-            namespace=f"{domain}.{database}",
+            namespace=namespace,
             table_name=table_name,
             arrow_schema=combined.schema,
-            properties={
-                "description": "",
-                "domain": domain,
-                "database": database,
-                "quality": quality,
-            },
-            force=True,
-            partition_by=partition_fields if partition_fields else None,
-        )
-    elif not table_exists:
-        table_identifier = catalog.create_table_from_arrow(
-            namespace=f"{domain}.{database}",
-            table_name=table_name,
-            arrow_schema=combined.schema,
-            properties={
-                "description": "",
-                "domain": domain,
-                "database": database,
-                "quality": quality,
-            },
+            properties=table_properties,
             partition_by=partition_fields if partition_fields else None,
         )
 
-    # Ingest the combined data (use append since we just created/recreated the table)
     try:
-        result = write_dataframe(
-            catalog,
-            table_identifier,
-            combined,
-            "append" if mode == "overwrite" else mode,
-            source_type="bulk_merge",
-            key_columns=_parse_key_columns(key_columns),
-            evolve_schema=evolve_schema,
-            files=len(file_info),
-        )
+        if replacing:
+            # Allows schema changes; on failure the existing table is kept.
+            result = replace_dataframe(
+                catalog,
+                namespace,
+                table_name,
+                combined,
+                properties=table_properties,
+                partition_by=partition_fields if partition_fields else None,
+                source_type="bulk_merge",
+                files=len(file_info),
+            )
+        else:
+            # An overwrite of a table created just above is an append.
+            result = write_dataframe(
+                catalog,
+                table_identifier,
+                combined,
+                "append" if mode == "overwrite" else mode,
+                source_type="bulk_merge",
+                key_columns=_parse_key_columns(key_columns),
+                evolve_schema=evolve_schema,
+                files=len(file_info),
+            )
     except SchemaDriftError as e:
         _record_ingestion_failure(e, table_identifier, "bulk_merge")
         raise HTTPException(status_code=422, detail=e.to_detail())

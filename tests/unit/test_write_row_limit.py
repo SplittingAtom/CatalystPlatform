@@ -103,7 +103,10 @@ class TestCtas:
         catalog.list_tables.return_value = ["t"] if mode == "append" else []
         result, ingest = self._run(catalog, mode)
         assert result["rows_written"] == SOURCE_ROWS
-        ingest.assert_called_once()
+        if mode == "replace":
+            assert catalog.replace_table_from_arrow.call_args.args[2].num_rows == SOURCE_ROWS
+        else:
+            ingest.assert_called_once()
 
     @pytest.mark.parametrize("mode", ["create", "replace", "append"])
     def test_over_the_limit_errors_and_touches_nothing(self, catalog, config, mode):
@@ -115,6 +118,7 @@ class TestCtas:
         ingest.assert_not_called()
         catalog.drop_table.assert_not_called()
         catalog.create_table_from_arrow.assert_not_called()
+        catalog.replace_table_from_arrow.assert_not_called()
 
     def test_over_the_limit_is_a_400_with_the_reason(self, catalog, config, api_client):
         config.ctas_max_rows = 20
