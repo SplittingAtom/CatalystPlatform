@@ -19,6 +19,11 @@ ENV_FILE="$HERE/.env.e2e"
 KC="sudo kubectl"
 SEED_TABLES="public.modules public.roles public.role_permissions public.groups public.group_permissions public.feature_flags"
 
+# Local ports, overridable when another process already holds one of them.
+DB_PORT=${SSO_E2E_DB_PORT:-55432}; AUTH_PORT=${SSO_E2E_AUTH_PORT:-59999}; VALKEY_PORT=${SSO_E2E_VALKEY_PORT:-56379}
+API_PORT=${SSO_E2E_API_PORT:-8000}; UI_PORT=${SSO_E2E_UI_PORT:-3000}; MOCK_PORT=${SSO_E2E_MOCK_PORT:-9900}
+CLIENT_PORT=${SSO_E2E_CLIENT_PORT:-9910}
+
 remote() { ssh "$HOST" "$@"; }
 e2e_psql() { remote "$KC exec -i -n $NS deploy/supabase-db -- psql -U supabase -d supabase -v ON_ERROR_STOP=1 -q $*"; }
 
@@ -39,6 +44,8 @@ up() {
     remote "$KC exec -n catalyst supabase-db-0 -- pg_dump -U supabase -d supabase --data-only --no-owner --table=$t" | e2e_psql >/dev/null
   done
   e2e_psql < "$ROOT/docker/supabase/migrations/add_entra_sso.sql" >/dev/null
+  # MCP sign-in (CAT-354): the migration runs against the clone of the live schema, as it will at rollout.
+  e2e_psql < "$ROOT/docker/supabase/migrations/add_mcp_sign_in.sql" >/dev/null
   e2e_psql <<'SQL' >/dev/null
 UPDATE public.feature_flags SET enabled = TRUE WHERE flag_key = 'auth_enabled';
 SQL
@@ -47,34 +54,53 @@ SQL
 }
 
 write_env() {
-  local anon service
+  local anon service fernet
+  fernet=$("${PY:-python3}" -c "from cryptography.fernet import Fernet;print(Fernet.generate_key().decode())")
   anon=$("${PY:-python3}" -c "import jwt,sys;print(jwt.encode({'role':'anon','iss':'supabase'},sys.argv[1],algorithm='HS256'))" "$2")
   service=$("${PY:-python3}" -c "import jwt,sys;print(jwt.encode({'role':'service_role','iss':'supabase'},sys.argv[1],algorithm='HS256'))" "$2")
   umask 077
   cat > "$ENV_FILE" <<EOF
 APP_DB_HOST=127.0.0.1
-APP_DB_PORT=55432
+APP_DB_PORT=$DB_PORT
 APP_DB_DATABASE=supabase
 APP_DB_USER=supabase
 APP_DB_PASSWORD=$1
-SUPABASE_URL=http://127.0.0.1:59999
+SUPABASE_URL=http://127.0.0.1:$AUTH_PORT
 SUPABASE_JWT_SECRET=$2
 SUPABASE_ANON_KEY=$anon
 SUPABASE_SERVICE_KEY=$service
 FEATURE_AUTH_ENABLED=true
 VALKEY_HOST=127.0.0.1
-VALKEY_PORT=56379
+VALKEY_PORT=$VALKEY_PORT
 E2E_ADMIN_EMAIL=breakglass@ssoe2e.example.com
 E2E_ADMIN_PASSWORD=$3
+# The mock IdP, and the API's test-only overrides that point at it.
+MOCK_TENANT=$(cat /proc/sys/kernel/random/uuid)
+MOCK_CLIENT_ID=catalyst-e2e-client
+MOCK_CLIENT_SECRET=$(openssl rand -hex 16)
+MOCK_PORT=$MOCK_PORT
+SSO_ENCRYPTION_KEY=$fernet
+SSO_ENTRA_AUTHORITY=http://127.0.0.1:$MOCK_PORT
+SSO_ALLOWED_TEST_HTTP=true
+SSO_PUBLIC_API_URL=http://localhost:$API_PORT
+SSO_UI_BASE_URL=http://localhost:$UI_PORT
+CORS_ALLOWED_ORIGINS=http://localhost:$UI_PORT
+# MCP sign-in: the mock client application's metadata document is plain http on loopback.
+OAUTH_TEST_INSECURE_CLIENT_ORIGINS=http://127.0.0.1:$CLIENT_PORT
+# Where the tests find things.
+SSO_E2E_API=http://localhost:$API_PORT
+SSO_E2E_UI=http://localhost:$UI_PORT
+SSO_E2E_MOCK=http://127.0.0.1:$MOCK_PORT
+SSO_E2E_CLIENT=http://127.0.0.1:$CLIENT_PORT
 EOF
   echo "wrote $ENV_FILE"
 }
 
 tunnel() {
-  echo "tunnel: 55432->db 59999->gotrue 56379->valkey (Ctrl-C to stop)"
+  echo "tunnel: $DB_PORT->db $AUTH_PORT->gotrue $VALKEY_PORT->valkey (Ctrl-C to stop)"
   remote "sudo pkill -f 'sso-e2[e] port-forward' || true"; sleep 1
-  ssh -o ExitOnForwardFailure=yes -L 55432:127.0.0.1:55432 -L 59999:127.0.0.1:59999 \
-      -L 56379:127.0.0.1:56379 "$HOST" \
+  ssh -o ExitOnForwardFailure=yes -L "$DB_PORT":127.0.0.1:55432 -L "$AUTH_PORT":127.0.0.1:59999 \
+      -L "$VALKEY_PORT":127.0.0.1:56379 "$HOST" \
     "$KC -n $NS port-forward --address 127.0.0.1 svc/supabase-db 55432:5432 & \
      $KC -n $NS port-forward --address 127.0.0.1 svc/supabase-auth 59999:9999 & \
      $KC -n $NS port-forward --address 127.0.0.1 svc/valkey 56379:6379 & wait"
