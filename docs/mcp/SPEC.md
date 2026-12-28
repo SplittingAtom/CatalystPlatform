@@ -151,7 +151,7 @@ Row counts, statement classes and Shield filters stay where they are.
 
 **M21. Tree node kinds.** *(grill-me)* Tables and SQL views as sibling nodes with `kind`; both get schema and preview through the read-only path. No feature views in v1.
 
-**M22. OAuth is out of scope.** *(grill-me)* Catalyst authenticates with keys and GoTrue JWTs; there is no authorization server. The 401 carries no `resource_metadata`. M14's gate treats an OAuth access token as a third `token_type` introspect may learn to answer, so nothing in `mcp/` changes when the User Service adds an AS. One line goes to the User Service Foundations spec's open questions: "MCP OAuth front door: CIMD not DCR, PRM served by the API".
+**M22. OAuth is out of scope.** *(Superseded 2026-12: sign-in is specified in [docs/specs/mcp-sign-in.md](../specs/mcp-sign-in.md); each MCP server serves its own discovery document and the 401 carries `resource_metadata` when sign-in is configured, CAT-359.)* *(grill-me)* Catalyst authenticates with keys and GoTrue JWTs; there is no authorization server. The 401 carries no `resource_metadata`. M14's gate treats an OAuth access token as a third `token_type` introspect may learn to answer, so nothing in `mcp/` changes when the User Service adds an AS. One line goes to the User Service Foundations spec's open questions: "MCP OAuth front door: CIMD not DCR, PRM served by the API".
 
 **M23. Cutover.** *(grill-me)*
 1. **Phase A exit:** Go server at an internal-only Service (no ingress); Foundry e2e `agents-mcp.spec.ts` and a Kobe re-probe run against it by port-forward.

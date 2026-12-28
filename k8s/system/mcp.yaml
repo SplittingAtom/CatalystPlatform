@@ -93,6 +93,24 @@ spec:
               value: "120"
             - name: MCP_PORT
               value: "8819"
+            # MCP sign-in (CAT-359; docs/specs/mcp-sign-in.md). Commented out =
+            # sign-in off: keys and session tokens only, no discovery document,
+            # the 401 as before. The three values go in together or the server
+            # refuses to start. Uncomment at the CAT-361 rollout, after creating
+            # the Secret with this server's service account key and entering
+            # that service account on the server's resource in Catalyst.
+            # MCP_OAUTH_RESOURCE is the public MCP address, character for
+            # character what clients connect to; MCP_OAUTH_ISSUER is the public
+            # API origin (no path, no trailing slash).
+            # - name: MCP_OAUTH_RESOURCE
+            #   value: "https://catalyst-api.atom.splittingatom.io/mcp"
+            # - name: MCP_OAUTH_ISSUER
+            #   value: "https://catalyst-api.atom.splittingatom.io"
+            # - name: MCP_OAUTH_SERVICE_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: catalyst-mcp-sign-in
+            #       key: service-key
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

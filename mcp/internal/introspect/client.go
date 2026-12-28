@@ -4,6 +4,7 @@
 package introspect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,10 @@ type Principal struct {
 	Sub           string
 	PrincipalType string
 	TokenType     string
+	// Audience and Scope are set for sign-in tokens only: the one MCP
+	// server the token is for, and what the person consented to.
+	Audience string
+	Scope    string
 }
 
 // Result is one introspection outcome. Expires is set for JWTs only.
@@ -86,19 +91,42 @@ type wireResponse struct {
 	PrincipalType string `json:"principal_type"`
 	TokenType     string `json:"token_type"`
 	Exp           int64  `json:"exp"`
+	Aud           string `json:"aud"`
+	OAuthScope    string `json:"oauth_scope"`
 }
 
 // Introspect validates cred by sending it in its own header. forwardedFor,
 // when non-empty, is sent as X-Forwarded-For so the API's per-IP budget is
 // the end client's, not this server's (contract §6).
 func (c *Client) Introspect(ctx context.Context, cred auth.Credential, forwardedFor string) (Result, error) {
+	return c.IntrospectFor(ctx, cred, forwardedFor, "")
+}
+
+// IntrospectFor is Introspect by the MCP server at address resource. A
+// sign-in token is active only for the server it was issued for, so the
+// request names the server asking (contract §2.2). resource is sent for
+// sign-in tokens alone: keys and session tokens are introspected with exactly
+// the request they always were.
+func (c *Client) IntrospectFor(ctx context.Context, cred auth.Credential, forwardedFor, resource string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, nil)
+	var sent io.Reader
+	named := resource != "" && IsSignInValue(cred.Secret())
+	if named {
+		raw, err := json.Marshal(map[string]string{"resource": resource})
+		if err != nil {
+			return Result{}, ErrUnavailable
+		}
+		sent = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, sent)
 	if err != nil {
 		return Result{}, ErrUnavailable
 	}
 	cred.Apply(req.Header)
+	if named {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/json")
 	if forwardedFor != "" {
 		req.Header.Set("X-Forwarded-For", forwardedFor)
@@ -136,7 +164,8 @@ func parse(body []byte) (Result, error) {
 	if w.Ver != contractVersion || w.Sub == "" {
 		return Result{}, ErrUnavailable
 	}
-	res := Result{Active: true, Principal: Principal{Sub: w.Sub, PrincipalType: w.PrincipalType, TokenType: w.TokenType}, Cacheable: true}
+	res := Result{Active: true, Principal: Principal{Sub: w.Sub, PrincipalType: w.PrincipalType, TokenType: w.TokenType,
+		Audience: w.Aud, Scope: w.OAuthScope}, Cacheable: true}
 	if w.Exp > 0 {
 		res.Expires = time.Unix(w.Exp, 0)
 	} else if w.TokenType == tokenTypeJWT {
