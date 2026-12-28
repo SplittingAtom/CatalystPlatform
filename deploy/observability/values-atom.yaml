@@ -15,7 +15,7 @@
 # overcommit the cluster by design.
 #
 # Namespaces that must carry `splittingatom.io/monitoring: "true"` BEFORE this
-# file is applied: monitoring, kobe-gate1, catalyst. Adding a product: RUNBOOK.md.
+# file is applied: monitoring, kobe-gate1, catalyst, hadron. Adding a product: RUNBOOK.md.
 #
 # No secrets: Grafana's admin account is the existing Secret `grafana-admin`.
 #
@@ -126,7 +126,7 @@ kube-prometheus-stack:
         enabled: true
         label: grafana_dashboard
         labelValue: '1'
-        searchNamespace: monitoring,kobe-gate1,catalyst
+        searchNamespace: monitoring,kobe-gate1,catalyst,hadron
       resources:
         limits:
           memory: 256Mi
