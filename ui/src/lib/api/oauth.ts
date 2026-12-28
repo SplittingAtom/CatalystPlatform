@@ -1,8 +1,14 @@
 /** MCP sign-in consent API. Both calls need the person's session token. */
 
-import { API_BASE, getAuthToken } from "./client";
+import { API_BASE, fetchApi, getAuthToken } from "./client";
 import { consentError, safeClientRedirect, type ConsentError } from "@/lib/oauth-consent";
-import type { OAuthConsentRequest, OAuthDecision } from "@/types/oauth";
+import type {
+  OAuthAdminClient,
+  OAuthConnection,
+  OAuthConsentRequest,
+  OAuthDecision,
+  OAuthSignInSettings,
+} from "@/types/oauth";
 
 export type ConsentResult<T> = { ok: true; data: T } | { ok: false; error: ConsentError };
 
@@ -58,3 +64,32 @@ export function decideConsent(requestId: string, decision: OAuthDecision): Promi
     safeClientRedirect((body as { redirect_to?: unknown } | null)?.redirect_to),
   );
 }
+
+// -- Connected applications and administration (CAT-360) ----------------------
+
+const NO_STORE: RequestInit = { cache: "no-store" };
+
+export const listMyConnections = () =>
+  fetchApi<{ connections: OAuthConnection[] }>("/oauth/connections", NO_STORE);
+
+export const disconnectMyConnection = (id: string) =>
+  fetchApi<{ disconnected: boolean }>(`/oauth/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const listAllConnections = () =>
+  fetchApi<{ connections: OAuthConnection[] }>("/oauth/admin/connections", NO_STORE);
+
+export const revokeConnection = (id: string) =>
+  fetchApi<{ disconnected: boolean }>(`/oauth/admin/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const listOAuthClients = () => fetchApi<{ clients: OAuthAdminClient[] }>("/oauth/admin/clients", NO_STORE);
+
+export const setOAuthClientBlocked = (id: string, blocked: boolean) =>
+  fetchApi<OAuthAdminClient>(`/oauth/admin/clients/${encodeURIComponent(id)}/${blocked ? "block" : "unblock"}`, {
+    method: "POST",
+  });
+
+export const getOAuthSettings = () => fetchApi<OAuthSignInSettings>("/oauth/admin/settings", NO_STORE);
+
+export const saveOAuthSettings = (
+  change: Partial<Pick<OAuthSignInSettings, "enabled" | "dynamic_registration" | "refresh_days" | "max_days">>,
+) => fetchApi<OAuthSignInSettings>("/oauth/admin/settings", { method: "PUT", body: JSON.stringify(change) });

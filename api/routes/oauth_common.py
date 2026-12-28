@@ -104,7 +104,7 @@ def require_session_user(request: Request) -> CurrentUser:
     if by_key or not header.lower().startswith("bearer ") or user.is_service_account or user.supabase_id is None:
         raise HTTPException(status_code=403, detail={
             "code": "session_required",
-            "message": "Approving an application needs a signed-in person, not a key."})
+            "message": "This needs a person signed in to the console, not a key."})
     return user
 
 
@@ -129,3 +129,53 @@ async def calling_service_account(request: Request) -> Optional[str]:
     if account is None or not account.is_service_account:
         return None
     return str(account.id)
+
+
+# -- connected applications (CAT-360) -------------------------------------------
+
+def connection_view(view: Any, resources: dict[str, str], *, with_person: bool = False) -> dict[str, Any]:
+    """One connected application, as the Settings and administration lists show
+    it. Ids, names and times: nothing that authenticates."""
+    from urllib.parse import urlsplit
+
+    from core.oauth.models import KIND_METADATA_DOCUMENT
+
+    grant = view.grant
+    verified = view.client_kind == KIND_METADATA_DOCUMENT
+
+    def when(value: Any) -> Optional[str]:
+        return value.isoformat() if value else None
+
+    out: dict[str, Any] = {
+        "id": grant.id,
+        "client": {"id": grant.oauth_client_id, "name": view.client_name, "kind": view.client_kind,
+                   "client_id": view.client_id,
+                   "verified_host": urlsplit(view.client_id).hostname if verified else None,
+                   "blocked": view.client_blocked},
+        "resource": {"address": grant.resource, "name": resources.get(grant.resource, grant.resource)},
+        "scope": list(grant.scope),
+        "connected_at": when(grant.consented_at),
+        "last_used_at": when(grant.last_used_at),
+        "expires_at": when(grant.expires_at),
+    }
+    if with_person:
+        out["user"] = {"id": grant.user_id, "email": view.user_email}
+    return out
+
+
+def list_connections(*, user_id: Optional[str]) -> list[dict[str, Any]]:
+    repo = get_repo()
+    resources = {r.resource: r.display_name for r in repo.list_resources()}
+    return [connection_view(v, resources, with_person=user_id is None) for v in repo.list_grants(user_id=user_id)]
+
+
+def uuid_or_none(value: str) -> Optional[str]:
+    """A path id as a canonical UUID, or None. Taken as text and checked here
+    because the framework's own answer to a malformed id repeats what was sent,
+    and a confused client may send a token where an id belongs."""
+    from uuid import UUID
+
+    try:
+        return str(UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        return None

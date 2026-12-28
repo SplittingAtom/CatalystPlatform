@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -253,6 +254,148 @@ def test_a_revoked_connection_stops_within_thirty_seconds(catalyst, api, connect
     deadline = time.monotonic() + 30
     while catalyst.call(app["access"], "list_streams").status_code != 401:
         assert time.monotonic() < deadline, "still served 30 s after revocation"
+        time.sleep(1)
+
+
+# -- every way a connection ends, seen from the MCP server (CAT-360) ------------------------------
+
+@pytest.fixture
+def control(repo, sql, monkeypatch):
+    """The console's side: the real connection and administration routes, with
+    a test header standing in for a console session."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.routes import oauth, oauth_admin
+    from api.routes import oauth_common as common
+    from core.permissions import ANONYMOUS_USER
+
+    monkeypatch.setattr(common, "get_repo", lambda: repo)
+    monkeypatch.setattr("api.middleware.permissions.is_auth_enabled", lambda: True)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def console_session(request: Request, call_next):
+        # The routes insist on a bearer header, as a console session is; who it
+        # names comes from the test headers.
+        user_id, admin = request.headers.get("X-Test-User"), request.headers.get("X-Test-Admin") == "1"
+        request.state.user = ANONYMOUS_USER.model_copy(update={
+            "id": UUID(user_id), "supabase_id": uuid4(), "is_super_admin": admin}) if user_id else None
+        return await call_next(request)
+
+    app.include_router(oauth.router)
+    app.include_router(oauth_admin.router)
+    with TestClient(app) as client:
+        yield client
+
+
+def _as(user_id: str, admin: bool = False) -> dict:
+    return {"X-Test-User": user_id, "X-Test-Admin": "1" if admin else "0", "Authorization": "Bearer console-session"}
+
+
+def _disconnect(app, env):
+    response = env["control"].delete(f"/oauth/connections/{app['grant'].id}", headers=_as(app["user_id"]))
+    assert response.status_code == 200, response.text
+
+
+def _admin_revokes(app, env):
+    response = env["control"].delete(f"/oauth/admin/connections/{app['grant'].id}",
+                                     headers=_as(env["admin"], admin=True))
+    assert response.status_code == 200, response.text
+
+
+def _admin_blocks_the_client(app, env):
+    response = env["control"].post(f"/oauth/admin/clients/{app['client'].id}/block",
+                                   headers=_as(env["admin"], admin=True))
+    assert response.status_code == 200 and response.json()["blocked"] is True, response.text
+
+
+def _deactivate(app, env):
+    from core.auth_repository import AuthRepository
+    from models.auth import UserUpdate
+
+    cur = env["sql"]
+    cur.execute("CREATE SCHEMA IF NOT EXISTS auth")
+    cur.execute("CREATE TABLE IF NOT EXISTS auth.sessions (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), "
+                "user_id UUID NOT NULL)")   # GoTrue's own two tables, which deactivation clears
+    cur.execute("CREATE TABLE IF NOT EXISTS auth.refresh_tokens (id BIGSERIAL PRIMARY KEY, user_id VARCHAR(255))")
+    AuthRepository(env["database"], use_pool=False).update_user(
+        UUID(app["user_id"]), UserUpdate(is_active=False), actor_id=UUID(env["admin"]))
+    # Reactivated straight away: what keeps the person out must be the ended
+    # connection, not the inactive account.
+    cur.execute("UPDATE public.users SET is_active = TRUE WHERE id = %s", (app["user_id"],))
+
+
+def _change_password(app, env):
+    import asyncio
+
+    import api.routes.auth as auth_routes
+    from core.identity import reset_identity_provider, set_identity_provider
+    from core.oauth import hooks
+    from models.auth import ChangePasswordRequest, CurrentUser, PermissionMatrix
+    from tests.unit.identity_fakes import FakeIdentityProvider
+
+    provider = FakeIdentityProvider()
+    account = provider.add_account("ada@example.test", "old-password-123")
+    user = CurrentUser(id=UUID(app["user_id"]), supabase_id=UUID(account.external_id), email=account.email,
+                       is_super_admin=False, effective_permissions=PermissionMatrix({}))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(auth_routes, "get_app_db_uri", lambda: None)   # skips only the SSO-only lookup
+        patch.setattr(hooks, "_repository", lambda repository=None: env["repo"])
+        set_identity_provider(provider)
+        try:
+            assert asyncio.run(auth_routes.change_own_password(ChangePasswordRequest(
+                current_password="old-password-123", new_password="new-password-4567"), user)) == {"success": True}
+        finally:
+            reset_identity_provider()
+
+
+@pytest.mark.parametrize("end", [_disconnect, _admin_revokes, _admin_blocks_the_client, _deactivate,
+                                 _change_password], ids=lambda f: f.__name__.strip("_"))
+def test_each_way_of_ending_a_connection_stops_it_within_thirty_seconds(
+        catalyst, api, connect, repo, control, person, sql, database, end):
+    app, bystander = connect(), connect()
+    for _ in range(2):   # the second call is answered from the server's own short-lived caches
+        assert catalyst.call(app["access"], "list_streams").status_code == 200
+    assert catalyst.call(bystander["access"], "list_streams").status_code == 200
+
+    end(app, {"control": control, "admin": person(super_admin=True), "repo": repo, "sql": sql,
+              "database": database})
+    started = time.monotonic()
+    while (response := catalyst.call(app["access"], "list_streams")).status_code != 401:
+        assert response.status_code == 200, response.text
+        assert time.monotonic() - started < 30, "still served 30 s after the connection was ended"
+        time.sleep(1)
+    assert 'error="invalid_token"' in response.headers["www-authenticate"]
+    assert catalyst.call(app["access"], *PUBLISH).status_code == 401
+    # Other people's connections, and keys, are untouched.
+    assert catalyst.call(bystander["access"], "list_streams").status_code == 200
+    assert catalyst.call(None, *PUBLISH, key=PERSONAL_KEY).status_code == 200
+    seen_after = len(api["seen"])
+    assert catalyst.call(app["access"], "list_streams").status_code == 401
+    assert len(api["seen"]) == seen_after              # nothing more reached the API
+
+
+def test_the_off_switch_stops_sign_in_within_thirty_seconds_and_keys_keep_working(
+        catalyst, api, connect, switches):
+    from dataclasses import replace
+
+    app = connect()
+    assert catalyst.call(app["access"], "list_streams").status_code == 200
+    switches["settings"] = replace(switches["settings"], enabled=False)
+    assert httpx.get(api["url"] + "/.well-known/oauth-authorization-server").status_code == 404
+    assert httpx.get(api["url"] + "/oauth/authorize", params={"client_id": "x"}).status_code == 404
+    started = time.monotonic()
+    while catalyst.call(app["access"], "list_streams").status_code != 401:
+        assert time.monotonic() - started < 30, "still served 30 s after sign-in was switched off"
+        time.sleep(1)
+    assert catalyst.call(None, *PUBLISH, key=PERSONAL_KEY).status_code == 200
+    assert catalyst.call(None, "list_streams", key=PERSONAL_KEY).status_code == 200
+    # Switched back on, the same connection works again: nothing was thrown away.
+    switches["settings"] = replace(switches["settings"], enabled=True)
+    started = time.monotonic()
+    while catalyst.call(app["access"], "list_streams").status_code != 200:
+        assert time.monotonic() - started < 30
         time.sleep(1)
 
 

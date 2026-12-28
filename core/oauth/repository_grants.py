@@ -152,6 +152,21 @@ class GrantQueries(_Base):
         with self._cursor() as cursor:
             return revoke_user_grants_in_tx(cursor, user_id, reason=reason, now=self._now(), actor_id=actor_id)
 
+    def revoke_sso_only_grants(self, *, reason: str) -> int:
+        """End the grants of every person who can only sign in through SSO
+        (``users.is_idp_managed``). Used by the SSO kill switch."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE public.oauth_grants g SET revoked_at = %s, revoked_reason = %s "
+                "FROM public.users u WHERE u.id = g.user_id AND u.is_idp_managed = TRUE "
+                "AND g.revoked_at IS NULL",
+                (self._now(), reason))
+            count = max(cursor.rowcount, 0)
+            if count:
+                self._audit(cursor, AuditEventType.OAUTH_ACCESS_REVOKED,
+                            details={"target": "sso_only_grants", "reason": reason, "count": count})
+        return count
+
     # -- authorization codes -----------------------------------------------
     def create_authorization_code(self, *, grant_id: str, redirect_uri: str, scope: Sequence[str],
                                   code_challenge: str, ttl_seconds: int = 60) -> str:

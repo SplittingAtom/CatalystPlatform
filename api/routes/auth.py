@@ -763,8 +763,27 @@ async def change_own_password(
         raise HTTPException(
             status_code=502, detail=f"Identity provider rejected password: {result.error}"
         )
+    await _end_mcp_connections(user.id, actor_id=user.id)
 
     return {"success": True}
+
+
+async def _end_mcp_connections(user_id, *, actor_id=None) -> int:
+    """A password change ends the person's MCP connections (MCP sign-in spec
+    4.5). The password is already changed when this runs, so a failure is
+    reported as such instead of being swallowed."""
+    import asyncio
+
+    from core.oauth.hooks import end_connections_after_password_change
+
+    try:
+        return await asyncio.to_thread(end_connections_after_password_change, user_id, actor_id=actor_id)
+    except Exception as exc:
+        logger.error("password changed, but MCP connections could not be ended: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail={
+            "code": "connections_not_ended",
+            "message": "The password was changed, but connected applications could not be disconnected. "
+                       "Disconnect them under Settings, Connected applications."})
 
 
 class PasswordChangedWebhookRequest(BaseModel):
@@ -888,8 +907,13 @@ async def password_changed_webhook(request: Request):
         logger.info(
             f"Password change webhook: Revoked {keys_revoked} API keys for user {user.email}"
         )
+        # The person's MCP connections end with the old password too. A
+        # failure here answers 500 (below), so the provider tries again.
+        from core.oauth.hooks import end_connections_after_password_change
 
-        return {"success": True, "keys_revoked": keys_revoked}
+        connections_ended = end_connections_after_password_change(user.id)
+
+        return {"success": True, "keys_revoked": keys_revoked, "connections_ended": connections_ended}
 
     except Exception as e:
         logger.error(f"Password change webhook error: {e}")
