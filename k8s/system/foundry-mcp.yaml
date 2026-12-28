@@ -88,7 +88,7 @@ spec:
                     app.kubernetes.io/name: foundry-mcp
       containers:
         - name: foundry-mcp
-          image: localhost:30500/catalyst/foundry-mcp@sha256:20b53946eb623b5d1827474901ca1c7ed5e1098c90cbeac3784258d5c4311c54
+          image: localhost:30500/catalyst/foundry-mcp@sha256:3a03df29ef8b5e257c2b8dda2d425c343f98d348b3441c3f9c74a1bd88f61cdb
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8820
@@ -112,24 +112,24 @@ spec:
             # $MCP_PROXY_BASE_URL/auth/introspect = compute.
             - name: MCP_INTROSPECT_URL
               value: "http://api:8000/auth/introspect"
-            # MCP sign-in (CAT-359; docs/specs/mcp-sign-in.md). Commented out =
+            # MCP sign-in (CAT-359; docs/specs/mcp-sign-in.md). Without these =
             # sign-in off: keys and session tokens only, no discovery document,
             # the 401 as before. The three values go in together or the server
-            # refuses to start. Uncomment at the CAT-361 rollout, after creating
+            # refuses to start. Switched on at the CAT-361 rollout (2026-12-28), after creating
             # the Secret with this server's service account key and entering
             # that service account on the server's resource in Catalyst.
             # MCP_OAUTH_RESOURCE is the public MCP address, character for
             # character what clients connect to; MCP_OAUTH_ISSUER is the public
             # API origin (no path, no trailing slash).
-            # - name: MCP_OAUTH_RESOURCE
-            #   value: "https://mcp.foundry.atom.splittingatom.io/mcp"
-            # - name: MCP_OAUTH_ISSUER
-            #   value: "https://catalyst-api.atom.splittingatom.io"
-            # - name: MCP_OAUTH_SERVICE_KEY
-            #   valueFrom:
-            #     secretKeyRef:
-            #       name: foundry-mcp-sign-in
-            #       key: service-key
+            - name: MCP_OAUTH_RESOURCE
+              value: "https://mcp.foundry.atom.splittingatom.io/mcp"
+            - name: MCP_OAUTH_ISSUER
+              value: "https://catalyst-api.atom.splittingatom.io"
+            - name: MCP_OAUTH_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-mcp-sign-in
+                  key: service-key
             # Host policy (mcp/internal/server/handler.go, requireAllowedHost):
             # when set, ONLY /mcp (and /mcp/) rejects other Host values with
             # 421; /healthz, /readyz and /metrics are on the bare mux and are
