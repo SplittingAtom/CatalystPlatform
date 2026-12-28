@@ -109,6 +109,16 @@ class AuditEventType(str, Enum):
     SSO_LINK_CHANGED = "sso_link_changed"
     SSO_MEMBERSHIP_CHANGED = "sso_membership_changed"
     SSO_SESSION_REVOKED = "sso_session_revoked"
+    # Sign-in for the MCP servers (add_mcp_sign_in.sql; ids and codes only)
+    OAUTH_CLIENT_REGISTERED = "oauth_client_registered"
+    OAUTH_CLIENT_CHANGED = "oauth_client_changed"
+    OAUTH_RESOURCE_CHANGED = "oauth_resource_changed"
+    OAUTH_CONSENT_GRANTED = "oauth_consent_granted"
+    OAUTH_CONSENT_DENIED = "oauth_consent_denied"
+    OAUTH_TOKEN_ISSUED = "oauth_token_issued"
+    OAUTH_TOKEN_REFRESHED = "oauth_token_refreshed"
+    OAUTH_ACCESS_REVOKED = "oauth_access_revoked"
+    OAUTH_REQUEST_REFUSED = "oauth_request_refused"
 
 
 # ============================================================================
