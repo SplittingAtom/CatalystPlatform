@@ -30,7 +30,7 @@ from core.oauth.errors import (AuthorizeRefused, OAuthError, invalid_client, inv
                                invalid_scope, invalid_target)
 from core.oauth.models import KIND_DYNAMIC, KIND_METADATA_DOCUMENT, Client, IssuedTokens, Resource
 from core.oauth.pending import PendingStore
-from core.oauth.settings import CODE_TTL_SECONDS, Deployment, OAuthSettings
+from core.oauth.settings import CODE_TTL_SECONDS, INTERNAL_TOKEN_TTL_SECONDS, Deployment, OAuthSettings
 from models.auth import AuditEventType
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,10 @@ AUTHORIZE_PARAMS = ("response_type", "client_id", "redirect_uri", "scope", "stat
                     "code_challenge_method", "resource")
 GRANT_AUTHORIZATION_CODE = "authorization_code"
 GRANT_REFRESH_TOKEN = "refresh_token"
+# RFC 8693. Not advertised in the metadata: it is for the MCP servers, with
+# their service credential, and no public client can use it.
+GRANT_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
+TOKEN_TYPE_ACCESS = "urn:ietf:params:oauth:token-type:access_token"
 
 Fetcher = Callable[[str, Deployment], Awaitable[ClientDocument]]
 
@@ -320,9 +324,14 @@ class AuthorizationServer:
             raise AuthorizeRefused("unavailable", "Sign-in is temporarily unavailable.", 503) from None
 
     # -- token endpoint ----------------------------------------------------
-    def token(self, form: Mapping[str, str], caller: Caller) -> dict[str, Any]:
+    def token(self, form: Mapping[str, str], caller: Caller,
+              service_account_id: Optional[str] = None) -> dict[str, Any]:
+        """``service_account_id``: the service account the request authenticated
+        as, if any. Only the token exchange uses it."""
         settings = self._require_enabled()
         grant_type = form.get("grant_type")
+        if grant_type == GRANT_TOKEN_EXCHANGE:
+            return self._exchange_token(form, caller, service_account_id)
         if grant_type == GRANT_AUTHORIZATION_CODE:
             issued = self._exchange_code(form, settings, caller)
         elif grant_type == GRANT_REFRESH_TOKEN:
@@ -335,6 +344,39 @@ class AuthorizationServer:
             "expires_in": max(int((issued.access_expires_at - self._now()).total_seconds()), 1),
             "refresh_token": issued.refresh_token,
             "scope": uris.format_scope(issued.scope),
+        }
+
+    def _exchange_token(self, form: Mapping[str, str], caller: Caller,
+                        service_account_id: Optional[str]) -> dict[str, Any]:
+        """RFC 8693, for one purpose (D2): an MCP server trades the sign-in
+        token it has just validated for an internal token to call Catalyst
+        with. The sign-in token itself is never forwarded."""
+        if not service_account_id:
+            self._refused("token", "exchange_unauthenticated", caller)
+            raise invalid_client("Token exchange needs the MCP server's own service credential.")
+        subject = form.get("subject_token")
+        if not subject or form.get("subject_token_type") != TOKEN_TYPE_ACCESS:
+            raise invalid_request("subject_token and subject_token_type "
+                                  "(urn:ietf:params:oauth:token-type:access_token) are required.")
+        if form.get("requested_token_type") not in (None, TOKEN_TYPE_ACCESS):
+            raise invalid_request("Only access tokens can be requested.")
+        if form.get("actor_token") or form.get("scope"):
+            raise invalid_request("actor_token and scope are not supported: the internal token "
+                                  "carries the scope of the sign-in token.")
+        result = self._repo.issue_internal_token(subject, service_account_id=service_account_id,
+                                                 ttl_seconds=INTERNAL_TOKEN_TTL_SECONDS)
+        if result.status == "wrong_server":
+            self._refused("token", "exchange_wrong_server", caller, grant_id=result.grant_id)
+            raise invalid_target("This token was not issued for the calling server.")
+        if not result.ok:
+            self._refused("token", "exchange_subject_inactive", caller)
+            raise invalid_grant()
+        return {
+            "access_token": result.token,
+            "issued_token_type": TOKEN_TYPE_ACCESS,
+            "token_type": "Bearer",
+            "expires_in": max(int((result.expires_at - self._now()).total_seconds()), 1),
+            "scope": uris.format_scope(result.scope),
         }
 
     def _exchange_code(self, form: Mapping[str, str], settings: OAuthSettings, caller: Caller) -> IssuedTokens:

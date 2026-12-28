@@ -17,7 +17,6 @@ import logging
 import secrets
 import socket
 from dataclasses import replace
-from datetime import timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 

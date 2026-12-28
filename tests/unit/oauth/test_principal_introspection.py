@@ -52,8 +52,11 @@ def test_narrowing_never_raises_a_level_and_never_keeps_super_admin_or_user_mana
 def test_classification_by_prefix():
     assert classify_credential(tokens.generate(tokens.ACCESS)) is TokenType.MCP_OAUTH
     assert TokenType.MCP_OAUTH.value == "mcp_oauth"
-    for kind in (tokens.REFRESH, tokens.INTERNAL, tokens.CODE):
+    assert classify_credential(tokens.generate(tokens.INTERNAL)) is TokenType.MCP_INTERNAL
+    assert TokenType.MCP_INTERNAL.value == "mcp_internal"
+    for kind in (tokens.REFRESH, tokens.CODE):
         assert introspection.is_unintrospectable_oauth_value(tokens.generate(kind))
+    assert not introspection.is_unintrospectable_oauth_value(tokens.generate(tokens.INTERNAL))
     assert introspection.is_unintrospectable_oauth_value("cmcp_client_abc")
     assert not introspection.is_unintrospectable_oauth_value(tokens.generate(tokens.ACCESS))
     for other in ("sk_live_x", "pk_live_x", "eyJhbGciOi.x.y"):

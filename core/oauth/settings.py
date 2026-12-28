@@ -30,6 +30,8 @@ KEY_MAX_DAYS = "mcp_sign_in_max_days"
 
 ACCESS_TOKEN_TTL_SECONDS = 3600      # D6
 CODE_TTL_SECONDS = 60
+# D2: the internal token an MCP server calls Catalyst with. About five minutes.
+INTERNAL_TOKEN_TTL_SECONDS = 300
 PENDING_REQUEST_TTL_SECONDS = 600
 DEFAULT_REFRESH_DAYS = 30
 DEFAULT_MAX_DAYS = 90
