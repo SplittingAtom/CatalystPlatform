@@ -163,6 +163,7 @@ All ports are **in-cluster** (ClusterIP). External access is via Traefik ingress
 - Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
 - Scheduler: `scheduled_jobs`, `job_executions`, `worker_pools`
 - Reactors: `reactors`, `workloads`
+- MCP sign-in (OAuth 2.1 authorization server): `oauth_resources`, `oauth_clients`, `oauth_grants`, `oauth_authorization_codes`, `oauth_tokens` (codes and tokens as SHA-256 only; see [docs/specs/mcp-sign-in.md](docs/specs/mcp-sign-in.md))
 
 **Iceberg Catalog DB stores:**
 - PyIceberg internal tables (catalog metadata)
