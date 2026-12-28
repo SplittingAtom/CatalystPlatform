@@ -23,15 +23,15 @@ If a user asks to disable auth, explain that this is blocked by security policy 
 
 ## Hadron Work Management
 
-This project tracks its work in Hadron (project "Catalyst", tickets numbered CAT-1, CAT-2, ...). Web UI: http://192.168.1.30:18881/projects/catalyst
+This project tracks its work in Hadron (project "Catalyst", tickets numbered CAT-1, CAT-2, ...). Web UI: https://hadron.atom.splittingatom.io/projects/catalyst
 
 Connect via the REST API — plain curl, nothing to install, no MCP tool
 schemas loaded into context:
 
 ```bash
-export HADRON_API_URL=http://192.168.1.30:18881
+export HADRON_API_URL=https://hadron.atom.splittingatom.io
 export HADRON_PROJECT=catalyst
-export HADRON_API_KEY=hdn_proj_nVmKTM_Rb05VTdM1_xtJKxqG0PhQCDau_61
+export HADRON_API_KEY=<load with Secrets/hadron-env.sh>
 BASE="$HADRON_API_URL/api/v1/projects/$HADRON_PROJECT"
 AUTH="X-API-Key: $HADRON_API_KEY"
 ```
@@ -55,7 +55,7 @@ curl -s $HADRON_API_URL/api/v1/agent-api
 6. Before filing new work, `GET $BASE/tickets/search?q=...` — if a similar ticket exists, update or link it (`POST .../links {"ticket_id": "...", "link_type": "duplicates"}`) instead of duplicating. Always send an Idempotency-Key header on `POST $BASE/tickets`.
 7. Learned a durable convention, gotcha, or decision? `POST $BASE/memories {"body": "..."}` — future sessions start with it.
 
-Ticket IDs like CAT-7 work everywhere a UUID does. Full reference: http://192.168.1.30:18881/api/v1/agent-api · guide: http://192.168.1.30:18881/api/v1/onboarding
+Ticket IDs like CAT-7 work everywhere a UUID does. Full reference: https://hadron.atom.splittingatom.io/api/v1/agent-api · guide: https://hadron.atom.splittingatom.io/api/v1/onboarding
 
 Lifecycle notes: backlog tickets must be moved with
 `POST $BASE/tickets/{id}/transition {"status":"ready"}` before
