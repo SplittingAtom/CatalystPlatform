@@ -141,7 +141,8 @@ class IssuedTokens:
 
 @dataclass(frozen=True)
 class RotationResult:
-    """status: ok | unknown | expired | reused | revoked | client_mismatch | inactive | scope."""
+    """status: ok | unknown | expired | reused | revoked | client_mismatch | resource_mismatch |
+    inactive | scope. Only ``ok`` spends the token; ``reused`` ends the grant."""
 
     status: str
     tokens: Optional[IssuedTokens] = None

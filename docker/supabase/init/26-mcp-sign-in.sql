@@ -154,3 +154,19 @@ CREATE INDEX IF NOT EXISTS idx_oauth_tokens_grant_id ON public.oauth_tokens(gran
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family_id ON public.oauth_tokens(family_id);
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_parent_id ON public.oauth_tokens(parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires_at ON public.oauth_tokens(expires_at);
+
+-- Administrator settings (CAT-355). Seeded once: a re-run never overwrites what
+-- an administrator has set.
+--   mcp_sign_in_enabled               the off switch; keys keep working when it is off
+--   mcp_dynamic_registration_enabled  RFC 7591 /oauth/register (D3), off by default
+--   mcp_sign_in_refresh_days          D6: a connection unused for this long ends
+--   mcp_sign_in_max_days              D6: a connection never outlives this
+INSERT INTO public.feature_flags (flag_key, enabled, description) VALUES
+    ('mcp_sign_in_enabled', TRUE, 'Sign-in (OAuth 2.1) for the MCP servers. Off: discovery, authorization and tokens refuse; API keys keep working'),
+    ('mcp_dynamic_registration_enabled', FALSE, 'Let MCP clients register themselves at /oauth/register (deprecated in MCP 2026-07-28; client metadata documents need no switch)')
+ON CONFLICT (flag_key) DO NOTHING;
+
+INSERT INTO public.app_config (config_key, config_value, environment, description) VALUES
+    ('mcp_sign_in_refresh_days', '30', 'production', 'MCP sign-in: days a connection may go unused before it ends (sliding)'),
+    ('mcp_sign_in_max_days', '90', 'production', 'MCP sign-in: days after which a connection ends whatever its use (hard limit)')
+ON CONFLICT (config_key, environment) DO NOTHING;

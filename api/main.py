@@ -89,6 +89,8 @@ from api.routes import (
     roles,
     scheduler,
     service_accounts,
+    oauth,
+    oauth_admin,
     sso,
     sso_admin,
     storage,
@@ -204,6 +206,8 @@ app.include_router(auth.router)
 app.include_router(auth_introspect.router)  # POST /auth/introspect (CAT-197)
 app.include_router(sso.router)  # Entra SSO sign-in (CAT-299)
 app.include_router(sso_admin.router)  # Entra SSO admin + self (CAT-298/300/301)
+app.include_router(oauth.router)  # MCP sign-in: OAuth 2.1 authorization server (CAT-355)
+app.include_router(oauth_admin.router)  # MCP sign-in admin: resources, pre-registered clients
 app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(groups.router)
