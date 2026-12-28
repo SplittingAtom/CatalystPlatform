@@ -69,7 +69,7 @@ Run end-to-end through the product as a user would, with failure injection, and 
 Post a `summary` ticket (labels `agents`, `summary`) with the evidence table and leave it in `in_review`.
 
 ## 9. Hadron connection (you drive the tickets)
-export HADRON_API_URL=http://192.168.1.30:18881 ; export HADRON_PROJECT=WS ; export HADRON_API_KEY=hdn_proj_QMslm-Kk6HRBKnuUCI7OaygshwxPgVVa_bb
+export HADRON_API_URL=https://hadron.atom.splittingatom.io ; export HADRON_PROJECT=WS ; export HADRON_API_KEY=<load with Secrets/hadron-env.sh>
 BASE="$HADRON_API_URL/api/v1/projects/$HADRON_PROJECT" ; AUTH="X-API-Key: $HADRON_API_KEY"
 Use **curl** (not urllib). Every request `-H "$AUTH"`; POSTs add `-H "Content-Type: application/json"`; responses use a `{"data": ...}` envelope. Start: `GET $BASE/ignite?agent=<your-id>`. Loop: `GET $BASE/tickets/next` → `POST $BASE/tickets/{id}/claim {"agent_id","agent_provider"}` → `GET $BASE/specs/fc2ee8af-a1ea-4429-96ba-f05f17c51fc7` → `POST .../log {"message"}` · `POST .../notes {"notes"}` · `POST .../criteria/ac-N {"passed": true}` → `POST .../complete {"summary","commit_sha","verification"}` → `POST .../cost {"tokens_in","tokens_out","dollars"}` (numbers). Promote: `POST $BASE/tickets/{id}/transition {"status":"ready"}`. New tickets: `POST $BASE/tickets` with `title, description, ticket_type, priority, effort, labels[], spec_id, acceptance_criteria:[{id,description}]` (objects, not strings) and an `Idempotency-Key` header. Memories: `POST $BASE/memories {"body": "..."}` (`body`, not `content`). Endpoint reference: `GET $HADRON_API_URL/api/v1/agent-api`.
 

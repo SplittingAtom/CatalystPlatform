@@ -1,7 +1,7 @@
 # Model Serving — Run Ledger
 
 Single source of truth for the Model Serving build (spec `fb278c86-c283-4f04-b19c-421c82676116`).
-Agent: `serving-builder`. Hadron project: WS (`http://192.168.1.30:18881/api/v1/projects/WS`, X-API-Key auth — key in memory `workspaces-hadron-project`).
+Agent: `serving-builder`. Hadron project: WS (`https://hadron.atom.splittingatom.io/api/v1/projects/WS`, X-API-Key auth — key in memory `workspaces-hadron-project`).
 
 ## Current state
 
