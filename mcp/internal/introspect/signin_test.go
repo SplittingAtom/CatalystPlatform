@@ -45,8 +45,11 @@ type signInAPI struct {
 	exchangeBody   string
 	exchangeHeader http.Header
 	issued         int
-	redirectHits   int
-	server         *httptest.Server
+	// introspectStatus, when set, replaces the introspection answer.
+	introspectStatus int
+	introspectHeader http.Header
+	redirectHits     int
+	server           *httptest.Server
 }
 
 func signInAnswer(scope, aud string) string {
@@ -69,6 +72,13 @@ func newSignInAPI(t *testing.T) *signInAPI {
 		case "/auth/introspect":
 			f.introspectCalls++
 			f.introspectBodies = append(f.introspectBodies, string(raw))
+			if f.introspectStatus != 0 {
+				for k, v := range f.introspectHeader {
+					w.Header()[k] = v
+				}
+				w.WriteHeader(f.introspectStatus)
+				return
+			}
 			secret := r.Header.Get("X-API-Key")
 			if secret == "" {
 				secret = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -432,6 +442,30 @@ func TestKeysAreUntouchedBySignIn(t *testing.T) {
 	}
 	if got := s.down.headers.Get("Authorization"); got != "Bearer "+testKey || s.down.cred.Secret() != testKey || s.down.body != body {
 		t.Fatal("a key's request was changed on the way through")
+	}
+}
+
+// The failure paths of introspection are the same with sign-in on, for a key
+// and for a sign-in token: 503 when the API cannot answer, 429 passed through.
+func TestIntrospectionFailuresAreUnchangedBySignIn(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		for _, token := range []string{testKey, signInToken} {
+			f := newSignInAPI(t)
+			s := newSignInStack(t, f, on)
+			f.set(func() { f.introspectStatus = http.StatusInternalServerError })
+			if rec := s.post(token, "{}"); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("WWW-Authenticate") != "" {
+				t.Fatalf("on=%v: API failure = %d, want 503 without a challenge", on, rec.Code)
+			}
+			f.set(func() {
+				f.introspectStatus, f.introspectHeader = http.StatusTooManyRequests, http.Header{"Retry-After": {"17"}}
+			})
+			if rec := s.post(token, "{}"); rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "17" {
+				t.Fatalf("on=%v: rate limit = %d Retry-After %q", on, rec.Code, rec.Header().Get("Retry-After"))
+			}
+			if s.down.called != 0 || f.exchanges() != 0 {
+				t.Fatalf("on=%v: a request went past a failed introspection", on)
+			}
+		}
 	}
 }
 
