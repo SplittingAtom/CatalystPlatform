@@ -15,6 +15,10 @@ Caller policy (contract §3):
   ``insufficient_scope``. The subject token's state is never revealed to an
   unauthorized caller.
 
+MCP sign-in access tokens (``mcp_oauth``, CAT-357) are active only for a
+caller that sends ``resource``, the address of the MCP server asking, equal to
+the token's audience. Everyone else gets ``{"active": false}`` for them.
+
 The endpoint is public in the auth middleware: it authenticates the caller
 itself so an inactive credential gets ``200 {"active": false}``, never a 401.
 """
@@ -122,11 +126,16 @@ async def _bounded_body(request: Request) -> bytes:
     return body
 
 
-async def _token_param(request: Request) -> Optional[str]:
-    """The RFC 7662 ``token`` parameter from a JSON or form body, if any."""
+MAX_RESOURCE_LENGTH = 2048
+
+
+async def _body_params(request: Request) -> tuple[Optional[str], Optional[str]]:
+    """The RFC 7662 ``token`` parameter and the ``resource`` parameter (the
+    address of the server asking; MCP sign-in tokens only) from a JSON or form
+    body. Either may be absent."""
     raw = await _bounded_body(request)
     if not raw:
-        return None
+        return None, None
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type == "application/json":
         try:
@@ -134,15 +143,18 @@ async def _token_param(request: Request) -> Optional[str]:
         except ValueError:
             raise _BadRequest()
         token = payload.get("token") if isinstance(payload, dict) else None
+        resource = payload.get("resource") if isinstance(payload, dict) else None
     elif content_type == "application/x-www-form-urlencoded":
-        token = (await request.form()).get("token")
+        form = await request.form()
+        token, resource = form.get("token"), form.get("resource")
     else:
         raise _BadRequest()
-    if token is None:
-        return None
-    if not isinstance(token, str) or not token:
+    if token is not None and (not isinstance(token, str) or not token):
         raise _BadRequest()
-    return token
+    if resource is not None and (not isinstance(resource, str) or not resource
+                                 or len(resource) > MAX_RESOURCE_LENGTH):
+        raise _BadRequest()
+    return token, resource
 
 
 async def _caller_may_introspect_others(credential: str) -> Optional[bool]:
@@ -168,7 +180,7 @@ async def introspect(request: Request) -> JSONResponse:
         return throttled
 
     try:
-        subject = await _token_param(request)
+        subject, resource = await _body_params(request)
     except _BadRequest:
         return _error(400, "invalid_request")
     header = _header_credential(request)
@@ -184,5 +196,5 @@ async def introspect(request: Request) -> JSONResponse:
         if not allowed:
             return _error(403, "insufficient_scope")
 
-    result = await introspect_credential(subject if subject is not None else header)
+    result = await introspect_credential(subject if subject is not None else header, resource)
     return JSONResponse(result, headers=_NO_STORE)

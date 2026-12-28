@@ -35,7 +35,7 @@ from models.auth import AuditEventType
 
 logger = logging.getLogger(__name__)
 
-SCOPE_READ, SCOPE_WRITE = "read", "write"
+from core.oauth.principal import SCOPE_READ, SCOPE_WRITE  # noqa: E402,F401  (one definition)
 AUTHORIZE_PARAMS = ("response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge",
                     "code_challenge_method", "resource")
 GRANT_AUTHORIZATION_CODE = "authorization_code"

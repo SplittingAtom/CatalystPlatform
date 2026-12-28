@@ -22,6 +22,8 @@ PREFIXES = {
     INTERNAL: "cmcp_it_",
     CODE: "cmcp_ac_",
 }
+FAMILY_PREFIX = "cmcp_"
+ACCESS_PREFIX = PREFIXES[ACCESS]
 _SECRET_LENGTH = 43  # secrets.token_urlsafe(32)
 MAX_LENGTH = 64
 
