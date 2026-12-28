@@ -6,6 +6,10 @@
 #                                   #   except roles/groups/permissions/feature flags), SSO migration applied,
 #                                   #   break-glass admin created; writes tests/e2e/sso/.env.e2e (gitignored)
 #   tests/e2e/sso/stack.sh tunnel   # foreground: localhost:55432 -> db, localhost:59999 -> GoTrue
+#   tests/e2e/sso/stack.sh edge     # optional (CAT-361): publish the local API, console and MCP servers under
+#                                   #   https test hostnames on the cluster's ingress, for clients that refuse
+#                                   #   plain http and loopback; rewrites the public addresses in .env.e2e
+#   tests/e2e/sso/stack.sh plain    # back from edge to the local addresses in .env.e2e
 #   tests/e2e/sso/stack.sh down     # delete the namespace
 #
 # The live catalyst namespace is only READ (pg_dump --schema-only + 5 seed tables).
@@ -23,6 +27,8 @@ SEED_TABLES="public.modules public.roles public.role_permissions public.groups p
 DB_PORT=${SSO_E2E_DB_PORT:-55432}; AUTH_PORT=${SSO_E2E_AUTH_PORT:-59999}; VALKEY_PORT=${SSO_E2E_VALKEY_PORT:-56379}
 API_PORT=${SSO_E2E_API_PORT:-8000}; UI_PORT=${SSO_E2E_UI_PORT:-3000}; MOCK_PORT=${SSO_E2E_MOCK_PORT:-9900}
 CLIENT_PORT=${SSO_E2E_CLIENT_PORT:-9910}
+CATALYST_MCP_PORT=${SSO_E2E_CATALYST_MCP_PORT:-18819}; FOUNDRY_MCP_PORT=${SSO_E2E_FOUNDRY_MCP_PORT:-18820}
+KAIJU_PORT=${SSO_E2E_KAIJU_PORT:-9920}
 
 remote() { ssh "$HOST" "$@"; }
 e2e_psql() { remote "$KC exec -i -n $NS deploy/supabase-db -- psql -U supabase -d supabase -v ON_ERROR_STOP=1 -q $*"; }
@@ -92,6 +98,8 @@ SSO_E2E_API=http://localhost:$API_PORT
 SSO_E2E_UI=http://localhost:$UI_PORT
 SSO_E2E_MOCK=http://127.0.0.1:$MOCK_PORT
 SSO_E2E_CLIENT=http://127.0.0.1:$CLIENT_PORT
+SSO_E2E_CATALYST_MCP=http://127.0.0.1:$CATALYST_MCP_PORT/mcp
+SSO_E2E_FOUNDRY_MCP=http://127.0.0.1:$FOUNDRY_MCP_PORT/mcp
 EOF
   echo "wrote $ENV_FILE"
 }
@@ -121,9 +129,81 @@ SQL
   echo "break-glass admin $E2E_ADMIN_EMAIL created"
 }
 
+# Removes the public addresses from the env file; everything else in it stays.
+strip_public() {
+  sed -i -e '/^SSO_PUBLIC_API_URL=/d' -e '/^SSO_UI_BASE_URL=/d' -e '/^CORS_ALLOWED_ORIGINS=/d' \
+         -e '/^SSO_E2E_API=/d' -e '/^SSO_E2E_UI=/d' -e '/^SSO_E2E_CATALYST_MCP=/d' -e '/^SSO_E2E_FOUNDRY_MCP=/d' \
+         -e '/^SSO_E2E_BIND=/d' -e '/^SSO_E2E_[A-Z_]*_PORT=/d' -e '/^# Edge:/d' -e '/^SSO_E2E_KAIJU=/d' \
+         -e '/^SSO_E2E_CLUSTER_CIDR=/d' -e '/^OAUTH_CLIENT_METADATA_ALLOWED_HOSTS=/d' \
+         -e '/^AGENTS_MCP_ALLOWED_HOSTS=/d' -e '/^# The test hostnames/d' -e '/^# may be fetched/d' "$ENV_FILE"
+}
+
+# Back to the plain mode: everything on this machine's own addresses, as `up` wrote it.
+# The edge routes stay in the namespace, unused, until `edge` or `down`.
+plain() {
+  strip_public
+  cat >> "$ENV_FILE" <<PLAIN
+SSO_PUBLIC_API_URL=http://localhost:$API_PORT
+SSO_UI_BASE_URL=http://localhost:$UI_PORT
+CORS_ALLOWED_ORIGINS=http://localhost:$UI_PORT
+SSO_E2E_API=http://localhost:$API_PORT
+SSO_E2E_UI=http://localhost:$UI_PORT
+SSO_E2E_CATALYST_MCP=http://127.0.0.1:$CATALYST_MCP_PORT/mcp
+SSO_E2E_FOUNDRY_MCP=http://127.0.0.1:$FOUNDRY_MCP_PORT/mcp
+SSO_E2E_API_PORT=$API_PORT
+SSO_E2E_UI_PORT=$UI_PORT
+SSO_E2E_CATALYST_MCP_PORT=$CATALYST_MCP_PORT
+SSO_E2E_FOUNDRY_MCP_PORT=$FOUNDRY_MCP_PORT
+PLAIN
+  echo "plain: local addresses again. Restart the local processes: local_stack.py restart"
+}
+
+# Publish the local processes under https test hostnames (see k8s-sso-e2e-edge.yaml).
+# The domain is the cluster's; this machine's address is the one it uses to reach the cluster.
+edge() {
+  local domain ip api_host ui_host foundry_host kaiju_host cluster cluster_ip
+  cluster=${HOST#*@}
+  domain=${SSO_E2E_EDGE_DOMAIN:-${cluster#*.}}
+  cluster_ip=$(getent ahostsv4 "$cluster" | awk 'NR==1{print $1}')
+  ip=${SSO_E2E_EDGE_IP:-$(ip -4 route get "$cluster_ip" | sed -n 's/.* src \([0-9.]*\).*/\1/p')}
+  [ -n "$ip" ] || { echo "cannot tell this machine's address; set SSO_E2E_EDGE_IP" >&2; exit 1; }
+  api_host="e2e-catalyst-api.$domain"; ui_host="e2e-catalyst.$domain"; foundry_host="e2e-mcp-foundry.$domain"
+  kaiju_host="e2e-kaiju.$domain"
+  sed -e "s/__IP__/$ip/g" -e "s/__API_PORT__/$API_PORT/g" -e "s/__UI_PORT__/$UI_PORT/g" \
+      -e "s/__CATALYST_MCP_PORT__/$CATALYST_MCP_PORT/g" -e "s/__FOUNDRY_MCP_PORT__/$FOUNDRY_MCP_PORT/g" \
+      -e "s/__API_HOST__/$api_host/g" -e "s/__UI_HOST__/$ui_host/g" -e "s/__FOUNDRY_HOST__/$foundry_host/g" \
+      -e "s/__KAIJU_HOST__/$kaiju_host/g" -e "s/__KAIJU_PORT__/$KAIJU_PORT/g" \
+      "$HERE/k8s-sso-e2e-edge.yaml" | remote "$KC apply -f -" >/dev/null
+  strip_public
+  cat >> "$ENV_FILE" <<EDGE
+# Edge: the local processes are published at these addresses by the cluster's ingress.
+SSO_PUBLIC_API_URL=https://$api_host
+SSO_UI_BASE_URL=https://$ui_host
+CORS_ALLOWED_ORIGINS=https://$ui_host
+SSO_E2E_API=https://$api_host
+SSO_E2E_UI=https://$ui_host
+SSO_E2E_CATALYST_MCP=https://$api_host/mcp
+SSO_E2E_FOUNDRY_MCP=https://$foundry_host/mcp
+SSO_E2E_BIND=0.0.0.0
+SSO_E2E_API_PORT=$API_PORT
+SSO_E2E_UI_PORT=$UI_PORT
+SSO_E2E_CATALYST_MCP_PORT=$CATALYST_MCP_PORT
+SSO_E2E_FOUNDRY_MCP_PORT=$FOUNDRY_MCP_PORT
+SSO_E2E_KAIJU_PORT=$KAIJU_PORT
+SSO_E2E_KAIJU=https://$kaiju_host
+SSO_E2E_CLUSTER_CIDR=$cluster_ip/32
+# The test hostnames resolve to the cluster's private address. A client application on a private address
+# may be fetched only when the administrator lists its host, here as on a real private network.
+OAUTH_CLIENT_METADATA_ALLOWED_HOSTS=$kaiju_host
+AGENTS_MCP_ALLOWED_HOSTS=$api_host,$foundry_host
+EDGE
+  echo "edge up: https://$api_host (API and Catalyst MCP), https://$ui_host (console), https://$foundry_host (Foundry MCP)"
+  echo "         -> $ip. Restart the local processes so they use the new addresses: local_stack.py restart"
+}
+
 down() { remote "$KC delete namespace $NS --ignore-not-found"; rm -f "$ENV_FILE"; }
 
 case "${1:-}" in
-  up) up ;; tunnel) tunnel ;; seed-admin) seed_admin ;; down) down ;;
-  *) echo "usage: $0 up|tunnel|seed-admin|down" >&2; exit 2 ;;
+  up) up ;; tunnel) tunnel ;; seed-admin) seed_admin ;; edge) edge ;; plain) plain ;; down) down ;;
+  *) echo "usage: $0 up|tunnel|seed-admin|edge|plain|down" >&2; exit 2 ;;
 esac

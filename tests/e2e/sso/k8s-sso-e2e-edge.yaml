@@ -1,0 +1,93 @@
+# The isolated stack's front door (CAT-361). TEST ONLY, namespace sso-e2e.
+#
+# The API, the console and the two MCP servers of the isolated stack run on the
+# developer's machine. Real MCP clients refuse plain http and loopback addresses,
+# so `stack.sh edge` publishes those four local processes under test hostnames
+# on the cluster's ingress: https, port 443, the ingress's own wildcard
+# certificate. Nothing here selects a pod: each Service has hand-written
+# Endpoints that point at the developer's machine.
+#
+# The path rules are the ones production uses (k8s/ingress/catalyst-ingress.yaml
+# and foundry-mcp.yaml), so the routing of /mcp and of the OAuth discovery
+# documents is tested as it will be served.
+#
+# Placeholders are filled in by stack.sh. Deleted with the namespace.
+apiVersion: v1
+kind: Service
+metadata: {name: e2e-api, namespace: sso-e2e}
+spec: {ports: [{name: http, port: 80, targetPort: __API_PORT__}]}
+---
+apiVersion: v1
+kind: Endpoints
+metadata: {name: e2e-api, namespace: sso-e2e}
+subsets: [{addresses: [{ip: __IP__}], ports: [{name: http, port: __API_PORT__}]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: e2e-ui, namespace: sso-e2e}
+spec: {ports: [{name: http, port: 80, targetPort: __UI_PORT__}]}
+---
+apiVersion: v1
+kind: Endpoints
+metadata: {name: e2e-ui, namespace: sso-e2e}
+subsets: [{addresses: [{ip: __IP__}], ports: [{name: http, port: __UI_PORT__}]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: e2e-catalyst-mcp, namespace: sso-e2e}
+spec: {ports: [{name: http, port: 80, targetPort: __CATALYST_MCP_PORT__}]}
+---
+apiVersion: v1
+kind: Endpoints
+metadata: {name: e2e-catalyst-mcp, namespace: sso-e2e}
+subsets: [{addresses: [{ip: __IP__}], ports: [{name: http, port: __CATALYST_MCP_PORT__}]}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: e2e-foundry-mcp, namespace: sso-e2e}
+spec: {ports: [{name: http, port: 80, targetPort: __FOUNDRY_MCP_PORT__}]}
+---
+apiVersion: v1
+kind: Endpoints
+metadata: {name: e2e-foundry-mcp, namespace: sso-e2e}
+subsets: [{addresses: [{ip: __IP__}], ports: [{name: http, port: __FOUNDRY_MCP_PORT__}]}]
+---
+# Kaiju's public origin for the Kaiju client test: its Client ID Metadata
+# Document and its OAuth callback (tests/e2e/sso/kaiju_client).
+apiVersion: v1
+kind: Service
+metadata: {name: e2e-kaiju, namespace: sso-e2e}
+spec: {ports: [{name: http, port: 80, targetPort: __KAIJU_PORT__}]}
+---
+apiVersion: v1
+kind: Endpoints
+metadata: {name: e2e-kaiju, namespace: sso-e2e}
+subsets: [{addresses: [{ip: __IP__}], ports: [{name: http, port: __KAIJU_PORT__}]}]
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: {name: e2e-edge, namespace: sso-e2e}
+spec:
+  entryPoints: [websecure]
+  routes:
+    # As in production: the Catalyst MCP server shares the API's host. /mcp and
+    # the path form of its discovery document go to it; everything else on the
+    # host, including /.well-known/oauth-authorization-server, is the API.
+    - kind: Rule
+      match: Host(`__API_HOST__`) && (PathPrefix(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`))
+      services: [{name: e2e-catalyst-mcp, port: 80}]
+    - kind: Rule
+      match: Host(`__API_HOST__`)
+      services: [{name: e2e-api, port: 80}]
+    - kind: Rule
+      match: Host(`__UI_HOST__`)
+      services: [{name: e2e-ui, port: 80}]
+    # As in production: the Foundry MCP server has a host of its own and serves
+    # only /mcp and both forms of its discovery document.
+    - kind: Rule
+      match: Host(`__FOUNDRY_HOST__`) && (PathPrefix(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`) || Path(`/.well-known/oauth-protected-resource`))
+      services: [{name: e2e-foundry-mcp, port: 80}]
+    - kind: Rule
+      match: Host(`__KAIJU_HOST__`)
+      services: [{name: e2e-kaiju, port: 80}]
+  tls: {}   # the ingress's default certificate, which is the wildcard for this domain

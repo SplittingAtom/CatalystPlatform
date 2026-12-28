@@ -56,6 +56,44 @@ turns sign-in for MCP off and on again and changes the two lifetimes, and puts b
 documents over plain http on loopback only because `.env.e2e` sets `OAUTH_TEST_INSECURE_CLIENT_ORIGINS` to that
 one origin; the API logs a warning at start-up while it is set, and it is never set outside this stack.
 
+## MCP sign-in end to end (CAT-361)
+
+`test_mcp_sign_in_e2e.py` proves the spec's nine acceptance criteria through the two real MCP servers, with
+three independent clients: the repo's own outbound client (`core/compute/mcp_oauth.py`), Kaiju's connector
+OAuth code, and the installed `claude` command. Those clients refuse plain http and loopback addresses, as
+they should, so the stack is published through the cluster's ingress under test hostnames:
+
+```bash
+tests/e2e/sso/stack.sh edge          # after `up`: adds e2e-catalyst-api., e2e-catalyst., e2e-mcp-foundry. and
+                                     #   e2e-kaiju.<domain> in namespace sso-e2e, pointing at this machine, with
+                                     #   the production path rules; rewrites the addresses in .env.e2e
+KAIJU_REPO=<kaiju checkout> SSO_E2E_FLIGHT_IMAGE=<local image of the Flight server> \
+  python tests/e2e/sso/local_stack.py start        # also: stop | restart | status
+set -a; . tests/e2e/sso/.env.e2e; set +a
+SSO_E2E=1 python -m pytest tests/e2e/sso/test_mcp_sign_in_e2e.py tests/e2e/sso/test_oauth_consent_browser.py \
+  tests/e2e/sso/test_oauth_admin_browser.py -v
+```
+
+`local_stack.py` starts everything that runs on this machine: the two mocks, the API, compute, the console
+(a production build in edge mode), both Go MCP servers with sign-in configured, Kaiju's public origin, and the
+Flight server from a local image. It creates a service account for each MCP server and enters it on the
+server's resource. Logs and process ids go to `tests/e2e/sso/.run/` (gitignored); the last test reads those
+logs to show that no token, code or secret reached them.
+
+- The test hostnames live only in namespace `sso-e2e` and go away with `stack.sh down`. They never route to
+  the `catalyst` namespace. The routes work only while this machine is reachable from the cluster.
+- **Kaiju's client** is Kaiju's own code, bundled in place from the checkout named by `KAIJU_REPO`
+  (`kaiju_client/`); nothing is copied into this repo and nothing is written to Kaiju's. Its address policy
+  runs with Kaiju's defaults (https, port 443, no loopback) plus the one private address of the cluster's
+  ingress, the setting an operator on a private network makes. Without `KAIJU_REPO` that test is skipped.
+- **Claude Code** runs with a configuration directory of its own in the test's temporary folder, so the
+  developer's own Claude Code settings are neither read nor changed. Skipped when `claude` is not installed.
+- **Flight** is the deployed image, copied from the build host (`docker save | docker load`), run with
+  `FLIGHT_AUTH_MODE=introspection` against the API under test. Without it the Flight assertions fail: the
+  criterion is not proven without the real server.
+- `test_sso_flow.py` and `test_sso_browser.py` assert the `localhost` addresses of the plain mode. Run them
+  in the plain mode: before `stack.sh edge`, or after `stack.sh plain` and `local_stack.py restart`.
+
 ## Mock IdP
 
 `mock_entra.py` serves Entra-shaped discovery, JWKS, authorize (auto-approve) and token endpoints for one tenant.
