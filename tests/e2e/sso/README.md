@@ -31,6 +31,27 @@ Use Python 3.11 with `requirements.txt` installed; that matches the API image. T
 Valkey before each test, so the per-IP sign-in rate limit (20 per minute) doesn't trip across the suite.
 `test_start_is_rate_limited_per_ip` checks that the limit still works.
 
+The file `.env.e2e` that `stack.sh up` writes holds everything the API, the mock IdP and the tests need
+(test-only secrets, the mock tenant, the API's test overrides). If a local port is taken, set it before `up` and
+`tunnel`: `SSO_E2E_DB_PORT`, `SSO_E2E_AUTH_PORT`, `SSO_E2E_VALKEY_PORT`, `SSO_E2E_API_PORT`, `SSO_E2E_UI_PORT`,
+`SSO_E2E_MOCK_PORT`, `SSO_E2E_CLIENT_PORT`.
+
+## MCP sign-in (CAT-356)
+
+`stack.sh up` also applies `add_mcp_sign_in.sql`, so the migration runs against a clone of the live schema.
+The consent page is tested in a browser with a stand-in client application:
+
+```bash
+python tests/e2e/sso/mock_client.py 9910 &          # serves client metadata documents and the callback
+cd ui && NEXT_PUBLIC_API_URL=$SSO_E2E_API NEXT_PUBLIC_SUPABASE_URL=$SSO_E2E_API \
+  NEXT_PUBLIC_SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY npx next dev -p ${SSO_E2E_UI##*:} &
+SSO_E2E=1 python -m pytest tests/e2e/sso/test_oauth_consent_browser.py -v
+```
+
+`python -m playwright install chromium` once, if the browser is missing. The API fetches the mock client's
+documents over plain http on loopback only because `.env.e2e` sets `OAUTH_TEST_INSECURE_CLIENT_ORIGINS` to that
+one origin; the API logs a warning at start-up while it is set, and it is never set outside this stack.
+
 ## Mock IdP
 
 `mock_entra.py` serves Entra-shaped discovery, JWKS, authorize (auto-approve) and token endpoints for one tenant.
