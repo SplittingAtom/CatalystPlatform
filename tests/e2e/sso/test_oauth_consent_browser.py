@@ -53,7 +53,11 @@ def page():
 
 @pytest.fixture(scope="module", autouse=True)
 def resource(admin):
-    r = admin.put("/oauth/admin/resources/catalyst-mcp", json={"resource": RESOURCE, "display_name": "Catalyst (E2E)"})
+    # A PUT replaces the row. When the stack runs the real MCP server
+    # (local_stack.py), the row carries that server's service account: keep it.
+    existing = {row["slug"]: row for row in admin.get("/oauth/admin/resources").json()["resources"]}.get("catalyst-mcp", {})
+    r = admin.put("/oauth/admin/resources/catalyst-mcp", json={
+        "resource": RESOURCE, "display_name": "Catalyst (E2E)", "service_account_id": existing.get("service_account_id")})
     assert r.status_code == 200, r.text
 
 

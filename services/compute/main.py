@@ -48,6 +48,10 @@ from services.compute.runtime_settings import router as runtime_settings_router
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
+from core.oauth import log_scrub as _oauth_log_scrub  # noqa: E402
+
+_oauth_log_scrub.install()  # a sign-in token pasted into an address is masked in the access log (CAT-361)
+
 app = FastAPI(
     title="Catalyst Compute Service",
     description="Kubernetes-backed container provisioning for Catalyst Foundry",

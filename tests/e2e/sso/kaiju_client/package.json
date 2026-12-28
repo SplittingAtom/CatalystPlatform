@@ -1,0 +1,10 @@
+{
+  "name": "catalyst-e2e-kaiju-client",
+  "private": true,
+  "description": "TEST ONLY. Bundles Kaiju's own connector OAuth code (read from a Kaiju checkout, never copied) into a small command-line harness.",
+  "type": "module",
+  "dependencies": {
+    "esbuild": "^0.25.0",
+    "zod": "^4.6.7"
+  }
+}
