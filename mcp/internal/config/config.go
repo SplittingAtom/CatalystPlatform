@@ -89,6 +89,8 @@ type Config struct {
 	Limits Limits
 	// Foundry holds the foundry-mcp knobs; zero for catalyst-mcp.
 	Foundry Foundry
+	// OAuth holds the sign-in settings; zero means sign-in is off.
+	OAuth OAuth
 }
 
 // Limits are per pod (two replicas allow twice as much); see mcp/README.md.
@@ -148,7 +150,12 @@ func LoadWith(getenv func(string) string, d Defaults) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	oauth, err := loadOAuth(getenv, introspect.IntrospectURL)
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
+		OAuth:                  oauth,
 		ProxyBaseURL:           base,
 		ProxyTimeout:           timeout,
 		FlightBaseURL:          flight,

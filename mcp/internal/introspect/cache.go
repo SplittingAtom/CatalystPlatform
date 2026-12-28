@@ -51,6 +51,13 @@ func (c *Cache) Get(secret string) (Principal, bool) {
 	return e.principal, true
 }
 
+// Delete drops the entry for secret, if any.
+func (c *Cache) Delete(secret string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, keyOf(secret))
+}
+
 // Put caches an active principal. tokenExpiry (zero for API keys) caps the TTL.
 func (c *Cache) Put(secret string, p Principal, tokenExpiry time.Time) {
 	now := c.now()

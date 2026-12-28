@@ -22,6 +22,10 @@ const (
 	PathHealthz  = "/healthz"
 	PathReadyz   = "/readyz"
 	PathMetrics  = "/metrics"
+	// The OAuth discovery document of a resource at /mcp (RFC 9728 section
+	// 3.1), and the root form clients fall back to.
+	PathProtectedResource     = "/.well-known/oauth-protected-resource/mcp"
+	PathProtectedResourceRoot = "/.well-known/oauth-protected-resource"
 )
 
 // DefaultMaxBodyBytes is the request body limit (spec M16: 1 MiB).
@@ -49,6 +53,11 @@ type HandlerOptions struct {
 	// CountRejections wraps the endpoint to count refusals before JSON-RPC;
 	// nil means none.
 	CountRejections func(http.Handler) http.Handler
+	// ProtectedResource serves this server's OAuth discovery document (RFC
+	// 9728) when sign-in is on. It is public by definition, so it sits
+	// outside the gate, behind the Host policy only. Nil means sign-in is
+	// off and the paths answer 404.
+	ProtectedResource http.Handler
 	// Authenticate wraps the MCP endpoint with the introspection gate
 	// (spec M14). Required: NewHandler panics without it, so the server can
 	// never start unauthenticated by omission.
@@ -94,6 +103,11 @@ func NewHandler(opts HandlerOptions) http.Handler {
 	mux.HandleFunc("GET "+PathReadyz, orOK(opts.Readyz))
 	if opts.Metrics != nil {
 		mux.Handle("GET "+PathMetrics, opts.Metrics)
+	}
+	if opts.ProtectedResource != nil {
+		discovery := requireAllowedHost(slices.Clone(opts.AllowedHosts), opts.ProtectedResource)
+		mux.Handle(PathProtectedResource, discovery)
+		mux.Handle(PathProtectedResourceRoot, discovery)
 	}
 	return mux
 }

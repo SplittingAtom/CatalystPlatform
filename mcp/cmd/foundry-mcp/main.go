@@ -62,9 +62,13 @@ func run(logger *slog.Logger) error {
 	defer func() { _ = shutdownTracing(context.Background()) }()
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	handler, err := buildHandler(cfg, logger, registry)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),
-		Handler:           newHandler(cfg, logger, registry),
+		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      cfg.ProxyTimeout + writeSlack,
@@ -76,6 +80,14 @@ func run(logger *slog.Logger) error {
 // newHandler wires the process's root handler from cfg: the Foundry MCP
 // server and its tools behind the shared gate, rate limit and probes.
 func newHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Registry) http.Handler {
+	handler, err := buildHandler(cfg, logger, registry)
+	if err != nil {
+		panic(err) // only sign-in wiring can fail, and only at startup
+	}
+	return handler
+}
+
+func buildHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Registry) (http.Handler, error) {
 	metrics := observe.NewMetrics(registry)
 	mcpServer := server.NewServer(server.FoundryIdentity(), version, logger, observe.Middleware(metrics, logger))
 	toolNames := foundrytools.Register(mcpServer, foundrytools.Deps{
@@ -102,19 +114,29 @@ func newHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Reg
 		introspect.NewCache(cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries, time.Now),
 		logger,
 	).WithMaxInflight(cfg.IntrospectMaxInflight).WithCacheObserver(observe.CacheObserver(metrics.IntrospectCache))
+	// Sign-in (CAT-359): off unless MCP_OAUTH_* is set.
+	signIn, err := server.NewSignIn(context.Background(), cfg, mcpServer, "Catalyst Foundry", logger)
+	if err != nil {
+		return nil, err
+	}
+	var discovery http.Handler
+	if signIn != nil {
+		gate, discovery = gate.WithSignIn(signIn.Gate), signIn.ProtectedResource
+	}
 	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout).WithPath(cfg.HealthPath)
 	return server.NewHandler(server.HandlerOptions{
-		Authenticate:    gate.Wrap,
-		Metrics:         promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
-		CountRejections: observe.CountRejections(metrics),
-		RateLimit:       limits.RateLimit(limits.NewRateLimiter(cfg.Limits.RateRPS, cfg.Limits.RateBurst, cfg.Limits.RatePrincipals, time.Now), logger),
-		MaxBodyBytes:    cfg.Limits.MaxBodyBytes,
-		MCP:             mcpServer,
-		Healthz:         health.Healthz,
-		Readyz:          checker.Readyz,
-		AllowedHosts:    cfg.AllowedHosts,
-		Logger:          logger,
-	})
+		ProtectedResource: discovery,
+		Authenticate:      gate.Wrap,
+		Metrics:           promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
+		CountRejections:   observe.CountRejections(metrics),
+		RateLimit:         limits.RateLimit(limits.NewRateLimiter(cfg.Limits.RateRPS, cfg.Limits.RateBurst, cfg.Limits.RatePrincipals, time.Now), logger),
+		MaxBodyBytes:      cfg.Limits.MaxBodyBytes,
+		MCP:               mcpServer,
+		Healthz:           health.Healthz,
+		Readyz:            checker.Readyz,
+		AllowedHosts:      cfg.AllowedHosts,
+		Logger:            logger,
+	}), nil
 }
 
 // serve runs srv until it fails or SIGINT/SIGTERM arrives, then drains it.

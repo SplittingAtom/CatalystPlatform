@@ -9,7 +9,7 @@
 # Rollback = remove the route (the Certificate may stay):
 #   sudo kubectl delete ingressroute foundry-mcp -n catalyst
 #
-# Only the /mcp path is routed. /healthz, /readyz and /metrics are not matched
+# Only /mcp and the OAuth discovery document are routed. /healthz, /readyz and /metrics are not matched
 # by this rule, so they stay in-cluster (probes and the Prometheus pod scrape
 # hit the pod directly). Any other path on this host gets Traefik's 404.
 # PathPrefix(`/mcp`) also matches /mcp/ (the server serves both).
@@ -49,7 +49,13 @@ spec:
     - websecure
   routes:
     - kind: Rule
-      match: Host(`mcp.foundry.atom.splittingatom.io`) && PathPrefix(`/mcp`)
+      # MCP sign-in (CAT-359, decision D7): besides /mcp, the server's own
+      # OAuth discovery document (RFC 9728), at the path form for a resource
+      # at /mcp and at the root form clients fall back to. Both are exact
+      # matches. Until the Deployment has MCP_OAUTH_* set they answer 404.
+      # The two Path() terms are NOT APPLIED yet: they go live with the
+      # CAT-361 rollout, by the owner.
+      match: Host(`mcp.foundry.atom.splittingatom.io`) && (PathPrefix(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`) || Path(`/.well-known/oauth-protected-resource`))
       # CAT-204: edge attestation (scripts/ops/apply-edge-secret.sh creates it).
       middlewares:
         - name: catalyst-edge-attest
