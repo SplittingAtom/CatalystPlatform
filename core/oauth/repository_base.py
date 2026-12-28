@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 from contextlib import contextmanager
@@ -19,6 +20,13 @@ logger = logging.getLogger(__name__)
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _inet(value: Optional[str]) -> Optional[str]:
+    try:
+        return str(ipaddress.ip_address(value.strip())) if value else None
+    except ValueError:
+        return None
 
 
 class _Base(BaseRepository):
@@ -39,7 +47,12 @@ class _Base(BaseRepository):
     def _audit(cursor: RealDictCursor, event_type: AuditEventType, *, user_id: Optional[str] = None,
                details: Optional[dict] = None, ip_address: Optional[str] = None,
                user_agent: Optional[str] = None) -> None:
-        """Audit row on the caller's transaction. ``details``: ids and codes only."""
+        """Audit row on the caller's transaction. ``details``: ids and codes only.
+
+        The column is ``inet``; the address resolver answers "unknown" when a
+        request has no peer, and that must not fail the transaction."""
+        ip_address = _inet(ip_address)
+        user_agent = user_agent.replace("\x00", "")[:300] if user_agent else None
         cursor.execute(
             "INSERT INTO public.auth_audit_log (event_type, user_id, ip_address, user_agent, details) "
             "VALUES (%s, %s, %s, %s, %s)",

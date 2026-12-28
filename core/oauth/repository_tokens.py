@@ -40,6 +40,7 @@ class TokenQueries(_Base):
 
     def rotate_refresh_token(self, token: object, *, client_id: str, access_ttl_seconds: int,
                              refresh_ttl_seconds: int, scope: Optional[Sequence[str]] = None,
+                             resource: Optional[str] = None,
                              max_grant_age_seconds: Optional[int] = None,
                              ip_address: Optional[str] = None, user_agent: Optional[str] = None,
                              ) -> RotationResult:
@@ -74,6 +75,8 @@ class TokenQueries(_Base):
             grant_id = str(row["grant_id"])
             if row["client_id"] != client_id:
                 return RotationResult("client_mismatch", grant_id=grant_id)
+            if resource is not None and row["resource"] != resource:
+                return RotationResult("resource_mismatch", grant_id=grant_id)  # RFC 8707: never re-targeted
             if row["consumed_at"] is not None:
                 if row["grant_revoked_at"] is None:
                     cursor.execute(
@@ -139,11 +142,15 @@ class TokenQueries(_Base):
             client_id=row["client_id"], resource=row["resource"], scope=tuple(sorted(row["scope"])),
             expires_at=row["expires_at"], parent_id=str(row["parent_id"]) if row["parent_id"] else None)
 
-    def revoke_token(self, token: object, *, client_id: str, ip_address: Optional[str] = None,
+    def revoke_token(self, token: object, *, client_id: Optional[str], ip_address: Optional[str] = None,
                      user_agent: Optional[str] = None) -> bool:
-        """RFC 7009 for the client that holds the token. A refresh token takes
-        its whole family with it; an access token only itself (and the internal
-        tokens minted from it, which die with their parent)."""
+        """RFC 7009 for whoever holds the token. A refresh token takes its
+        whole family with it; an access token only itself (and the internal
+        tokens minted from it, which die with their parent).
+
+        A ``client_id`` that is given must be the token's own. Without one the
+        token alone is enough: clients are public, so holding the token is all
+        any caller can prove, and revoking can only reduce access."""
         kind = tokens.kind_of(token)
         if kind not in (tokens.ACCESS, tokens.REFRESH):
             return False
@@ -152,8 +159,8 @@ class TokenQueries(_Base):
             cursor.execute(
                 f"SELECT t.id, t.family_id, t.grant_id, g.user_id, g.oauth_client_id "
                 f"FROM public.oauth_tokens t JOIN public.oauth_grants g ON g.id = t.grant_id {GRANT_JOINS} "
-                f"WHERE t.token_hash = %s AND t.kind = %s AND c.client_id = %s",
-                (tokens.hash_value(token), kind, client_id))  # type: ignore[arg-type]
+                f"WHERE t.token_hash = %s AND t.kind = %s AND (%s::text IS NULL OR c.client_id = %s)",
+                (tokens.hash_value(token), kind, client_id, client_id))  # type: ignore[arg-type]
             row = cursor.fetchone()
             if row is None:
                 return False

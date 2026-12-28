@@ -173,8 +173,8 @@ def test_init_and_migration_are_identical_below_the_header():
 def test_schema_file_qualifies_every_name():
     sql = re.sub(r"--[^\n]*", "", _body(MIGRATION))
     names = re.findall(
-        r"\b(?:CREATE TABLE IF NOT EXISTS|ALTER TABLE|ALTER TYPE|REFERENCES|EXECUTE FUNCTION|"
-        r"(?<!CONFLICT )\bON(?! DELETE| UPDATE))\s+([\w.]+)", sql)
+        r"\b(?:CREATE TABLE IF NOT EXISTS|ALTER TABLE|ALTER TYPE|REFERENCES|EXECUTE FUNCTION|INSERT INTO|"
+        r"\bON(?! DELETE| UPDATE| CONFLICT))\s+([\w.]+)", sql)
     assert len(names) > 30
     for name in names:
         assert name.startswith("public."), name
@@ -188,7 +188,21 @@ def test_schema_file_is_written_to_be_rerun():
         assert "IF NOT EXISTS" in statement, statement
     assert sql.count("ADD VALUE IF NOT EXISTS") == sql.count("ADD VALUE")
     assert sql.count("CREATE TRIGGER") == sql.count("DROP TRIGGER IF EXISTS")
-    assert not re.search(r"\b(DROP TABLE|TRUNCATE|DELETE FROM)\b", sql)
+    assert not re.search(r"\b(DROP TABLE|TRUNCATE|DELETE FROM|DO UPDATE)\b", sql)
+    # Seed rows never overwrite what an administrator has set.
+    assert sql.count("INSERT INTO") == sql.count("DO NOTHING") == 2
+
+
+def test_seeded_settings_match_the_code_defaults():
+    from core.oauth import settings
+
+    sql = _body(MIGRATION)
+    assert f"('{settings.FLAG_ENABLED}', TRUE," in sql
+    assert f"('{settings.FLAG_DYNAMIC_REGISTRATION}', FALSE," in sql  # D3: off by default
+    assert f"('{settings.KEY_REFRESH_DAYS}', '{settings.DEFAULT_REFRESH_DAYS}', 'production'," in sql
+    assert f"('{settings.KEY_MAX_DAYS}', '{settings.DEFAULT_MAX_DAYS}', 'production'," in sql
+    assert (settings.DEFAULT_REFRESH_DAYS, settings.DEFAULT_MAX_DAYS) == (30, 90)  # D6
+    assert settings.ACCESS_TOKEN_TTL_SECONDS == 3600
 
 
 def test_schema_has_no_column_for_a_plain_secret():

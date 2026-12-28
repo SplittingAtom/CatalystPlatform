@@ -283,6 +283,14 @@ PUBLIC_ENDPOINTS = {
     # be reachable to obtain credentials at all.
     "/v1/config",
     "/v1/oauth/tokens",
+    # MCP sign-in (CAT-355): the authorization server's own endpoints are what a
+    # client or browser reaches BEFORE it has a credential. /oauth/consent/* and
+    # /oauth/admin/* are not here: they need a signed-in person.
+    "/.well-known/oauth-authorization-server",
+    "/oauth/authorize",
+    "/oauth/token",
+    "/oauth/revoke",
+    "/oauth/register",
 }
 
 # Prefixes for public share links

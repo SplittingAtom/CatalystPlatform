@@ -13,11 +13,8 @@ repository fails here.
 
 from __future__ import annotations
 
-import os
-import re
 import threading
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -26,126 +23,21 @@ from core.oauth import tokens
 from core.oauth.repository import OAuthRepository
 from core.oauth.repository_grants import revoke_user_grants_in_tx
 from models.auth import AuditEventType
+from tests.integration.oauth_support import (DB, INIT, MIGRATION, TABLES, Clock, _connect, _init_files,
+                                             _run_script, _snapshot, _swap_database, fresh_database)
 
-DB = os.environ.get("AUTH_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DB, reason="AUTH_TEST_DATABASE_URL not set")
 
-ROOT = Path(__file__).resolve().parents[2]
-INIT_DIR = ROOT / "docker/supabase/init"
-INIT = INIT_DIR / "26-mcp-sign-in.sql"
-MIGRATION = ROOT / "docker/supabase/migrations/add_mcp_sign_in.sql"
-TABLES = ("oauth_resources", "oauth_clients", "oauth_grants", "oauth_authorization_codes", "oauth_tokens")
 RESOURCE = "https://catalyst-api.example.test/mcp"
 OTHER_RESOURCE = "https://mcp.foundry.example.test/mcp"
 CLIENT_URL = "https://client.example.test/oauth/client.json"
 REDIRECT = "https://client.example.test/callback"
 HOUR, DAY = 3600, 86400
 ACCESS_TTL, REFRESH_TTL, GRANT_TTL = HOUR, 30 * DAY, 90 * DAY
-SCHEMA_SNAPSHOT = """
-    SELECT 'column', table_name || '.' || column_name || ' ' || data_type || ' ' || is_nullable
-           || ' ' || coalesce(column_default, '')
-      FROM information_schema.columns WHERE table_schema = 'public' AND table_name LIKE 'oauth\\_%'
-    UNION ALL SELECT 'index', indexdef FROM pg_indexes
-      WHERE schemaname = 'public' AND tablename LIKE 'oauth\\_%'
-    UNION ALL SELECT 'constraint', r.relname || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
-      FROM pg_constraint k JOIN pg_class r ON r.oid = k.conrelid
-      WHERE r.relnamespace = 'public'::regnamespace AND r.relname LIKE 'oauth\\_%'
-    UNION ALL SELECT 'trigger', r.relname || ' ' || t.tgname
-      FROM pg_trigger t JOIN pg_class r ON r.oid = t.tgrelid
-      WHERE NOT t.tgisinternal AND r.relnamespace = 'public'::regnamespace AND r.relname LIKE 'oauth\\_%'
-    UNION ALL SELECT 'enum', unnest(enum_range(NULL::public.audit_event_type))::text
-    ORDER BY 1, 2
-"""
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = datetime(2027, 1, 1, 12, 0, tzinfo=timezone.utc)
-
-    def __call__(self) -> datetime:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += timedelta(seconds=seconds)
-
-
-def _snapshot(cur) -> list:
-    """The new tables' columns, indexes, constraints and triggers, and the audit
-    enum. Rendered with an empty search_path so every name comes out qualified
-    and two databases compare equal whatever their own search_path is."""
-    cur.execute("SET search_path TO pg_catalog")
-    cur.execute(SCHEMA_SNAPSHOT)
-    rows = cur.fetchall()
-    cur.execute("RESET search_path")
-    return rows
-
-
-def _connect(url: str):
-    import psycopg2
-
-    conn = psycopg2.connect(url)
-    conn.autocommit = True
-    return conn
-
-
-def _swap_database(url: str, name: str) -> str:
-    base, _, _ = url.rpartition("/")
-    return f"{base}/{name}"
-
-
-def _init_files() -> list[Path]:
-    return sorted(INIT_DIR.glob("*.sql"))
-
-
-_TOKEN = re.compile(r"""
-    (?P<dollar>\$[A-Za-z_]*\$) | (?P<line>--[^\n]*) | (?P<block>/\*.*?\*/)
-  | (?P<quote>'(?:[^']|'')*') | (?P<ident>"(?:[^"]|"")*") | (?P<end>;)
-""", re.S | re.X)
-
-
-def _statements(script: str) -> list[str]:
-    """Split a script the way psql does: on semicolons outside strings,
-    comments and dollar-quoted bodies."""
-    out, start, pos = [], 0, 0
-    while (m := _TOKEN.search(script, pos)) is not None:
-        pos = m.end()
-        if m.lastgroup == "dollar":
-            pos = script.index(m.group(), pos) + len(m.group())
-        elif m.lastgroup == "end":
-            out.append(script[start:pos])
-            start = pos
-    out.append(script[start:])
-    return [s for s in out if re.sub(r"--[^\n]*|/\*.*?\*/", "", s, flags=re.S).strip(" \n\t;")]
-
-
-def _run_script(cur, path: Path) -> None:
-    """One statement per round trip, each committed on its own, as psql and the
-    Postgres image's init run them. (Some of the earlier init files add an enum
-    value and use it later in the same file, which a single transaction refuses.)"""
-    for statement in _statements(path.read_text()):
-        cur.execute(statement)
-
-
 @pytest.fixture(scope="module")
 def database():
-    """A fresh database with the whole fresh-install chain applied."""
-    name = f"oauth_t_{uuid4().hex[:10]}"
-    admin = _connect(DB)
-    admin.cursor().execute(f'CREATE DATABASE "{name}"')
-    url = _swap_database(DB, name)
-    try:
-        conn = _connect(url)
-        cur = conn.cursor()
-        for path in _init_files():
-            _run_script(cur, path)
-        cur.execute(f'ALTER DATABASE "{name}" SET search_path TO auth, public')
-        for table in TABLES:  # decoys: an unqualified name would land here
-            cur.execute(f"CREATE TABLE IF NOT EXISTS auth.{table} (decoy INT)")
-        conn.close()
+    with fresh_database() as url:
         yield url
-    finally:
-        admin.cursor().execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-        admin.close()
 
 
 @pytest.fixture
@@ -247,6 +139,40 @@ def test_migration_applies_to_a_database_without_it(database):
     finally:
         admin.cursor().execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         admin.close()
+
+
+def test_rerun_never_overwrites_an_administrators_settings(sql):
+    sql.execute("SELECT flag_key, enabled FROM public.feature_flags WHERE flag_key LIKE 'mcp\\_%%' "
+                "AND flag_key <> 'mcp_enabled' ORDER BY 1")
+    assert sql.fetchall() == [("mcp_dynamic_registration_enabled", False), ("mcp_sign_in_enabled", True)]
+    sql.execute("SELECT config_key, config_value FROM public.app_config WHERE config_key LIKE 'mcp\\_sign%%' "
+                "ORDER BY 1")
+    assert sql.fetchall() == [("mcp_sign_in_max_days", 90), ("mcp_sign_in_refresh_days", 30)]
+    try:
+        sql.execute("UPDATE public.feature_flags SET enabled = FALSE WHERE flag_key = 'mcp_sign_in_enabled'")
+        sql.execute("UPDATE public.app_config SET config_value = '14' WHERE config_key = 'mcp_sign_in_max_days'")
+        _run_script(sql, MIGRATION)
+        _run_script(sql, INIT)
+        sql.execute("SELECT enabled FROM public.feature_flags WHERE flag_key = 'mcp_sign_in_enabled'")
+        assert sql.fetchone()[0] is False
+        sql.execute("SELECT config_value FROM public.app_config WHERE config_key = 'mcp_sign_in_max_days'")
+        assert sql.fetchone()[0] == 14
+    finally:
+        sql.execute("UPDATE public.feature_flags SET enabled = TRUE WHERE flag_key = 'mcp_sign_in_enabled'")
+        sql.execute("UPDATE public.app_config SET config_value = '90' WHERE config_key = 'mcp_sign_in_max_days'")
+
+
+@pytest.mark.parametrize("address,stored", [
+    ("unknown", None), ("testclient", None), ("", None), (None, None), ("10.1.2.3, 4.5.6.7", None),
+    (" 203.0.113.9 ", "203.0.113.9"), ("2001:db8::1", "2001:db8::1"),
+])
+def test_an_unusable_client_address_never_fails_the_audited_action(repo, sql, address, stored):
+    created = repo.create_registered_client(kind="pre_registered", client_name="x",
+                                            redirect_uris=["http://127.0.0.1/cb"], ip_address=address,
+                                            user_agent="agent\x00" + "a" * 400)
+    sql.execute("SELECT host(ip_address), length(user_agent) FROM public.auth_audit_log "
+                "WHERE details->>'oauth_client_id' = %s", (created.id,))
+    assert sql.fetchone() == (stored, 300)
 
 
 def test_every_python_audit_event_type_is_accepted(sql):
@@ -670,6 +596,22 @@ def test_client_revocation_of_a_refresh_token_ends_its_family_only(repo, person,
     assert repo.revoke_token(second.access_token, client_id=c.client_id) is True
     assert repo.resolve_token(second.access_token) is None
     assert _rotate(repo, second.refresh_token, c).ok  # revoking an access token leaves its refresh token
+
+
+def test_a_token_can_be_revoked_by_possession_alone(repo, person, client):
+    _, _, issued = _connect_app(repo, person(), client())
+    assert repo.revoke_token(tokens.generate(tokens.ACCESS), client_id=None) is False
+    assert repo.revoke_token(issued.access_token, client_id=None) is True
+    assert repo.resolve_token(issued.access_token) is None
+
+
+def test_refresh_cannot_be_retargeted_to_another_resource(repo, person, client):
+    c = client()
+    grant, _, issued = _connect_app(repo, person(), c)
+    assert _rotate(repo, issued.refresh_token, c, resource=OTHER_RESOURCE).status == "resource_mismatch"
+    assert repo.get_grant(grant.id).revoked_at is None
+    again = _rotate(repo, issued.refresh_token, c, resource=RESOURCE)  # nothing was spent
+    assert again.ok and repo.resolve_token(again.tokens.access_token).resource == RESOURCE
 
 
 def test_resolve_never_answers_for_a_refresh_token_or_another_kind(repo, person, client):
