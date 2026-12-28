@@ -666,6 +666,11 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
 
     sql = _validate_sql_input(body.sql)
     _enforce_ddl_block(sql, request)
+    # A read-only MCP connection (CAT-358) may reach this endpoint because a
+    # query is a read sent by POST; it is held to a single SELECT whatever the
+    # body asks for.
+    if getattr(request.state, "oauth_read_only", False) and not body.read_only:
+        body = body.model_copy(update={"read_only": True})
     if body.read_only:
         _require_read_only(body.sql)
 

@@ -106,3 +106,26 @@ def require_session_user(request: Request) -> CurrentUser:
             "code": "session_required",
             "message": "Approving an application needs a signed-in person, not a key."})
     return user
+
+
+async def calling_service_account(request: Request) -> Optional[str]:
+    """The id of the service account whose key this request carries, else None.
+
+    /oauth/token is a public path, so the middleware has not looked at the
+    request's credential; the token exchange is the one grant that has a caller
+    to authenticate (the MCP server, with its ``sk_live_`` key).
+    """
+    from api.middleware.auth import extract_api_key, get_credential_resolver
+    from core.api_keys import SERVICE_KEY_PREFIX
+
+    key = extract_api_key(request)
+    if not key or not key.startswith(SERVICE_KEY_PREFIX):
+        return None
+    try:
+        account = await get_credential_resolver().resolve_credential(key)
+    except Exception as exc:
+        logger.error("Token-exchange caller resolution failed closed: %s", type(exc).__name__)
+        return None
+    if account is None or not account.is_service_account:
+        return None
+    return str(account.id)

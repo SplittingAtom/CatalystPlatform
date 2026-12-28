@@ -25,7 +25,7 @@ The response is shaped after [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662)
 | Version | Date | Changes |
 |---|---|---|
 | 1 | 2026-10-13 | Initial contract |
-| 1 | 2026-12-28 | Additive (CAT-357): `token_type` `mcp_oauth`; response fields `aud`, `client_id`, `oauth_scope`; request parameter `resource`. Nothing changes for the three earlier credential types. |
+| 1 | 2026-12-28 | Additive (CAT-357, CAT-358): `token_type` `mcp_oauth` and `mcp_internal`; response fields `aud`, `client_id`, `oauth_scope`; request parameter `resource`. Nothing changes for the three earlier credential types. |
 
 ## 2. Credentials
 
@@ -62,7 +62,9 @@ A sign-in token is issued for **one MCP server**, named by its public address (t
 - Check `aud` in the answer as well. It is the same address; comparing it costs nothing and guards against a misconfigured caller.
 - **Do not forward the token.** An MCP server exchanges it for a short-lived internal token and calls Catalyst with that (CAT-358).
 - The rights are the person's, narrowed twice: never super admin and never `user_management` (the rule personal keys follow), and then by what the person consented to. With `oauth_scope` `read` every module is capped at `reader`; with `write` the person's levels apply. `permissions` and `scope` already reflect this.
-- Refresh tokens (`cmcp_rt_`), authorization codes (`cmcp_ac_`) and internal tokens (`cmcp_it_`) are never active here.
+- Refresh tokens (`cmcp_rt_`) and authorization codes (`cmcp_ac_`) are never active here.
+
+**Internal tokens (`mcp_internal`, prefix `cmcp_it_`, CAT-358).** An MCP server does not call Catalyst with the sign-in token. It exchanges it at `POST /oauth/token` (RFC 8693 token exchange, authenticated with the server's own service account key; only the server the token was issued for may do so) and receives an internal token: same person, same scope, about five minutes, and dead as soon as the sign-in token it came from is revoked or expires. The API and compute accept it in `Authorization: Bearer`; Flight validates it here. No `resource` is needed, because only Catalyst's own services ever see one. The answer has the same fields as `mcp_oauth`. With `oauth_scope` `read` the API refuses every request that is not a `GET` or `HEAD`, except `POST /query/sql`, which is held to a single `SELECT`. No internal token may use the account and credential endpoints (`/auth/*`, `/oauth/*`, `/api-keys`, `/service-accounts`, `/me/ssh-keys`, `/users`, `/roles`, `/groups`).
 - A sign-in token cannot be the *caller* in third-party introspection (§3.1); it gets `401 invalid_client`.
 
 ## 3. Request
@@ -121,19 +123,19 @@ Always `Content-Type: application/json` with `Cache-Control: no-store`.
 |---|---|---|
 | `active` | bool | Always `true` here |
 | `ver` | string | Contract version (§1) |
-| `token_type` | string | `jwt`, `service_key`, `personal_key` or `mcp_oauth` (§2). Open set: future types are additive. |
+| `token_type` | string | `jwt`, `service_key`, `personal_key`, `mcp_oauth` or `mcp_internal` (§2). Open set: future types are additive. |
 | `sub` | string | **Catalyst principal id**: `users.id` for users, personal keys and sign-in tokens, the service account id for `sk_live_` keys. Use it as the stable identity, and pass this id (not the JWT `sub`) to Shield. |
 | `principal_type` | string | `user` or `service_account` |
 | `email` | string | User email; service accounts report `<name>@service-account.local` |
 | `display_name` | string \| null | |
-| `is_super_admin` | bool | User-wide bypass of every permission check. Distinct from the per-module `admin` level (ADR 0001). Always `false` for `personal_key` and `mcp_oauth`. |
+| `is_super_admin` | bool | User-wide bypass of every permission check. Distinct from the per-module `admin` level (ADR 0001). Always `false` for `personal_key`, `mcp_oauth` and `mcp_internal`. |
 | `groups` | array | `{id, name}` of the principal's groups (Shield policy subjects) |
 | `permissions` | object | Effective module → access level (`none`/`reader`/`contributor`/`admin`) after GBAC max-merge. Same wire shape as `GET /auth/permissions`. |
 | `scope` | string | Space-separated `module:action` permissions the principal holds (ADR 0001 vocabulary), computed by the same `authorize()` the API enforces with. For super admins it's every declared action of every registered module. |
 | `exp` | int | Expiry (Unix seconds). Present for `jwt` and `mcp_oauth`; API keys omit it. Personal keys may expire, but their expiry isn't reported. |
-| `aud` | string | **`mcp_oauth` only.** The address of the one MCP server the token is for. Always equal to the `resource` the caller sent. |
-| `client_id` | string | **`mcp_oauth` only.** The application the token was issued to: the address of its client metadata document, or a `cmcp_client_…` id. |
-| `oauth_scope` | string | **`mcp_oauth` only.** What the person consented to, space-separated: `read`, or `read write`. `write` includes `read`. Use it to answer `403 insufficient_scope`; use `permissions` and `scope` for what the credential may do. |
+| `aud` | string | **`mcp_oauth` and `mcp_internal` only.** The address of the one MCP server the token is for. For `mcp_oauth`, always equal to the `resource` the caller sent. |
+| `client_id` | string | **`mcp_oauth` and `mcp_internal` only.** The application the token was issued to: the address of its client metadata document, or a `cmcp_client_…` id. |
+| `oauth_scope` | string | **`mcp_oauth` and `mcp_internal` only.** What the person consented to, space-separated: `read`, or `read write`. `write` includes `read`. Use it to answer `403 insufficient_scope`; use `permissions` and `scope` for what the credential may do. |
 
 `scope` keeps one meaning for every credential type: the `module:action` permissions the credential holds. The OAuth scope of a sign-in token is therefore a separate field, `oauth_scope`.
 
@@ -189,7 +191,7 @@ Introspection results may be cached, and the consumers below do:
 
 **Revocation latency equals the cache TTLs.** A revoked API key, deactivated user or permission change can keep working until the caches expire. The server resolves credentials through the API's auth resolution cache (`AUTH_RESOLVED_CACHE_TTL`, default **30 s**). A consumer's own cache adds its TTL on top. Worst case with the defaults below is **≈ 60 s** (30 s server + 30 s Rust Flight). An expired JWT is never served from any cache: `exp` is verified on every server-side resolution and bounds every client cache entry.
 
-**Sign-in tokens (`mcp_oauth`) are not cached server-side at all.** The token, its connection, the application and the person are read on every call, so a revoked connection, a blocked application or a deactivated person is inactive on the next introspection. The consumer's cache is then the whole delay: keep it at **25 s or less** for this token type, so that revocation is seen within 30 seconds end to end.
+**Sign-in and internal tokens (`mcp_oauth`, `mcp_internal`) are not cached server-side at all.** The token, its connection, the application and the person are read on every call, so a revoked connection, a blocked application or a deactivated person is inactive on the next introspection. The consumer's cache is then the whole delay: keep it at **25 s or less** for this token type, so that revocation is seen within 30 seconds end to end.
 
 | Consumer | Cache | Default TTL | Config |
 |---|---|---|---|

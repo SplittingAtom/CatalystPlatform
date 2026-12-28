@@ -349,6 +349,54 @@ def is_public_endpoint(path: str) -> bool:
     return False
 
 
+# -- MCP sign-in internal tokens (CAT-358) ------------------------------------
+# An MCP server never forwards the sign-in token it received. It exchanges it
+# for an internal token (about five minutes, same person and scope) and calls
+# Catalyst with that. This middleware is shared by the API and compute, so
+# both accept it here; Flight accepts it through introspection.
+MCP_TOKEN_FAMILY_PREFIX = "cmcp_"
+MCP_INTERNAL_PREFIX = "cmcp_it_"
+MCP_READ_METHODS = frozenset({"GET", "HEAD"})
+# Reads that are sent by POST. The route must refuse anything but a read when
+# ``request.state.oauth_read_only`` is set; /query/sql does.
+MCP_READ_ONLY_POST_PATHS = frozenset({"/query/sql"})
+# A connection is bounded by its consent: scope, lifetime, revocation. These
+# endpoints mint or change credentials that would outlive it, or belong to the
+# person's own account, so no internal token may use them, whatever its scope.
+MCP_INTERNAL_FORBIDDEN_PREFIXES = (
+    "/auth/", "/oauth/", "/api-keys", "/user-api-keys", "/service-accounts", "/me/ssh-keys",
+    "/users", "/roles", "/groups",
+)
+
+
+def _mcp_sign_in_bearer(request: Request) -> Optional[str]:
+    """The bearer value when it belongs to the MCP sign-in token family."""
+    for value in (request.headers.get("Authorization", "")[7:]
+                  if request.headers.get("Authorization", "").startswith("Bearer ") else "",
+                  request.headers.get("X-API-Key", "")):
+        if value.startswith(MCP_TOKEN_FAMILY_PREFIX):
+            return value
+    return None
+
+
+def _resolve_mcp_internal(value: str):
+    from api.services.oauth_principal import resolve_internal
+
+    return resolve_internal(value)
+
+
+def _mcp_scope_error(request: Request, error: str, description: str, scope: Optional[str] = None) -> JSONResponse:
+    """403 in the OAuth bearer shape (RFC 6750 section 3.1), so the MCP server
+    can pass the reason and the scope needed on to the client."""
+    challenge = f'Bearer error="{error}", error_description="{description}"'
+    if scope:
+        challenge += f', scope="{scope}"'
+    response = cors_error_response(403, description, request)
+    response.headers["WWW-Authenticate"] = challenge
+    response.headers["X-Catalyst-Error"] = error
+    return response
+
+
 def extract_token(request: Request) -> Optional[str]:
     """
     Extract JWT token from request.
@@ -528,6 +576,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         Exactly the resolution an authenticated request gets, through the same
         caches: API keys by prefix, anything else as a JWT.
         """
+        if credential.startswith(MCP_TOKEN_FAMILY_PREFIX):
+            # Never a caller for third-party introspection, never a session.
+            return None
         if credential.startswith((PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX)):
             return await self._validate_api_key(credential, None)
         return await self._validate_jwt(credential, None)
@@ -634,6 +685,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 request.state.user = create_module_anonymous_user(module)
                 return await call_next(request)
 
+        # MCP sign-in (CAT-358). A value from that token family is never a
+        # session token or a key, so it is settled here: an internal token is
+        # accepted under its own rules, everything else in the family (a
+        # sign-in access token, a refresh token, a code) is refused. Header
+        # only: these never travel in a cookie or a query string.
+        sign_in_value = _mcp_sign_in_bearer(request)
+        if sign_in_value is not None:
+            return await self._dispatch_mcp_internal(sign_in_value, request, call_next)
+
         # Try API key authentication first
         api_key = extract_api_key(request)
         if api_key:
@@ -659,6 +719,32 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # No authentication provided
         return cors_error_response(401, "Not authenticated", request)
+
+    async def _dispatch_mcp_internal(self, value: str, request: Request, call_next) -> Response:
+        """A request bearing an MCP sign-in value. See ``MCP_INTERNAL_*`` above."""
+        if not value.startswith(MCP_INTERNAL_PREFIX):
+            # A sign-in access token presented directly (D2), a refresh token, a code.
+            return cors_error_response(401, "Invalid or expired token", request)
+        path, method = request.url.path, request.method
+        try:
+            found = await asyncio.to_thread(_resolve_mcp_internal, value)
+        except Exception as e:  # fail closed; never echo error text
+            logger.error("Internal token resolution failed closed: %s", type(e).__name__)
+            found = None
+        if found is None:
+            return cors_error_response(401, "Invalid or expired token", request)
+        if path.startswith(MCP_INTERNAL_FORBIDDEN_PREFIXES):
+            return _mcp_scope_error(request, "credential_management_not_allowed",
+                                    "A connected application cannot manage accounts or credentials.")
+        if found.read_only and method not in MCP_READ_METHODS and path not in MCP_READ_ONLY_POST_PATHS:
+            return _mcp_scope_error(request, "insufficient_scope",
+                                    "This connection is read-only. The change needs the write scope.",
+                                    scope="write")
+        request.state.user = found.user
+        request.state.authenticated_via = "mcp_internal"
+        request.state.oauth_read_only = found.read_only
+        request.state.oauth_client_id = found.token.client_id
+        return await call_next(request)
 
     async def _validate_api_key(self, api_key: str, request: Request) -> Optional[CurrentUser]:
         """Validate API key and return user context (non-blocking).

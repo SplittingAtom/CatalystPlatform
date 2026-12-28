@@ -7,7 +7,8 @@ issuer; the MCP servers are the resources.
     GET  /oauth/authorize                          start: validate, then to the consent page
     GET  /oauth/consent/{request}                  what the consent page shows   (session)
     POST /oauth/consent/{request}                  approve | deny | continue     (session)
-    POST /oauth/token                              authorization_code, refresh_token
+    POST /oauth/token                              authorization_code, refresh_token; and token
+                                                   exchange for the MCP servers (CAT-358)
     POST /oauth/revoke                             RFC 7009
     POST /oauth/register                           RFC 7591, only while the switch is on
 
@@ -29,7 +30,7 @@ from pydantic import BaseModel, Field
 
 from api.routes import oauth_common as common
 from core.oauth.errors import AuthorizeRefused, OAuthError
-from core.oauth.server import ConsentError
+from core.oauth.server import GRANT_TOKEN_EXCHANGE, ConsentError
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,7 @@ async def authorization_server_metadata(request: Request) -> Response:
 
 @router.get("/oauth/authorize", include_in_schema=False)
 async def authorize(request: Request) -> Response:
-    if (wait := common.rate_limited(request, "authorize")) is not None:
+    if common.rate_limited(request, "authorize") is not None:
         return _refusal_page(AuthorizeRefused("rate_limited", "Too many sign-in attempts. Please wait a "
                                                               "minute and try again.", 429))
     params = {key: request.query_params.getlist(key) for key in request.query_params.keys()}
@@ -196,7 +197,11 @@ async def token(request: Request) -> Response:
     if form is None:
         return _oauth_error("invalid_request", "The body must be form-encoded, each parameter once.")
     try:
-        result = await asyncio.to_thread(common.get_server().token, form, common.caller_of(request))
+        service_account_id = None
+        if form.get("grant_type") == GRANT_TOKEN_EXCHANGE:
+            service_account_id = await common.calling_service_account(request)
+        result = await asyncio.to_thread(common.get_server().token, form, common.caller_of(request),
+                                         service_account_id)
     except OAuthError as exc:
         return _oauth_error(exc.error, exc.description, exc.status)
     except Exception as exc:

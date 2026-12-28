@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 import api.middleware.auth as authmod
 import api.routes.auth_introspect as introspect_routes
 import api.services.introspection as service
+import api.services.oauth_principal as oauth_principal
 from api.middleware.rate_limit import SlidingWindowRateLimiter
 from core.introspection import CONTRACT_VERSION
 from core.oauth import tokens
@@ -76,10 +77,10 @@ def http(database, repo, switches, monkeypatch):
 
     # The same repository method as in production, on this test's database
     # instead of the application's shared pool.
-    monkeypatch.setattr(service, "_restricted_user", lambda user_id: UserApiKeysRepository(
+    monkeypatch.setattr(oauth_principal, "_restricted_user", lambda user_id: UserApiKeysRepository(
         database, use_pool=False).restricted_user_context(user_id))
-    monkeypatch.setattr(service, "_oauth_repository", lambda: repo)
-    monkeypatch.setattr(service, "_sign_in_enabled", lambda: switches["enabled"])
+    monkeypatch.setattr(oauth_principal, "_oauth_repository", lambda: repo)
+    monkeypatch.setattr(oauth_principal, "_sign_in_enabled", lambda: switches["enabled"])
     monkeypatch.setattr(service, "_registered_module_actions", lambda: MODULES)
     monkeypatch.setattr(introspect_routes, "_introspect_rate_limiter", SlidingWindowRateLimiter(
         requests_per_minute=10000, requests_per_hour=100000))
@@ -390,7 +391,7 @@ def test_no_token_reaches_a_log_line(http, person, connect, repo, caplog, monkey
     app = connect(person())
     ask(http, app["access"])
     ask(http, app["access"], resource=FOUNDRY)
-    monkeypatch.setattr(service, "_oauth_repository", lambda: (_ for _ in ()).throw(
+    monkeypatch.setattr(oauth_principal, "_oauth_repository", lambda: (_ for _ in ()).throw(
         RuntimeError(f"cannot look up {app['access']}")))
     inactive(ask(http, app["access"]))                      # fails closed
     server = [r for r in caplog.records if not r.name.startswith("httpx")]

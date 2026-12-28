@@ -31,8 +31,8 @@ from core.introspection import (
     is_unintrospectable_oauth_value,
     mcp_oauth_response,
 )
+from api.services import oauth_principal
 from core.oauth import tokens as oauth_tokens
-from core.oauth.principal import narrow_to_scope
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +69,8 @@ async def _introspect(credential: str, resource: Optional[str] = None) -> dict[s
     token_type = classify_credential(credential)
     if token_type is TokenType.MCP_OAUTH:
         return await asyncio.to_thread(_introspect_mcp_oauth, credential, resource)
+    if token_type is TokenType.MCP_INTERNAL:
+        return await asyncio.to_thread(_introspect_mcp_internal, credential)
     exp = None
     if token_type is TokenType.JWT:
         # Signature + expiry first (cheap, local); also gives us `exp`.
@@ -84,29 +86,6 @@ async def _introspect(credential: str, resource: Optional[str] = None) -> dict[s
     return active_response(user, token_type, _registered_module_actions(), exp=exp)
 
 
-def _oauth_repository():
-    from config.settings import get_app_db_uri
-    from core.oauth.repository import OAuthRepository
-
-    uri = get_app_db_uri()
-    return OAuthRepository(uri) if uri else None
-
-
-def _restricted_user(user_id: str):
-    """The person as a personal key would see them: never super admin, never
-    user management. None when they do not exist or are deactivated."""
-    from config.settings import get_app_db_uri
-    from core.user_api_keys_repository import UserApiKeysRepository
-
-    return UserApiKeysRepository(get_app_db_uri()).restricted_user_context(user_id)
-
-
-def _sign_in_enabled() -> bool:
-    from core.oauth.settings import get_settings
-
-    return get_settings().enabled
-
-
 def _introspect_mcp_oauth(token: str, resource: Optional[str]) -> dict[str, Any]:
     """An MCP sign-in access token (CAT-357). Blocking; runs in a thread.
 
@@ -120,24 +99,27 @@ def _introspect_mcp_oauth(token: str, resource: Optional[str]) -> dict[str, Any]
     are read on every call, so a revocation is seen on the next introspection;
     the only delay left is the caller's own cache.
     """
-    if not resource or not _sign_in_enabled():
+    if not resource:
         return inactive_response()
-    repository = _oauth_repository()
-    if repository is None:
+    found = oauth_principal.resolve(token, oauth_tokens.ACCESS)
+    if found is None or not hmac.compare_digest(found.token.resource.encode(), resource.encode()):
         return inactive_response()
-    info = repository.resolve_token(token, oauth_tokens.ACCESS)
-    if info is None or not hmac.compare_digest(info.resource.encode(), resource.encode()):
-        return inactive_response()
-    registered = repository.get_resource(info.resource)
-    if registered is None or not registered.enabled:
-        return inactive_response()
-    person = _restricted_user(info.user_id)
-    if person is None:
-        return inactive_response()
+    return _sign_in_response(found, TokenType.MCP_OAUTH)
+
+
+def _introspect_mcp_internal(token: str) -> dict[str, Any]:
+    """An internal token (CAT-358): what an MCP server calls Catalyst with
+    after exchanging a sign-in token. Catalyst's own services accept it, so no
+    ``resource`` is asked for. Flight validates it here."""
+    found = oauth_principal.resolve_internal(token)
+    return inactive_response() if found is None else _sign_in_response(found, TokenType.MCP_INTERNAL)
+
+
+def _sign_in_response(found: "oauth_principal.SignInPrincipal", token_type: TokenType) -> dict[str, Any]:
+    info = found.token
     return mcp_oauth_response(
-        narrow_to_scope(person, info.scope), _registered_module_actions(),
-        exp=int(info.expires_at.timestamp()), aud=info.resource, client_id=info.client_id,
-        oauth_scope=info.scope)
+        found.user, _registered_module_actions(), exp=int(info.expires_at.timestamp()), aud=info.resource,
+        client_id=info.client_id, oauth_scope=info.scope, token_type=token_type)
 
 
 def introspect_credential_sync(credential: str) -> dict[str, Any]:

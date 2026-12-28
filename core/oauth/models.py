@@ -154,6 +154,25 @@ class RotationResult:
 
 
 @dataclass(frozen=True)
+class InternalToken:
+    """The outcome of a token exchange (CAT-358).
+
+    status: ok | unknown (the sign-in token is not live) | wrong_server (the
+    caller is not the MCP server the token was issued for).
+    """
+
+    status: str
+    token: Optional[str] = field(default=None, repr=False)
+    expires_at: Optional[datetime] = None
+    scope: tuple[str, ...] = ()
+    grant_id: Optional[str] = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+
+@dataclass(frozen=True)
 class TokenInfo:
     """A live access or internal token, resolved for introspection or the middleware."""
 

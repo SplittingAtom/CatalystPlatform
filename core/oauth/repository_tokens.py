@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional, Sequence
 
 from core.oauth import tokens
-from core.oauth.models import IssuedTokens, RotationResult, TokenInfo
+from core.oauth.models import InternalToken, IssuedTokens, RotationResult, TokenInfo
 from core.oauth.repository_base import _Base
 from core.oauth.repository_grants import GRANT_JOINS, LIVE_GRANT
 from models.auth import AuditEventType
@@ -110,6 +110,47 @@ class TokenQueries(_Base):
                                  "resource": row["resource"], "scope": list(new_scope)},
                         ip_address=ip_address, user_agent=user_agent)
         return RotationResult("ok", tokens=issued, grant_id=grant_id)
+
+    def issue_internal_token(self, access_token: object, *, service_account_id: str,
+                             ttl_seconds: int) -> InternalToken:
+        """Exchange a live sign-in access token for an internal token (D2).
+
+        Only the MCP server the token was issued for may do this: the caller's
+        service account must be the one registered on the token's resource.
+        The internal token carries the same person and scope, never outlives
+        its parent, and dies with it (``resolve_token``).
+        """
+        if not tokens.is_kind(access_token, tokens.ACCESS):
+            return InternalToken("unknown")
+        now = self._now()
+        with self._cursor() as cursor:
+            cursor.execute(
+                f"""
+                SELECT t.id, t.grant_id, t.family_id, t.scope, t.expires_at,
+                       r.service_account_id, r.enabled AS resource_enabled
+                FROM public.oauth_tokens t
+                JOIN public.oauth_grants g ON g.id = t.grant_id {GRANT_JOINS}
+                LEFT JOIN public.oauth_resources r ON r.resource = g.resource
+                WHERE t.token_hash = %s AND t.kind = %s AND t.revoked_at IS NULL AND t.expires_at > %s
+                  AND {LIVE_GRANT}
+                """,
+                (tokens.hash_value(access_token), tokens.ACCESS, now, now))  # type: ignore[arg-type]
+            parent = cursor.fetchone()
+            if parent is None:
+                return InternalToken("unknown")
+            if (not parent["resource_enabled"] or parent["service_account_id"] is None
+                    or str(parent["service_account_id"]) != str(service_account_id)):
+                return InternalToken("wrong_server", grant_id=str(parent["grant_id"]))
+            value = tokens.generate(tokens.INTERNAL)
+            expires_at = min(now + timedelta(seconds=ttl_seconds), parent["expires_at"])
+            scope = tuple(sorted(parent["scope"]))
+            cursor.execute(
+                "INSERT INTO public.oauth_tokens (token_hash, kind, grant_id, family_id, parent_id, scope, "
+                "created_at, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (tokens.hash_value(value), tokens.INTERNAL, parent["grant_id"], parent["family_id"], parent["id"],
+                 list(scope), now, expires_at))
+        return InternalToken("ok", token=value, expires_at=expires_at, scope=scope,
+                             grant_id=str(parent["grant_id"]))
 
     def resolve_token(self, token: object, kind: str = tokens.ACCESS) -> Optional[TokenInfo]:
         """The live token this value names, else None (one answer for unknown,
