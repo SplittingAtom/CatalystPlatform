@@ -45,8 +45,12 @@ The consent page is tested in a browser with a stand-in client application:
 python tests/e2e/sso/mock_client.py 9910 &          # serves client metadata documents and the callback
 cd ui && NEXT_PUBLIC_API_URL=$SSO_E2E_API NEXT_PUBLIC_SUPABASE_URL=$SSO_E2E_API \
   NEXT_PUBLIC_SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY npx next dev -p ${SSO_E2E_UI##*:} &
-SSO_E2E=1 python -m pytest tests/e2e/sso/test_oauth_consent_browser.py -v
+SSO_E2E=1 python -m pytest tests/e2e/sso/test_oauth_consent_browser.py tests/e2e/sso/test_oauth_admin_browser.py -v
 ```
+
+`test_oauth_admin_browser.py` covers Settings, Connected applications, the MCP sign-in tab under User
+Management, and the revocations that go through GoTrue (password change, password reset, deactivation). It
+turns sign-in for MCP off and on again and changes the two lifetimes, and puts both back when it is done.
 
 `python -m playwright install chromium` once, if the browser is missing. The API fetches the mock client's
 documents over plain http on loopback only because `.env.e2e` sets `OAUTH_TEST_INSECURE_CLIENT_ORIGINS` to that

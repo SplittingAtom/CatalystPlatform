@@ -55,7 +55,7 @@ jobs:
           MCP_WIRE_TEST_REQUIRED: "1"
         run: |
           set -o pipefail
-          python -m pytest tests/integration/test_oauth_repository_pg.py tests/integration/test_oauth_flow_pg.py tests/integration/test_oauth_introspect_pg.py tests/integration/test_oauth_exchange_pg.py tests/integration/test_mcp_gate_wire_pg.py -q -rs | tee "$RUNNER_TEMP/oauth-pg.txt"
+          python -m pytest tests/integration/test_oauth_repository_pg.py tests/integration/test_oauth_flow_pg.py tests/integration/test_oauth_introspect_pg.py tests/integration/test_oauth_exchange_pg.py tests/integration/test_oauth_admin_pg.py tests/integration/test_mcp_gate_wire_pg.py -q -rs | tee "$RUNNER_TEMP/oauth-pg.txt"
           ! grep -q "skipped" "$RUNNER_TEMP/oauth-pg.txt"
 
       # Permanent regression guard for the Iceberg REST surface: a real

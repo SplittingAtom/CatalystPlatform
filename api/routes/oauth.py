@@ -187,6 +187,50 @@ async def decide_consent(request_id: str, body: Decision, request: Request) -> R
     return JSONResponse({"redirect_to": location}, headers=NO_STORE)
 
 
+# -- connected applications (the person's own; CAT-360) --------------------------
+
+@router.get("/oauth/connections")
+async def my_connections(request: Request) -> Response:
+    """The applications the signed-in person has connected."""
+    user = common.require_session_user(request)
+    if (wait := common.rate_limited(request, "consent")) is not None:
+        return _too_many(wait)
+    try:
+        connections = await asyncio.to_thread(common.list_connections, user_id=str(user.id))
+    except Exception as exc:
+        logger.error("connections request failed: %s", type(exc).__name__)
+        return JSONResponse({"detail": {"code": "server_error", "message": "Connected applications are "
+                                                                           "unavailable right now."}},
+                            status_code=503, headers=NO_STORE)
+    return JSONResponse({"connections": connections}, headers=NO_STORE)
+
+
+@router.delete("/oauth/connections/{grant_id}")
+async def disconnect(grant_id: str, request: Request) -> Response:
+    """Disconnect one application. Only the person's own connection matches;
+    another person's id answers exactly like one that does not exist."""
+    from core.oauth.hooks import REASON_USER
+
+    user = common.require_session_user(request)
+    if (wait := common.rate_limited(request, "consent")) is not None:
+        return _too_many(wait)
+    not_found = JSONResponse({"detail": {"code": "not_found", "message": "No such connection."}},
+                             status_code=404, headers=NO_STORE)
+    if (grant := common.uuid_or_none(grant_id)) is None:
+        return not_found
+    try:
+        ended = await asyncio.to_thread(lambda: common.get_repo().revoke_grant(
+            grant, reason=REASON_USER, actor_id=str(user.id), owner_id=str(user.id)))
+    except Exception as exc:
+        logger.error("disconnect failed: %s", type(exc).__name__)
+        return JSONResponse({"detail": {"code": "server_error", "message": "The application could not be "
+                                                                           "disconnected. Please try again."}},
+                            status_code=503, headers=NO_STORE)
+    if ended is None:
+        return not_found
+    return JSONResponse({"disconnected": True}, headers=NO_STORE)
+
+
 # -- token endpoint --------------------------------------------------------------
 
 @router.post("/oauth/token", include_in_schema=False)

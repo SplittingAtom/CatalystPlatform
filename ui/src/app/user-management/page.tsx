@@ -8,6 +8,7 @@ import {
   Key,
   LogIn,
   Loader2,
+  Plug,
   Shield,
   ShieldAlert,
   UserPlus,
@@ -21,6 +22,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useAuth } from "@/components/auth/auth-provider";
 import { RequireSuperAdmin } from "@/components/auth/permission-gate";
 import { SsoAdminTab } from "@/components/sso/sso-admin-tab";
+import { McpSignInAdminTab } from "@/components/oauth/mcp-sign-in-admin-tab";
 import {
   UsersTab,
   RolesTab,
@@ -123,7 +125,7 @@ export default function UserManagementPage() {
               }
             >
               <Tabs defaultValue="users" className="space-y-4">
-                <TabsList className="grid w-full grid-cols-5">
+                <TabsList className="grid w-full grid-cols-6">
                   <TabsTrigger value="users" className="flex items-center gap-2">
                     <UserPlus className="h-4 w-4" />
                     Users
@@ -144,6 +146,10 @@ export default function UserManagementPage() {
                     <LogIn className="h-4 w-4" />
                     Single sign-on
                   </TabsTrigger>
+                  <TabsTrigger value="mcp-sign-in" className="flex items-center gap-2">
+                    <Plug className="h-4 w-4" />
+                    MCP sign-in
+                  </TabsTrigger>
                 </TabsList>
 
                 <Card>
@@ -162,6 +168,9 @@ export default function UserManagementPage() {
                     </TabsContent>
                     <TabsContent value="sso" className="mt-0">
                       <SsoAdminTab />
+                    </TabsContent>
+                    <TabsContent value="mcp-sign-in" className="mt-0">
+                      <McpSignInAdminTab />
                     </TabsContent>
                   </CardContent>
                 </Card>

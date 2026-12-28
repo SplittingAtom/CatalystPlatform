@@ -32,6 +32,18 @@ def upsert_secret_providers(store: Any, config: SsoConfig) -> int:
     return count
 
 
+def _end_sso_only_connections() -> None:
+    """With SSO switched off, people who can only sign in through SSO lose
+    their MCP connections as well as their sessions (MCP sign-in spec 4.5).
+    Its own guard: a failure here must not skip the provider upsert below."""
+    try:
+        from core.oauth.hooks import end_sso_only_connections_for_kill_switch
+
+        end_sso_only_connections_for_kill_switch()
+    except Exception as exc:
+        logger.error("SSO kill switch: MCP connections could not be ended: %s", type(exc).__name__)
+
+
 def run_startup(store: Optional[Any] = None, config: Optional[SsoConfig] = None) -> None:
     """Never raises: SSO trouble must not stop the API (password sign-in is break-glass)."""
     config = config or get_sso_config()
@@ -47,6 +59,7 @@ def run_startup(store: Optional[Any] = None, config: Optional[SsoConfig] = None)
             store = SsoRepository(uri)
         if not config.enabled:
             purge_all_for_kill_switch(store)
+            _end_sso_only_connections()
         upsert_secret_providers(store, config)
     except Exception as exc:
         logger.error("SSO start-up tasks failed: %s", type(exc).__name__)

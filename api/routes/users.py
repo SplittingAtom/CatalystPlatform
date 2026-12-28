@@ -328,6 +328,11 @@ async def admin_set_user_password(
         if not ok:
             raise HTTPException(status_code=502, detail=f"Supabase rejected password: {err}")
 
+    # A reset ends the person's MCP connections (MCP sign-in spec 4.5).
+    from api.routes.auth import _end_mcp_connections
+
+    await _end_mcp_connections(target.id, actor_id=current_user.id)
+
     # Audit the reset; core.auth_events publishes user.password_reset from it.
     try:
         auth_repo.log_password_reset(target.id, target.email, actor_id=current_user.id)

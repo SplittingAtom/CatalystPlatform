@@ -28,3 +28,46 @@ export interface OAuthConsentRequest {
 }
 
 export type OAuthDecision = "approve" | "deny" | "continue";
+
+/** One connected application: GET /oauth/connections and /oauth/admin/connections. */
+export interface OAuthConnection {
+  id: string;
+  client: {
+    id: string;
+    name: string | null;
+    kind: OAuthClientKind | string;
+    client_id: string;
+    verified_host: string | null;
+    blocked: boolean;
+  };
+  resource: { address: string; name: string };
+  scope: string[];
+  connected_at: string | null;
+  last_used_at: string | null;
+  expires_at: string | null;
+  /** Present in the administrator's list only. */
+  user?: { id: string; email: string | null };
+}
+
+/** An application known to this Catalyst: GET /oauth/admin/clients. */
+export interface OAuthAdminClient {
+  id: string;
+  client_id: string;
+  kind: OAuthClientKind | string;
+  client_name: string | null;
+  verified_host: string | null;
+  client_uri: string | null;
+  redirect_uris: string[];
+  blocked: boolean;
+  created_at: string | null;
+  last_used_at: string | null;
+}
+
+/** The switches and lifetimes: GET/PUT /oauth/admin/settings. */
+export interface OAuthSignInSettings {
+  enabled: boolean;
+  dynamic_registration: boolean;
+  refresh_days: number;
+  max_days: number;
+  limits: { min_days: number; max_days: number };
+}

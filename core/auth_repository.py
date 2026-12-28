@@ -3,7 +3,7 @@
 import json
 import logging
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
 from uuid import UUID
 
@@ -13,6 +13,8 @@ from core.api_keys import generate_api_key, verify_api_key
 from core.auth_events import after_commit, record_audit_event
 from core.base_repository import BaseRepository
 from core.permissions import calculate_effective_permissions
+from core.oauth.hooks import REASON_DEACTIVATED
+from core.oauth.repository_grants import revoke_user_grants_in_tx
 from core.sso.repository_sessions import revoke_user_sessions_in_tx
 from models.auth import (
     AccessLevel,
@@ -700,6 +702,9 @@ class AuthRepository(BaseRepository):
             if update.is_active is False and before.get("is_active"):
                 # Same transaction: deactivated <=> sessions revoked (spec §9).
                 revoke_user_sessions_in_tx(cursor, user_id, actor_id)
+                # ...and <=> MCP connections ended (MCP sign-in spec 4.5).
+                revoke_user_grants_in_tx(cursor, str(user_id), reason=REASON_DEACTIVATED,
+                                         now=datetime.now(timezone.utc), actor_id=actor_id)
 
             # Update group memberships
             if update.group_ids is not None:
@@ -803,6 +808,10 @@ class AuthRepository(BaseRepository):
             if not hard:
                 # Same transaction: deactivated <=> sessions revoked (spec §9).
                 revoke_user_sessions_in_tx(cursor, user_id, actor_id)
+                # ...and <=> MCP connections ended. A hard delete removes the
+                # grants with the person (foreign key, ON DELETE CASCADE).
+                revoke_user_grants_in_tx(cursor, str(user_id), reason=REASON_DEACTIVATED,
+                                         now=datetime.now(timezone.utc), actor_id=actor_id)
 
             self._log_audit(
                 cursor,
