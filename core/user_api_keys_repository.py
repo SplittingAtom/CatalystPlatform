@@ -548,6 +548,16 @@ class UserApiKeysRepository(BaseRepository):
         # Update last used
         self.update_last_used(key.id)
 
+        return self.restricted_user_context(owner_user_id)
+
+    def restricted_user_context(self, owner_user_id: UUID | str) -> Optional[CurrentUser]:
+        """The principal a credential of this person's gets when it must not
+        carry their full rights: never super admin, never ``user_management``.
+
+        The rule for personal keys, and for MCP sign-in tokens (CAT-357), which
+        narrow the result further by scope. None when the person does not exist
+        or is deactivated.
+        """
         # Get user details for permissions
         with self._get_cursor() as cursor:
             cursor.execute(
