@@ -86,6 +86,8 @@ sudo kubectl rollout restart deployment/ui -n catalyst
 
 ### Backup
 
+A CronJob backs up every database nightly: `docs/operations/database-backups.md`. By hand:
+
 ```bash
 # Iceberg catalog DB
 sudo kubectl exec postgres-0 -n catalyst -- pg_dump -U catalyst iceberg_catalog > iceberg_backup.sql

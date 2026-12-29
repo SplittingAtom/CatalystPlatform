@@ -1,0 +1,107 @@
+# Nightly backup of the Iceberg catalog, Forgejo and application databases (CAT-374).
+# Each server is dumped with its own version's pg_dump; the last step encrypts the dumps,
+# stores them in S3, reads them back and prunes old sets.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: db-backup
+  labels:
+    app.kubernetes.io/name: db-backup
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: catalyst
+spec:
+  schedule: "40 2 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 21600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: db-backup
+            app.kubernetes.io/part-of: catalyst
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: dump-catalog
+              image: postgres:16-alpine
+              command: ["sh", "-euc"]
+              args:
+                - |
+                  umask 077
+                  for db in iceberg_catalog forgejo; do
+                    pg_dump -Fc -f "/work/$db.dump" "$db"
+                    pg_restore --list "/work/$db.dump" > /dev/null
+                  done
+                  pg_dumpall --globals-only -f /work/catalog-roles.sql
+                  psql -d iceberg_catalog -Atc 'SELECT count(*) FROM iceberg_tables' > /work/iceberg-table-count.txt
+              env:
+                - {name: PGHOST, value: postgres}
+                - {name: PGUSER, value: catalyst}
+                - {name: PGCONNECT_TIMEOUT, value: "15"}
+                - name: PGPASSWORD
+                  valueFrom: {secretKeyRef: {name: catalyst-secrets, key: POSTGRES_PASSWORD}}
+              securityContext: &locked
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              resources: &small
+                requests: {cpu: 100m, memory: 128Mi}
+                limits: {cpu: "1", memory: 512Mi}
+              volumeMounts: &work
+                - {name: work, mountPath: /work}
+            - name: dump-app
+              image: postgres:15-alpine
+              command: ["sh", "-euc"]
+              args:
+                - |
+                  umask 077
+                  pg_dump -Fc -f /work/supabase.dump supabase
+                  pg_restore --list /work/supabase.dump > /dev/null
+                  pg_dumpall --globals-only -f /work/app-roles.sql
+              env:
+                - {name: PGHOST, value: supabase-db}
+                - {name: PGUSER, value: supabase}
+                - {name: PGCONNECT_TIMEOUT, value: "15"}
+                - name: PGPASSWORD
+                  valueFrom: {secretKeyRef: {name: catalyst-secrets, key: SUPABASE_DB_PASSWORD}}
+              securityContext: *locked
+              resources: *small
+              volumeMounts: *work
+          containers:
+            - name: store
+              image: localhost:30500/catalyst/api@sha256:04612e5da560976d10b7df0e0345c0b1b0364dd59a07486958b1fcfec1a332de
+              command: ["python", "/script/backup.py", "upload"]
+              envFrom:
+                # BACKUP_S3_ENDPOINT, _BUCKET, _ACCESS_KEY, _SECRET_KEY and BACKUP_PASSPHRASE
+                - secretRef: {name: db-backup}
+              env:
+                - {name: BACKUP_S3_PREFIX, value: catalyst}
+                - {name: KEEP_DAYS, value: "30"}
+                - {name: KEEP_MIN, value: "7"}
+                - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+              securityContext: *locked
+              resources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: "1", memory: 1Gi}
+              volumeMounts:
+                - {name: work, mountPath: /work}
+                - {name: script, mountPath: /script, readOnly: true}
+          volumes:
+            - name: work
+              emptyDir: {sizeLimit: 5Gi}
+            - name: script
+              configMap: {name: db-backup-script}
