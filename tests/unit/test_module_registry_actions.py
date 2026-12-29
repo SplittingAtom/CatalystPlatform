@@ -90,7 +90,11 @@ class TestValidateActions:
 class TestModuleDefActions:
     def test_seed_modules_declare_default_actions(self):
         for module in SEED_MODULES:
-            assert module.actions == DEFAULT_ACTIONS
+            if module.key != "directory":  # read-only by design (CAT-367)
+                assert module.actions == DEFAULT_ACTIONS
+
+    def test_directory_declares_read_only(self):
+        assert next(m.actions for m in SEED_MODULES if m.key == "directory") == ("read",)
 
     def test_custom_actions_accepted(self):
         module = ModuleDef(key="pipelines", display_name="P", actions=("read", "run"))

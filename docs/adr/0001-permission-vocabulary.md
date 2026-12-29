@@ -40,8 +40,9 @@ action     = [a-z][a-z0-9_]{0,31}
 ### 2. Actions are declared by the registry
 
 Each registry entry declares its `actions` (the existing `public.modules.actions`
-JSONB column, default `["read", "write", "manage"]`). All 12 modules the
-platform ships with (`SEED_MODULES`) use the default set.
+JSONB column, default `["read", "write", "manage"]`). The modules the
+platform ships with (`SEED_MODULES`) use the default set, except `directory`
+(CAT-367), which declares only `read`.
 
 Rules for a declared action list, enforced in `ModuleDef` and at
 `POST /modules`:

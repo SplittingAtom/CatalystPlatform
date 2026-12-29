@@ -86,7 +86,13 @@ To check whether a credential is valid and find out who it belongs to and what t
 
 **Full versioned contract:** [`auth-introspection.md`](auth-introspection.md) (contract version 1). It covers request and response shapes, the caller policy, error semantics, rate limits, and cache guidance. Revocation latency equals your cache TTL plus the server's 30 s.
 
-### 3.4 Minimal client (reference)
+### 3.4 Looking people and groups up from a server: the service directory
+
+To ask whether a person is still active and which groups they are in when they are not signed in, or to search people and groups by name, a **service account** with the `directory:read` permission calls **`GET /auth/directory/*`**.
+
+**Full versioned contract:** [`service-directory.md`](service-directory.md) (contract version 1), with the operator's setup steps.
+
+### 3.5 Minimal client (reference)
 
 ```ts
 const API_BASE = config.get("catalyst.apiUrl") ?? "https://catalyst-api.atom.splittingatom.io";

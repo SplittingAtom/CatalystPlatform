@@ -119,6 +119,9 @@ class AuditEventType(str, Enum):
     OAUTH_TOKEN_REFRESHED = "oauth_token_refreshed"
     OAUTH_ACCESS_REVOKED = "oauth_access_revoked"
     OAUTH_REQUEST_REFUSED = "oauth_request_refused"
+    # Service directory (add_service_directory.sql; never the search text)
+    DIRECTORY_PERSON_READ = "directory_person_read"
+    DIRECTORY_SEARCH = "directory_search"
 
 
 # ============================================================================
