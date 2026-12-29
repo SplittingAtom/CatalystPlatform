@@ -124,6 +124,19 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
         if store is not None:
             app.state._retention_task = asyncio.create_task(loop())
 
+    @app.on_event("startup")
+    async def _status_loop():
+        """Keep deployment statuses true to their containers (CAT-383)."""
+        import asyncio
+
+        from services.serving.reconciler import run_loop
+
+        if app.state.deployments is not None and cfg.reconcile_interval_seconds > 0:
+            app.state._status_task = asyncio.create_task(run_loop(
+                app.state.deployments,
+                interval_seconds=cfg.reconcile_interval_seconds,
+                promote_deadline_seconds=cfg.promote_deadline_seconds))
+
     app.include_router(registry_router)
     app.include_router(deployments_router)
     app.include_router(keys_router)
