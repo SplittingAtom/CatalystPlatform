@@ -234,6 +234,8 @@ The Configuration Management System provides a centralized, database-backed solu
 
 ### Base URL: `/config/v2`
 
+Reading takes `configurations:reader` and changing takes `configurations:contributor`. Flags that switch a security control take a super admin. See [Authentication](authentication.md), *Configurations Module*.
+
 ### 4.1 Configuration Endpoints
 
 #### List Configurations
