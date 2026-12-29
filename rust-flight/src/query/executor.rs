@@ -267,6 +267,19 @@ fn build_file_io(props: &HashMap<String, String>) -> FileIO {
     FileIOBuilder::new(factory).with_props(props).build()
 }
 
+/// Live rows according to a snapshot summary, or None when only a scan can tell.
+///
+/// `total-records` counts the rows in data files. Rows removed by delete files
+/// (merge-on-read: position deletes, equality deletes, deletion vectors) are
+/// still in it, so it is the answer only when the snapshot has no delete files.
+fn live_records(summary: &HashMap<String, String>) -> Option<i64> {
+    let total = |key: &str| summary.get(key)?.parse::<i64>().ok();
+    if total("total-delete-files")? != 0 {
+        return None;
+    }
+    total("total-records")
+}
+
 /// Detect a metadata-only `SELECT count(*) [AS <alias>] FROM <table>` (C0-F2).
 ///
 /// Returns `(table_id, output_column_name)` only for a bare single-table count
@@ -569,8 +582,8 @@ impl QueryExecutor {
     /// Answer a bare `count(*)` from Iceberg metadata instead of scanning (C0-F2).
     ///
     /// Reads the current snapshot's `total-records` summary property. Returns
-    /// `Ok(None)` (fall back to a full scan) if the table has no snapshot yet or
-    /// the summary lacks `total-records`.
+    /// `Ok(None)` (fall back to a full scan) if the summary cannot give the
+    /// number of live rows, see [`live_records`].
     async fn try_metadata_count(
         &self,
         table_id: &str,
@@ -600,13 +613,12 @@ impl QueryExecutor {
 
         let count: i64 = match table_metadata.current_snapshot() {
             None => 0,
-            Some(snapshot) => match snapshot.summary().additional_properties.get("total-records") {
-                Some(v) => match v.parse::<i64>() {
-                    Ok(n) => n,
-                    Err(_) => return Ok(None),
-                },
-                None => return Ok(None),
-            },
+            Some(snapshot) => {
+                match live_records(&snapshot.summary().additional_properties) {
+                    Some(n) => n,
+                    None => return Ok(None),
+                }
+            }
         };
 
         let schema = Arc::new(Schema::new(vec![Field::new(
@@ -1448,6 +1460,20 @@ mod tests {
         assert_eq!(uid(&mk(Some("someone-else"))), None);
         assert_eq!(uid(&mk(Some(&aud))).as_deref(), Some("u-1"));
         assert_eq!(uid(&mk(None)).as_deref(), Some("u-1"));
+    }
+
+    #[test]
+    fn metadata_count_is_used_only_without_delete_files() {
+        let live = |props: &[(&str, &str)]| {
+            super::live_records(&props.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+        };
+        assert_eq!(live(&[("total-records", "100"), ("total-delete-files", "0")]), Some(100));
+        // 100 rows written, some of them deleted since
+        assert_eq!(live(&[("total-records", "100"), ("total-delete-files", "3")]), None);
+        // the writer did not say
+        assert_eq!(live(&[("total-records", "100")]), None);
+        assert_eq!(live(&[("total-delete-files", "0")]), None);
+        assert_eq!(live(&[("total-records", "x"), ("total-delete-files", "0")]), None);
     }
 
     #[test]

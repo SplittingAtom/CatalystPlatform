@@ -103,7 +103,8 @@ on which pod you land on.
   full history still reads it all (25 s).
 - Each table is scanned as a single stream before repartitioning. Wide multi-partition scans are
   still about 6× faster than DuckDB (12 months: 2.6 s vs 15 s).
-- The `count(*)` metadata fast path covers only the exact `SELECT count(*) FROM c.n.t`. Any other
+- The `count(*)` metadata fast path covers only the exact `SELECT count(*) FROM c.n.t`, and
+  only while the table has no delete files (merge-on-read deletes from Spark, Trino or Flink). Any other
   count is a scan.
 - Tables must be referenced as `catalog.namespace.table`. Session names (`c_n_t`),
   `information_schema`, table functions and, currently, **every CTE** are refused with *"Tables
