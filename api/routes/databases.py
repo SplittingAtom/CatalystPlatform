@@ -7,7 +7,10 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from api.middleware.permissions import require_access, require_super_admin_log_first
+from models.auth import AccessLevel
 
 from config.settings import get_settings
 from models.databases import (
@@ -26,6 +29,11 @@ from models.databases import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/databases", tags=["Databases"])
+
+# A backup holds every credential and a restore replaces the platform: super admin,
+# as for catalog backups (config_backup.py). The status is only health and sizes.
+READ = [Depends(require_access("configurations", AccessLevel.READER, log_first=True))]
+ADMIN = [Depends(require_super_admin_log_first)]
 
 # Backup directory - relative to project root
 BACKUP_DIR = Path(__file__).parent.parent.parent / "backups"
@@ -189,7 +197,7 @@ def _check_database_health(
     return info
 
 
-@router.get("/status", response_model=DatabaseStatusResponse)
+@router.get("/status", response_model=DatabaseStatusResponse, dependencies=READ)
 def get_database_status():
     """Get status and health metrics for all platform databases.
 
@@ -303,7 +311,7 @@ def _get_backup_info(backup_path: Path) -> BackupInfo | None:
     )
 
 
-@router.get("/{db_id}/backups", response_model=BackupListResponse)
+@router.get("/{db_id}/backups", response_model=BackupListResponse, dependencies=ADMIN)
 def list_backups(db_id: str):
     """List available backups for a database.
 
@@ -332,7 +340,7 @@ def list_backups(db_id: str):
     )
 
 
-@router.post("/{db_id}/backup", response_model=BackupCreateResponse)
+@router.post("/{db_id}/backup", response_model=BackupCreateResponse, dependencies=ADMIN)
 def create_backup(db_id: str):
     """Create a backup of a database using pg_dump.
 
@@ -456,7 +464,7 @@ def create_backup(db_id: str):
         )
 
 
-@router.post("/{db_id}/restore", response_model=RestoreResponse)
+@router.post("/{db_id}/restore", response_model=RestoreResponse, dependencies=ADMIN)
 def restore_backup(db_id: str, request: RestoreRequest):
     """Restore a database from a backup file using psql.
 
@@ -610,7 +618,7 @@ def restore_backup(db_id: str, request: RestoreRequest):
         )
 
 
-@router.delete("/{db_id}/backups/{filename}")
+@router.delete("/{db_id}/backups/{filename}", dependencies=ADMIN)
 def delete_backup(db_id: str, filename: str):
     """Delete a backup file.
 

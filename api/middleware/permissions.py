@@ -17,7 +17,7 @@ from core.permissions import (
 )
 from models.auth import AccessLevel, CurrentUser, Module, Permission
 
-from .auth import get_current_user
+from .auth import PUBLIC_USER_ID, get_current_user
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +53,18 @@ def require_auth(request: Request) -> CurrentUser:
     return get_current_user(request)
 
 
-def require_access(module: Module, level: AccessLevel = AccessLevel.READER):
+def require_access(module: Module, level: AccessLevel = AccessLevel.READER, *, log_first: bool = False):
     """
     Dependency factory that requires a specific access level on a module.
 
     Module keys are plain strings validated against the module registry;
     a guard on an unregistered module logs a warning (once per process)
     and denies everyone except super admins — fail-safe, never fail-open.
+
+    ``log_first`` is for a guard added to a route that is already in use: a
+    denial is logged and let through until enforcement is switched on
+    (core.route_permission_rollout). An anonymous caller of a public module is
+    never let through to more than reading. New routes do not use it.
 
     Usage:
         @app.get("/catalog")
@@ -76,6 +81,9 @@ def require_access(module: Module, level: AccessLevel = AccessLevel.READER):
         user = get_current_user(request)
 
         if not has_access(user, module, level):
+            if log_first and _let_through(user, module, level.value, request):
+                return user
+
             # Log permission denied
             _log_permission_denied(user, module, level, request)
 
@@ -89,7 +97,21 @@ def require_access(module: Module, level: AccessLevel = AccessLevel.READER):
     # Introspectable so route-coverage tests can assert every route is guarded.
     dependency.guard_module = module  # type: ignore[attr-defined]
     dependency.guard_level = level  # type: ignore[attr-defined]
+    dependency.guard_log_first = log_first  # type: ignore[attr-defined]
     return dependency
+
+
+def _let_through(user: CurrentUser, module: str, level: str, request: Request) -> bool:
+    """Whether a log-first guard lets a denied request pass, recording it if so."""
+    from core import route_permission_rollout as rollout
+
+    if user.id == PUBLIC_USER_ID and level != AccessLevel.READER.value:
+        return False
+    if rollout.enforced():
+        return False
+    route = getattr(request.scope.get("route"), "path", "unknown")
+    rollout.record_would_deny(user, module, level, request.method, route)
+    return True
 
 
 def require_permission(permission: str):
@@ -240,6 +262,19 @@ def require_super_admin(request: Request) -> CurrentUser:
         )
 
     return user
+
+
+def require_super_admin_log_first(request: Request) -> CurrentUser:
+    """``require_super_admin`` for a route already in use: see ``log_first`` above."""
+    try:
+        return require_super_admin(request)
+    except HTTPException as denied:
+        if denied.status_code != 403:
+            raise
+        user = get_current_user(request)
+        if _let_through(user, "platform", "super_admin", request):
+            return user
+        raise
 
 
 def _log_permission_denied(

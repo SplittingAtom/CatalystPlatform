@@ -7,7 +7,10 @@ triggering manual checks, and viewing heal audit logs.
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 
 from core.health_monitor_repository import get_health_monitor_repository
 from models.health_monitor import (
@@ -23,6 +26,10 @@ from models.health_monitor import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/health-monitor", tags=["Health Monitor"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_access("configurations", AccessLevel.READER, log_first=True))]
+WRITE = [Depends(require_access("configurations", AccessLevel.CONTRIBUTOR, log_first=True))]
 
 SPARKLINE_HOURS = 48
 SPARKLINE_BUCKET_MINUTES = 30
@@ -86,7 +93,7 @@ def _calc_uptime(sparkline: list[SparklineBar]) -> float | None:
 # ============================================================================
 
 
-@router.get("", response_model=MonitorListResponse)
+@router.get("", response_model=MonitorListResponse, dependencies=READ)
 def list_monitors():
     """List all monitors with 48-hour sparklines."""
     repo = _get_repo()
@@ -112,7 +119,7 @@ def list_monitors():
     return MonitorListResponse(monitors=results, summary=counts)
 
 
-@router.get("/module-health")
+@router.get("/module-health", dependencies=READ)
 def module_health():
     """Check health of the health monitor infrastructure."""
     repo = _get_repo()
@@ -134,7 +141,7 @@ def module_health():
     }
 
 
-@router.get("/{monitor_id}", response_model=MonitorWithSparkline)
+@router.get("/{monitor_id}", response_model=MonitorWithSparkline, dependencies=READ)
 def get_monitor(monitor_id: int):
     """Get a single monitor with its sparkline."""
     repo = _get_repo()
@@ -153,7 +160,7 @@ def get_monitor(monitor_id: int):
     )
 
 
-@router.patch("/{monitor_id}", response_model=MonitorWithSparkline)
+@router.patch("/{monitor_id}", response_model=MonitorWithSparkline, dependencies=WRITE)
 def update_monitor(monitor_id: int, request: MonitorUpdateRequest):
     """Update a monitor's configuration."""
     repo = _get_repo()
@@ -187,7 +194,7 @@ def update_monitor(monitor_id: int, request: MonitorUpdateRequest):
     )
 
 
-@router.post("/{monitor_id}/trigger", response_model=TriggerRunResponse)
+@router.post("/{monitor_id}/trigger", response_model=TriggerRunResponse, dependencies=WRITE)
 def trigger_monitor(monitor_id: int):
     """Manually trigger a health check run."""
     repo = _get_repo()
@@ -215,7 +222,7 @@ def trigger_monitor(monitor_id: int):
     )
 
 
-@router.get("/{monitor_id}/heal-log", response_model=HealLogResponse)
+@router.get("/{monitor_id}/heal-log", response_model=HealLogResponse, dependencies=READ)
 def get_heal_log(
     monitor_id: int,
     limit: int = Query(20, ge=1, le=100),

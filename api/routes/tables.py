@@ -10,7 +10,10 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path
+
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 from pydantic import BaseModel, Field
 from pyiceberg.exceptions import NoSuchNamespaceError, NoSuchTableError
 
@@ -20,6 +23,10 @@ from models import Catalog as CatalogModel, Namespace, PartitionField, Partition
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/tables", tags=["Tables"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_access("catalog", AccessLevel.READER, log_first=True))]
+WRITE = [Depends(require_access("catalog", AccessLevel.CONTRIBUTOR, log_first=True))]
 
 # Thread pool for catalog operations
 _catalog_executor: Optional[ThreadPoolExecutor] = None
@@ -174,7 +181,7 @@ class OverwriteRowsRequest(BaseModel):
     data: dict[str, list]  # Columnar format: {"col1": [v1, v2], "col2": [v1, v2]}
 
 
-@router.get("")
+@router.get("", dependencies=READ)
 async def list_all_tables():
     """List all tables across all namespaces.
 
@@ -190,7 +197,7 @@ async def list_all_tables():
     return {"tables": tables}
 
 
-@router.get("/catalog/tree")
+@router.get("/catalog/tree", dependencies=READ)
 async def get_catalog_tree():
     """Get full catalog hierarchy as a tree.
 
@@ -206,7 +213,7 @@ async def get_catalog_tree():
     return {"tree": tree}
 
 
-@router.get("/catalog/{catalog_name}")
+@router.get("/catalog/{catalog_name}", dependencies=READ)
 async def get_catalog_info(catalog_name: str):
     """Get information about a catalog.
 
@@ -230,7 +237,7 @@ async def get_catalog_info(catalog_name: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/catalog/{catalog_name}/storage")
+@router.get("/catalog/{catalog_name}/storage", dependencies=READ)
 async def get_catalog_storage(catalog_name: str):
     """Get total S3 storage used by all tables in a catalog.
 
@@ -398,7 +405,7 @@ def _format_storage_bytes(size_bytes: int) -> dict:
         return {"value": round(value, 2), "unit": "TB", "formatted": f"{value:.2f} TB"}
 
 
-@router.get("/catalog/{catalog_name}/{namespace_name}")
+@router.get("/catalog/{catalog_name}/{namespace_name}", dependencies=READ)
 async def get_namespace_info(catalog_name: str, namespace_name: str, include_snapshots: bool = False):
     """Get information about a namespace.
 
@@ -423,7 +430,7 @@ async def get_namespace_info(catalog_name: str, namespace_name: str, include_sna
         raise HTTPException(status_code=404, detail=f"Namespace not found: {catalog_name}.{namespace_name}")
 
 
-@router.get("/catalog/{catalog_name}/{namespace_name}/{table_name}")
+@router.get("/catalog/{catalog_name}/{namespace_name}/{table_name}", dependencies=READ)
 async def get_full_table_info(catalog_name: str, namespace_name: str, table_name: str):
     """Get comprehensive table metadata.
 
@@ -444,7 +451,7 @@ async def get_full_table_info(catalog_name: str, namespace_name: str, table_name
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
-@router.post("")
+@router.post("", dependencies=WRITE)
 def create_table(request: CreateTableRequest):
     """Create a new table with optional partitioning.
 
@@ -494,7 +501,7 @@ def create_table(request: CreateTableRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/{namespace:path}/{table_name}/schema")
+@router.get("/{namespace:path}/{table_name}/schema", dependencies=READ)
 async def get_table_schema(namespace: str, table_name: str):
     """Get the table's current columns (CAT-98).
 
@@ -522,7 +529,7 @@ async def get_table_schema(namespace: str, table_name: str):
     return {"schema": schema, "columns": columns, "table": table_identifier}
 
 
-@router.get("/{namespace:path}/{table_name}/metadata")
+@router.get("/{namespace:path}/{table_name}/metadata", dependencies=READ)
 async def get_table_metadata(namespace: str, table_name: str):
     """Get table metadata.
 
@@ -543,7 +550,7 @@ async def get_table_metadata(namespace: str, table_name: str):
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
-@router.get("/{namespace:path}/{table_name}/snapshots")
+@router.get("/{namespace:path}/{table_name}/snapshots", dependencies=READ)
 async def get_table_snapshots(namespace: str, table_name: str):
     """Get table snapshot history.
 
@@ -564,7 +571,7 @@ async def get_table_snapshots(namespace: str, table_name: str):
         raise HTTPException(status_code=404, detail=f"Table not found: {table_identifier}")
 
 
-@router.get("/{namespace:path}/{table_name}/partitions")
+@router.get("/{namespace:path}/{table_name}/partitions", dependencies=READ)
 async def get_table_partitions(namespace: str, table_name: str):
     """Get table partition specification.
 
@@ -670,7 +677,7 @@ class OverwriteRowsRequest(BaseModel):
     data: dict  # Columnar format: {"col1": [...], "col2": [...]}
 
 
-@router.post("/{namespace:path}/{table_name}/rollback")
+@router.post("/{namespace:path}/{table_name}/rollback", dependencies=WRITE)
 async def rollback_table(namespace: str, table_name: str, request: RollbackRequest):
     """Rollback table to a previous snapshot.
 
@@ -710,7 +717,7 @@ async def rollback_table(namespace: str, table_name: str, request: RollbackReque
 # =========================================================================
 
 
-@router.get("/{namespace:path}/{table_name}/schema/identifier-fields")
+@router.get("/{namespace:path}/{table_name}/schema/identifier-fields", dependencies=READ)
 async def get_identifier_fields(namespace: str, table_name: str):
     """Get the table's Iceberg identifier fields (upsert-key authority, D1)."""
     catalog = get_catalog()
@@ -727,7 +734,7 @@ async def get_identifier_fields(namespace: str, table_name: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/{namespace:path}/{table_name}/schema/identifier-fields")
+@router.put("/{namespace:path}/{table_name}/schema/identifier-fields", dependencies=WRITE)
 async def set_identifier_fields(
     namespace: str, table_name: str, request: SetIdentifierFieldsRequest
 ):
@@ -755,7 +762,7 @@ async def set_identifier_fields(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/{namespace:path}/{table_name}/schema/identifier-fields")
+@router.delete("/{namespace:path}/{table_name}/schema/identifier-fields", dependencies=WRITE)
 async def clear_identifier_fields(namespace: str, table_name: str):
     """Clear the table's identifier fields (upsert then requires key_columns)."""
     catalog = get_catalog()
@@ -774,7 +781,7 @@ async def clear_identifier_fields(namespace: str, table_name: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/{namespace:path}/{table_name}/schema/columns")
+@router.post("/{namespace:path}/{table_name}/schema/columns", dependencies=WRITE)
 async def add_column(namespace: str, table_name: str, request: AddColumnRequest):
     """Add a new column to a table.
 
@@ -805,7 +812,7 @@ async def add_column(namespace: str, table_name: str, request: AddColumnRequest)
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/{namespace:path}/{table_name}/schema/columns/{column_name}")
+@router.delete("/{namespace:path}/{table_name}/schema/columns/{column_name}", dependencies=WRITE)
 async def drop_column(
     namespace: str,
     table_name: str,
@@ -833,7 +840,7 @@ async def drop_column(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/rename")
+@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/rename", dependencies=WRITE)
 async def rename_column(
     namespace: str,
     table_name: str,
@@ -862,7 +869,7 @@ async def rename_column(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.patch("/{namespace:path}/{table_name}/schema/columns/{column_name}")
+@router.patch("/{namespace:path}/{table_name}/schema/columns/{column_name}", dependencies=WRITE)
 async def update_column(
     namespace: str,
     table_name: str,
@@ -899,7 +906,7 @@ async def update_column(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/position")
+@router.put("/{namespace:path}/{table_name}/schema/columns/{column_name}/position", dependencies=WRITE)
 async def reorder_column(
     namespace: str,
     table_name: str,
@@ -930,7 +937,7 @@ async def reorder_column(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/{namespace:path}/{table_name}/schema/history")
+@router.get("/{namespace:path}/{table_name}/schema/history", dependencies=READ)
 async def get_schema_history(namespace: str, table_name: str):
     """Get the schema version history for a table.
 
@@ -962,7 +969,7 @@ async def get_schema_history(namespace: str, table_name: str):
 # =========================================================================
 
 
-@router.delete("/{namespace:path}/{table_name}/data")
+@router.delete("/{namespace:path}/{table_name}/data", dependencies=WRITE)
 async def delete_rows(namespace: str, table_name: str, request: DeleteRowsRequest):
     """Delete rows from a table matching a filter expression.
 
@@ -995,7 +1002,7 @@ async def delete_rows(namespace: str, table_name: str, request: DeleteRowsReques
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/{namespace:path}/{table_name}/data")
+@router.put("/{namespace:path}/{table_name}/data", dependencies=WRITE)
 async def overwrite_rows(namespace: str, table_name: str, request: OverwriteRowsRequest):
     """Overwrite rows matching a filter with new data.
 
@@ -1031,7 +1038,7 @@ async def overwrite_rows(namespace: str, table_name: str, request: OverwriteRows
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/{namespace:path}/{table_name}")
+@router.delete("/{namespace:path}/{table_name}", dependencies=WRITE)
 async def drop_table(namespace: str, table_name: str):
     """Drop a table.
 
@@ -1053,7 +1060,7 @@ async def drop_table(namespace: str, table_name: str):
 
 
 # NOTE: This catch-all route MUST be last as it matches any path
-@router.get("/{namespace:path}")
+@router.get("/{namespace:path}", dependencies=READ)
 async def list_tables_in_namespace(namespace: str):
     """List tables in a specific namespace.
 

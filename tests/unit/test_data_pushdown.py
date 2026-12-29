@@ -106,7 +106,7 @@ class TestDataGetPushdown:
 
 
 class TestDataSchemaNoMaterialize:
-    def test_schema_uses_batch_reader_not_full_arrow(self):
+    def test_schema_uses_batch_reader_not_full_arrow(self, catalog_reader):
         arrow = pa.table({"id": [1], "v": ["x"]})
         table = MagicMock()
         scan = MagicMock()

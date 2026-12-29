@@ -11,7 +11,10 @@ import logging
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 
 from config.settings import get_app_db_uri
 from core.catalog_auditor import CatalogAuditor
@@ -27,6 +30,9 @@ from models.audit import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/audit", tags=["Audit"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_access("logs", AccessLevel.READER, log_first=True))]
 
 # Repository instance (initialized on first use)
 _auditor: Optional[CatalogAuditor] = None
@@ -51,7 +57,7 @@ def get_auditor() -> CatalogAuditor:
 # ============================================================================
 
 
-@router.get("/trail", response_model=AuditTrailResponse)
+@router.get("/trail", response_model=AuditTrailResponse, dependencies=READ)
 def get_audit_trail(
     resource_id: Optional[str] = Query(
         None, description="Filter by resource identifier (e.g., baseball.bronze.batting)"
@@ -107,7 +113,7 @@ def get_audit_trail(
     )
 
 
-@router.get("/resource/{resource_id:path}", response_model=list[AuditLogEntry])
+@router.get("/resource/{resource_id:path}", response_model=list[AuditLogEntry], dependencies=READ)
 def get_resource_history(
     resource_id: str,
     limit: int = Query(50, ge=1, le=500, description="Max entries to return"),
@@ -125,7 +131,7 @@ def get_resource_history(
     return auditor.get_resource_history(resource_id, limit=limit)
 
 
-@router.get("/user/{user_id}", response_model=list[AuditLogEntry])
+@router.get("/user/{user_id}", response_model=list[AuditLogEntry], dependencies=READ)
 def get_user_activity(
     user_id: str,
     limit: int = Query(100, ge=1, le=1000, description="Max entries to return"),
@@ -145,7 +151,7 @@ def get_user_activity(
     return auditor.get_user_activity(user_id, limit=limit)
 
 
-@router.get("/errors", response_model=list[AuditLogEntry])
+@router.get("/errors", response_model=list[AuditLogEntry], dependencies=READ)
 def get_recent_errors(
     limit: int = Query(50, ge=1, le=500, description="Max entries to return"),
 ):
@@ -160,7 +166,7 @@ def get_recent_errors(
     return auditor.get_recent_errors(limit=limit)
 
 
-@router.get("/statistics", response_model=AuditStatistics)
+@router.get("/statistics", response_model=AuditStatistics, dependencies=READ)
 def get_audit_statistics(
     start_time: Optional[datetime] = Query(
         None, description="Start of time period (ISO format)"
@@ -184,7 +190,7 @@ def get_audit_statistics(
 # ============================================================================
 
 
-@router.get("/health")
+@router.get("/health", dependencies=READ)
 def audit_health():
     """Check audit module health."""
     auditor = get_auditor()

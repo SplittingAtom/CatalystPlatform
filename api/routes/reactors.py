@@ -10,7 +10,8 @@ import hmac
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 
 from api.middleware.auth import get_current_user
-from api.middleware.permissions import require_super_admin
+from api.middleware.permissions import require_access, require_super_admin
+from models.auth import AccessLevel
 from config.settings import get_app_db_uri, is_auth_enabled
 from core import event_types
 from core.dispatcher import DispatchError, NoReactorAvailableError, get_dispatcher
@@ -51,6 +52,7 @@ router = APIRouter(prefix="/reactors", tags=["reactors"])
 
 REACTOR_TOKEN_HEADER = "X-Reactor-Token"
 ADMIN = Depends(require_super_admin)
+READ = Depends(require_access("configurations", AccessLevel.READER, log_first=True))
 
 
 def _authenticate_reactor(
@@ -204,7 +206,7 @@ def register_reactor(
         raise HTTPException(status_code=500, detail="Failed to register reactor")
 
 
-@router.get("", response_model=ReactorListResponse)
+@router.get("", response_model=ReactorListResponse, dependencies=[READ])
 def list_reactors(
     status: Optional[ReactorStatus] = Query(None, description="Filter by status"),
     has_capacity: Optional[bool] = Query(None, description="Filter to reactors with available capacity"),
@@ -778,7 +780,7 @@ def cleanup_old_logs(
 # matching specific paths like /workloads, /callback/*, /maintenance/*
 
 
-@router.get("/{reactor_id}", response_model=Reactor, response_model_exclude={"api_token"})
+@router.get("/{reactor_id}", response_model=Reactor, response_model_exclude={"api_token"}, dependencies=[READ])
 def get_reactor(
     reactor_id: str,
     repo: ReactorRepository = Depends(get_repository),

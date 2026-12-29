@@ -192,6 +192,10 @@ def get_module_for_endpoint(path: str) -> Optional[str]:
     return None
 
 
+# The caller of a module whose policy is no_auth.
+PUBLIC_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
+
+
 def create_module_anonymous_user(module: str) -> CurrentUser:
     """Create an anonymous user with read-only access to a specific module.
 
@@ -207,7 +211,7 @@ def create_module_anonymous_user(module: str) -> CurrentUser:
     # Reader access to the requested module only; every other module
     # resolves to NONE (PermissionMatrix defaults absent keys to NONE).
     return CurrentUser(
-        id=UUID("00000000-0000-0000-0000-000000000001"),
+        id=PUBLIC_USER_ID,
         supabase_id=None,
         email="public@catalyst.local",
         display_name="Public User",
@@ -254,8 +258,6 @@ PUBLIC_ENDPOINTS = {
     "/health",
     "/health/simple",
     "/healthz",  # catalyst-compute / k8s probes
-    "/storage",
-    "/storage/breakdown",
     "/docs",
     "/openapi.json",
     "/redoc",

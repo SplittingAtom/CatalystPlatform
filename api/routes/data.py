@@ -5,7 +5,7 @@ from typing import Any, Optional, Union
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from core.catalog import Catalog
@@ -16,6 +16,8 @@ from core.query import get_column_statistics, sanitize_for_json
 # Imported into this module's namespace so tests can patch it here.
 from api.routes.query import _check_table_policies_with_masking
 from api.lake_read_gate import require_lake_read
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 
 router = APIRouter(prefix="/data", tags=["Data Exploration"])
 
@@ -522,7 +524,10 @@ def explore_data_post(
     return response
 
 
-@router.get("/{catalog_name}/{namespace_name}/{table_name}/schema")
+@router.get(
+    "/{catalog_name}/{namespace_name}/{table_name}/schema",
+    dependencies=[Depends(require_access("catalog", AccessLevel.READER, log_first=True))],
+)
 def get_data_schema(
     request: Request, catalog_name: str, namespace_name: str, table_name: str
 ):

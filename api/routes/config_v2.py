@@ -59,6 +59,7 @@ SECURITY_FLAGS = frozenset({
     "dev_super_admin_bypass",
     "data_policies",
     "query_engine_gbac_enforced",
+    "route_permissions_enforced",
     "mcp_sign_in_enabled",
     "mcp_dynamic_registration_enabled",
 })

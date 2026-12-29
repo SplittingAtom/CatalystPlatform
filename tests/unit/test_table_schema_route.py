@@ -41,7 +41,7 @@ def client(monkeypatch):
     return TestClient(app)
 
 
-def test_schema_lists_columns_with_names_and_types(client):
+def test_schema_lists_columns_with_names_and_types(catalog_reader, client):
     resp = client.get("/tables/mlb.lahman/batting/schema")
     assert resp.status_code == 200
     body = resp.json()
@@ -56,13 +56,13 @@ def test_schema_lists_columns_with_names_and_types(client):
     ]
 
 
-def test_missing_table_is_404(client):
+def test_missing_table_is_404(catalog_reader, client):
     resp = client.get("/tables/mlb.lahman/missing/schema")
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Table not found: mlb.lahman.missing"
 
 
-def test_storage_error_is_not_reported_as_missing_and_does_not_leak(client):
+def test_storage_error_is_not_reported_as_missing_and_does_not_leak(catalog_reader, client):
     resp = client.get("/tables/mlb.lahman/broken/schema")
     assert resp.status_code == 500
     assert "secret" not in resp.text
