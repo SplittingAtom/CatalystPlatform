@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, cn } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal } from "@catalyst/ui";
 import { SquareTerminal, X } from "lucide-react";
 import { inspectStatus, startInspect, stopInspect } from "@/lib/api";
 import { bffWsUrl, getFreshToken } from "@/lib/session";
@@ -47,6 +47,7 @@ export function InspectTerminalModal({ namespace, workload, onClose }:
         term.loadAddon(fit);
         term.open(termRef.current);
         fit.fit();
+        term.focus();
         setPhase("ready");
 
         // Fresh token BEFORE opening the socket — compute validates the first
@@ -88,34 +89,31 @@ export function InspectTerminalModal({ namespace, workload, onClose }:
   }, [namespace]);
 
   return (
-    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}
-      onClick={onClose}>
-      <div className={cn(DIALOG_SURFACE, "w-full max-w-4xl flex flex-col")}
-        style={{ height: "72vh" }} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between border-b px-4 py-2">
-          <h2 className="text-sm font-semibold flex items-center gap-2">
-            <SquareTerminal className="h-4 w-4 text-primary" /> Inspect volume —{" "}
-            <span className="font-mono">{workload}</span>
-          </h2>
-          <button onClick={onClose} className="p-1 rounded hover:bg-secondary" title="Close (stops the container)">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="flex-1 min-h-0 relative bg-[#0b0e14] overflow-hidden">
-          <div ref={termRef} className="h-full w-full p-1" />
-          {phase !== "ready" && (
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              {phase === "error"
-                ? <p className="text-sm text-status-error px-6 text-center">{err}</p>
-                : <p className="text-sm text-muted-foreground">Starting inspector container on the volume…</p>}
-            </div>
-          )}
-        </div>
-        <div className="border-t px-4 py-1.5 text-xs text-muted-foreground">
-          git is installed — <span className="font-mono">git add/commit/push</span> to recover project files.
-          The container auto-stops when you close this and after 1h.
-        </div>
+    <Modal onClose={onClose} closeOnOutsideClick className="max-w-4xl flex flex-col"
+        style={{ height: "72vh" }}>
+      <div className="flex items-center justify-between border-b px-4 py-2">
+        <DialogTitle className="text-sm flex items-center gap-2">
+          <SquareTerminal className="h-4 w-4 text-primary" /> Inspect volume —{" "}
+          <span className="font-mono">{workload}</span>
+        </DialogTitle>
+        <DialogClose className="p-1 rounded hover:bg-secondary" title="Close (stops the container)" aria-label="Close">
+          <X className="h-4 w-4" />
+        </DialogClose>
       </div>
-    </div>
+      <div className="flex-1 min-h-0 relative bg-[#0b0e14] overflow-hidden">
+        <div ref={termRef} data-escape-passthrough className="h-full w-full p-1" />
+        {phase !== "ready" && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            {phase === "error"
+              ? <p className="text-sm text-status-error px-6 text-center">{err}</p>
+              : <p className="text-sm text-muted-foreground">Starting inspector container on the volume…</p>}
+          </div>
+        )}
+      </div>
+      <div className="border-t px-4 py-1.5 text-xs text-muted-foreground">
+        git is installed — <span className="font-mono">git add/commit/push</span> to recover project files.
+        The container auto-stops when you close this and after 1h.
+      </div>
+    </Modal>
   );
 }

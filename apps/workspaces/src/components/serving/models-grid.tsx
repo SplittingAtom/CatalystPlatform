@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowUpCircle, Rocket, X } from "lucide-react";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, EmptyState, cn, useConfirm, useToast } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, EmptyState, useConfirm, useToast } from "@catalyst/ui";
 import {
   deleteServedModel, getServedModel, promoteDeployment,
   type ServedModel, type ServingVersion,
@@ -124,50 +124,48 @@ function PromoteDialog({ owner, repo, model, onClose, onDone }: {
   };
 
   return (
-    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
-      <div className={cn(DIALOG_SURFACE, "w-full max-w-md")}>
-        <div className="flex items-center gap-2 p-3 border-b">
-          <ArrowUpCircle className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Promote — {model.name}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="p-4 space-y-3 text-sm">
-          {error && (
-            <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-status-error whitespace-pre-wrap">
-              {error}
-            </div>
-          )}
-          {active != null && (
-            <p className="text-muted-foreground">Currently serving v{active}.</p>
-          )}
-          {versions === null ? (
-            <p className="text-muted-foreground">Loading versions…</p>
-          ) : candidates.length === 0 ? (
-            <p className="text-muted-foreground">
-              No other valid version to promote — register a new version from the model page.
-            </p>
-          ) : (
-            <div className="space-y-1.5">
-              {candidates.map((v) => (
-                <button key={v.id} onClick={() => setPicked(v.version)} aria-pressed={picked === v.version}
-                  className={"w-full flex items-center gap-2 rounded-md border px-3 py-2 text-left transition " +
-                    (picked === v.version ? "border-primary bg-primary/10" : "bg-background hover:bg-secondary")}>
-                  <span className="font-medium">v{v.version}</span>
-                  <span className="text-xs text-muted-foreground">{v.flavor} · {v.source}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        <div className="border-t p-3 flex justify-end">
-          <button onClick={promote} disabled={busy || picked == null}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-            <ArrowUpCircle className="h-4 w-4" /> {busy ? "Promoting…" : "Promote"}
-          </button>
-        </div>
+    <Modal onClose={onClose} className="max-w-md">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <ArrowUpCircle className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">Promote — {model.name}</DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close">
+          <X className="h-4 w-4" />
+        </DialogClose>
       </div>
-    </div>
+      <div className="p-4 space-y-3 text-sm">
+        {error && (
+          <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-status-error whitespace-pre-wrap">
+            {error}
+          </div>
+        )}
+        {active != null && (
+          <p className="text-muted-foreground">Currently serving v{active}.</p>
+        )}
+        {versions === null ? (
+          <p className="text-muted-foreground">Loading versions…</p>
+        ) : candidates.length === 0 ? (
+          <p className="text-muted-foreground">
+            No other valid version to promote — register a new version from the model page.
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            {candidates.map((v) => (
+              <button key={v.id} onClick={() => setPicked(v.version)} aria-pressed={picked === v.version}
+                className={"w-full flex items-center gap-2 rounded-md border px-3 py-2 text-left transition " +
+                  (picked === v.version ? "border-primary bg-primary/10" : "bg-background hover:bg-secondary")}>
+                <span className="font-medium">v{v.version}</span>
+                <span className="text-xs text-muted-foreground">{v.flavor} · {v.source}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="border-t p-3 flex justify-end">
+        <button onClick={promote} disabled={busy || picked == null}
+          className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
+          <ArrowUpCircle className="h-4 w-4" /> {busy ? "Promoting…" : "Promote"}
+        </button>
+      </div>
+    </Modal>
   );
 }

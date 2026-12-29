@@ -9,7 +9,7 @@ import {
   ArrowRight, Bot, Eye, FlaskConical, Plus, Power, PowerOff,
   Radio, Send, Trash2, Workflow, X, Filter,
 } from "lucide-react";
-import { Card, CardAction, CardContent, CardHeader, CardTitle, DIALOG_OVERLAY, EmptyState, StatusDot, useConfirm, useToast } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, DialogClose, DialogTitle, EmptyState, Modal, StatusDot, useConfirm, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
   armReaction, createReaction, deleteReaction, disarmReaction, dryRunReaction,
@@ -222,6 +222,7 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
   };
 
   const runDryRun = async () => {
+    if (dryRunning) return;
     if (!editingId) { toast.error("Save the reaction before dry-running it"); return; }
     setDryRunning(true);
     try {
@@ -371,8 +372,10 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
             className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
             {saving ? "Saving…" : editingId ? "Save changes" : "Create reaction"}
           </button>
-          <button onClick={runDryRun} disabled={dryRunning || !editingId}
-            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
+          {/* aria-disabled while running: a disabled button drops focus, so the
+              panel could not give it back on close. */}
+          <button onClick={runDryRun} disabled={!editingId} aria-disabled={dryRunning}
+            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50 aria-disabled:opacity-50">
             <FlaskConical className="h-3.5 w-3.5" /> {dryRunning ? "Running…" : "Dry-run"}
           </button>
           {!editingId && <span className="text-xs text-muted-foreground">save first to dry-run or arm</span>}
@@ -473,54 +476,52 @@ function ReactionList({ reactions, editingId, onSelect, onNew, onArm, onDisarm, 
 
 function DryRunDrawer({ result, onClose, onArm }: { result: DryRunResult; onClose: () => void; onArm: () => void }) {
   return (
-    <div className={DIALOG_OVERLAY} onClick={onClose}>
-      <div className="absolute inset-y-0 right-0 w-full max-w-lg bg-card border-l shadow-lg flex flex-col" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center gap-2 p-3 border-b">
-          <FlaskConical className="h-4 w-4 text-primary" />
-          <span className="font-semibold truncate">Dry run — {result.reaction_name}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <div className="p-4 space-y-3 overflow-y-auto flex-1">
-          <div className="rounded-md border p-3">
-            <div className="text-2xl font-semibold tabular-nums">{result.would_spawn}</div>
-            <div className="text-xs text-muted-foreground">would spawn (of {result.scanned} scanned)</div>
-          </div>
-          <p className="text-xs text-muted-foreground italic">
-            {result.note || "No agents were spawned — this is a preview against historical events."}
-          </p>
-          {result.matches.length === 0 ? (
-            <EmptyState icon={<FlaskConical />} title="No historical matches"
-              description="Nothing in the recent event log matched this reaction's filters." />
-          ) : (
-            <ul className="space-y-2">
-              {result.matches.map((m, i) => (
-                <li key={i} className="rounded-md border p-2.5 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-medium">{m.event_type}</span>
-                    <span className="text-muted-foreground">{m.stream}</span>
-                    <span className="ml-auto text-muted-foreground">{m.timestamp}</span>
-                  </div>
-                  <div className="text-xs text-muted-foreground font-mono truncate">{m.subject}</div>
-                  <div className="flex items-center gap-1 text-xs">
-                    {m.actor?.type === "agent" && <Bot className="h-3 w-3 text-primary" />}
-                    <span>{m.actor?.name}</span>
-                  </div>
-                  <pre className="rounded bg-background/50 border p-2 text-xs whitespace-pre-wrap break-words">{m.rendered_prompt}</pre>
-                  {m.missing_fields.length > 0 && (
-                    <p className="text-xs text-status-warning">missing: {m.missing_fields.join(", ")}</p>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div className="p-3 border-t">
-          <button onClick={onArm}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-            <Power className="h-3.5 w-3.5" /> Arm this Reaction
-          </button>
-        </div>
+    <Modal onClose={onClose} closeOnOutsideClick side="right" className="max-w-lg">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <FlaskConical className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal truncate">Dry run — {result.reaction_name}</DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
       </div>
-    </div>
+      <div className="p-4 space-y-3 overflow-y-auto flex-1">
+        <div className="rounded-md border p-3">
+          <div className="text-2xl font-semibold tabular-nums">{result.would_spawn}</div>
+          <div className="text-xs text-muted-foreground">would spawn (of {result.scanned} scanned)</div>
+        </div>
+        <p className="text-xs text-muted-foreground italic">
+          {result.note || "No agents were spawned — this is a preview against historical events."}
+        </p>
+        {result.matches.length === 0 ? (
+          <EmptyState icon={<FlaskConical />} title="No historical matches"
+            description="Nothing in the recent event log matched this reaction's filters." />
+        ) : (
+          <ul className="space-y-2">
+            {result.matches.map((m, i) => (
+              <li key={i} className="rounded-md border p-2.5 space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-medium">{m.event_type}</span>
+                  <span className="text-muted-foreground">{m.stream}</span>
+                  <span className="ml-auto text-muted-foreground">{m.timestamp}</span>
+                </div>
+                <div className="text-xs text-muted-foreground font-mono truncate">{m.subject}</div>
+                <div className="flex items-center gap-1 text-xs">
+                  {m.actor?.type === "agent" && <Bot className="h-3 w-3 text-primary" />}
+                  <span>{m.actor?.name}</span>
+                </div>
+                <pre className="rounded bg-background/50 border p-2 text-xs whitespace-pre-wrap break-words">{m.rendered_prompt}</pre>
+                {m.missing_fields.length > 0 && (
+                  <p className="text-xs text-status-warning">missing: {m.missing_fields.join(", ")}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className="p-3 border-t">
+        <button onClick={onArm}
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+          <Power className="h-3.5 w-3.5" /> Arm this Reaction
+        </button>
+      </div>
+    </Modal>
   );
 }

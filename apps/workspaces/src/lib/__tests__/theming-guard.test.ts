@@ -4,8 +4,8 @@ import path from "node:path";
 
 /**
  * Foundry panels must use the shared Catalyst surfaces from @catalyst/ui
- * (Card family / Tile for tiles, panels and panes; DIALOG_OVERLAY +
- * DIALOG_SURFACE for modals) so they look identical to the Data Lake.
+ * (Card family / Tile for tiles, panels and panes; Modal for
+ * modals) so they look identical to the Data Lake.
  * CAT-317 (migration) / CAT-318 (guard).
  */
 
@@ -70,7 +70,7 @@ function scan(predicate: (cls: string) => boolean): Hit[] {
 const report = (hits: Hit[]) => hits.map((h) => `${h.file}:${h.line}  ${h.text}`).join("\n");
 
 describe("Foundry uses the shared Catalyst surfaces", () => {
-  test("no hand-rolled `rounded-lg border bg-card` panels (use Card / Tile / DIALOG_SURFACE)", () => {
+  test("no hand-rolled `rounded-lg border bg-card` panels (use Card / Tile / Modal)", () => {
     const hits = scan(isHandRolledPanel);
     expect(hits, `\n${report(hits)}\n`).toEqual([]);
   });
@@ -80,7 +80,7 @@ describe("Foundry uses the shared Catalyst surfaces", () => {
     expect(hits, `\n${report(hits)}\n`).toEqual([]);
   });
 
-  test("no hand-rolled modal overlays (use DIALOG_OVERLAY)", () => {
+  test("no hand-rolled modal overlays (use Modal)", () => {
     const hits = scan((cls) => tokens(cls).has("bg-black/50"));
     expect(hits, `\n${report(hits)}\n`).toEqual([]);
   });
@@ -99,6 +99,22 @@ describe("Foundry uses the shared Catalyst surfaces", () => {
 });
 
 describe("Foundry uses the shared dialogs (CAT-380)", () => {
+  test("no modal built from the overlay class strings (use Modal, CAT-402)", () => {
+    const hits = sourceFiles(SRC)
+      .filter((abs) => /DIALOG_(?:OVERLAY|SURFACE)|["` ]fixed inset-0/.test(readFileSync(abs, "utf8")))
+      .map((abs) => path.relative(SRC, abs));
+    expect(hits).toEqual([]);
+  });
+
+  test("every Modal has a DialogTitle, which names it for screen readers", () => {
+    const missing = sourceFiles(SRC).filter((abs) => {
+      const src = readFileSync(abs, "utf8");
+      const count = (re: RegExp) => src.match(re)?.length ?? 0;
+      return count(/<Modal[\s>]/g) !== count(/<DialogTitle[\s>]/g);
+    });
+    expect(missing.map((abs) => path.relative(SRC, abs))).toEqual([]);
+  });
+
   test("no window.confirm / prompt / alert (use useConfirm / usePrompt / useToast)", () => {
     const hits = sourceFiles(SRC).flatMap((abs) =>
       [...readFileSync(abs, "utf8").matchAll(/\b(?:window|globalThis)\.(?:confirm|prompt|alert)\s*\(/g)]

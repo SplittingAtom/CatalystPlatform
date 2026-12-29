@@ -20,9 +20,10 @@ Spec: Hadron WS "Design System — Tokens & Theming Across the Catalyst Family"
 | `EmptyState` | Icon/title/description/action empty placeholder. |
 | `StatusDot` | Semantic status indicator (`success/warning/error/info/neutral`, optional pulse) using the `status.*` tokens. |
 | `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter` | The Catalyst panel surface (shadcn Card, Rehoboam hover-glow). Use for every tile, panel and pane in both apps; Catalyst's `@/components/ui/card` re-exports these. `CARD_HOVER` is the hover class string for custom surfaces. |
-| `Dialog`, `AlertDialog` and their parts (`DialogContent`, `AlertDialogContent`, `DialogTitle`, `DialogDescription`, `DialogFooter`, `DialogClose`) | Accessible dialogs on [Base UI](https://base-ui.com): focus trap, Escape, focus return, enter and exit transitions. Use these for new modals. |
+| `Dialog`, `AlertDialog` and their parts (`DialogContent`, `AlertDialogContent`, `DialogTitle`, `DialogDescription`, `DialogFooter`, `DialogClose`) | Accessible dialogs on [Base UI](https://base-ui.com): focus trap, Escape, focus return, enter and exit transitions. For small dialogs with a trigger or an open state. |
+| `Modal` | The modal for page-level tasks: mount to open, unmount to close. Escape and focus handling, an optional `guard` question before losing unsaved work, and a `side="right"` panel. Needs `ConfirmProvider`. |
 | `ConfirmProvider`, `useConfirm`, `usePrompt` | Promise-based, themed replacements for `window.confirm` / `window.prompt`. Mount the provider once at the app root. |
-| `DIALOG_OVERLAY`, `DIALOG_SURFACE` | Class strings for the remaining hand-built modals (prefer `Dialog`), matching Catalyst's Radix `DialogOverlay` / `DialogContent` (blurred backdrop; card surface with a static glow, no hover). Compose with `cn()`. |
+| `DIALOG_OVERLAY`, `DIALOG_SURFACE` | The class strings behind these dialogs (use `Modal` or `Dialog`, not the strings), matching Catalyst's Radix `DialogOverlay` / `DialogContent` (blurred backdrop; card surface with a static glow, no hover). Compose with `cn()`. |
 | `Tile` | Metric tile chrome for dashboards and landing-page cluster tiles (Card surface and hover, tighter padding). |
 | `DataTable` | Lightweight typed table (columns/rows/rowKey, optional row click and empty slot). |
 | `cn` | clsx + tailwind-merge class combiner. |

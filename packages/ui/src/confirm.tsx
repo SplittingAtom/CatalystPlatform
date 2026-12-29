@@ -60,6 +60,8 @@ interface DialogApi {
   confirm: (options: ConfirmOptions) => { id: number; result: Promise<boolean> };
   prompt: (options: PromptOptions) => { id: number; result: Promise<string | null> };
   cancel: (id: number) => void;
+  /** Whether a question is open, or was closed by this very event. */
+  owns: (event: Event) => boolean;
 }
 
 const ConfirmCtx = createContext<DialogApi | null>(null);
@@ -80,6 +82,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const pending = useRef<Request | null>(null);
   const seq = useRef(0);
+  const closedBy = useRef<Event | null>(null);
 
   const cancelPending = useCallback(() => {
     const req = pending.current;
@@ -109,11 +112,13 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         cancelPending();
         setOpen(false);
       },
+      owns: (event) => pending.current !== null || closedBy.current === event,
     };
   }, [cancelPending]);
 
-  const onOpenChange = (next: boolean) => {
+  const onOpenChange = (next: boolean, details: { event: Event }) => {
     if (next) return;
+    closedBy.current = details.event;
     cancelPending();
     setOpen(false);
   };
@@ -213,6 +218,12 @@ function PromptBody({ options, onAccept }: { options: PromptOptions; onAccept: (
       </form>
     </DialogContent>
   );
+}
+
+/** For Modal: true while a question sits on top, so a key press is not for the modal. */
+export function useQuestionOwnsEvent(): (event: Event) => boolean {
+  const api = useContext(ConfirmCtx);
+  return useCallback((event) => api?.owns(event) ?? false, [api]);
 }
 
 /** Cancels this component's open request when it unmounts (e.g. on navigation). */

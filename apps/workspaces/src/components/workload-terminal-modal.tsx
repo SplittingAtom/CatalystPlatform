@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Search, SquareTerminal, X } from "lucide-react";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, readTheme } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, readTheme } from "@catalyst/ui";
 import { getTerminalTheme } from "@catalyst/tokens/xterm";
 import { bffWsUrl, getFreshToken } from "@/lib/session";
 import { foundrySplash } from "@/lib/terminal-art";
@@ -17,6 +17,7 @@ export function WorkloadTerminalModal({ workload, onClose }: {
 }) {
   const termRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<{ next: (q: string) => void; prev: (q: string) => void } | null>(null);
+  const focusTerminal = useRef<(() => void) | null>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"connecting" | "ready" | "closed" | "error">("connecting");
   const [err, setErr] = useState<string | null>(null);
@@ -69,6 +70,7 @@ export function WorkloadTerminalModal({ workload, onClose }: {
         } catch { /* no GPU/canvas — the DOM renderer still works */ }
         fit.fit();
         term.focus();
+        focusTerminal.current = () => term.focus();
 
         searchRef.current = {
           next: (q) => { if (q) search.findNext(q); },
@@ -120,6 +122,12 @@ export function WorkloadTerminalModal({ workload, onClose }: {
     return () => { cancelled = true; cleanup?.(); };
   }, [workload]);
 
+  // Escape leaves the search box for the shell; it must not end the session.
+  const onSearchEscape = (e: React.KeyboardEvent) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    focusTerminal.current?.();
+  };
   const onSearchKey = (e: React.KeyboardEvent) => {
     if (e.key !== "Enter") return;
     if (e.shiftKey) searchRef.current?.prev(query);
@@ -127,48 +135,45 @@ export function WorkloadTerminalModal({ workload, onClose }: {
   };
 
   return (
-    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}
-      onClick={onClose}>
-      <div className={cn(DIALOG_SURFACE, "w-full max-w-5xl flex flex-col")}
-        style={{ height: "78vh" }} onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center gap-3 border-b px-4 py-2">
-          <h2 className="text-sm font-semibold flex items-center gap-2 min-w-0">
-            <SquareTerminal className="h-4 w-4 text-primary shrink-0" /> Terminal —{" "}
-            <span className="font-mono truncate">{workload.name}</span>
-          </h2>
-          <StatusPill status={status} />
-          <div className="ml-auto flex items-center gap-2">
-            <div className="flex items-center gap-1 rounded-md border px-2 py-1">
-              <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={onSearchKey} placeholder="Search output…"
-                className="bg-transparent text-xs outline-none w-36" />
-              <button onClick={() => searchRef.current?.prev(query)} aria-label="Previous match"
-                className="p-0.5 rounded hover:bg-secondary">
-                <ChevronUp className="h-3.5 w-3.5" />
-              </button>
-              <button onClick={() => searchRef.current?.next(query)} aria-label="Next match"
-                className="p-0.5 rounded hover:bg-secondary">
-                <ChevronDown className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <button onClick={onClose} className="p-1 rounded hover:bg-secondary"
-              aria-label="Close terminal">
-              <X className="h-4 w-4" />
+    <Modal onClose={onClose} closeOnOutsideClick className="max-w-5xl flex flex-col"
+        style={{ height: "78vh" }}>
+      <div className="flex items-center gap-3 border-b px-4 py-2">
+        <DialogTitle className="text-sm flex items-center gap-2 min-w-0">
+          <SquareTerminal className="h-4 w-4 text-primary shrink-0" /> Terminal —{" "}
+          <span className="font-mono truncate">{workload.name}</span>
+        </DialogTitle>
+        <StatusPill status={status} />
+        <div className="ml-auto flex items-center gap-2">
+          <div onKeyDown={onSearchEscape} className="flex items-center gap-1 rounded-md border px-2 py-1">
+            <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <input aria-label="Search output" value={query} onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={onSearchKey} placeholder="Search output…"
+              className="bg-transparent text-xs outline-none w-36" />
+            <button onClick={() => searchRef.current?.prev(query)} aria-label="Previous match"
+              className="p-0.5 rounded hover:bg-secondary">
+              <ChevronUp className="h-3.5 w-3.5" />
+            </button>
+            <button onClick={() => searchRef.current?.next(query)} aria-label="Next match"
+              className="p-0.5 rounded hover:bg-secondary">
+              <ChevronDown className="h-3.5 w-3.5" />
             </button>
           </div>
-        </div>
-        <div className="flex-1 min-h-0 relative overflow-hidden rounded-b-lg"
-          style={{ background: theme.background }}>
-          <div ref={termRef} className="h-full w-full p-2" />
-          {status === "error" && (
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <p className="text-sm text-status-error px-6 text-center">{err}</p>
-            </div>
-          )}
+          <DialogClose className="p-1 rounded hover:bg-secondary"
+            aria-label="Close terminal">
+            <X className="h-4 w-4" />
+          </DialogClose>
         </div>
       </div>
-    </div>
+      <div className="flex-1 min-h-0 relative overflow-hidden rounded-b-lg"
+        style={{ background: theme.background }}>
+        <div ref={termRef} data-escape-passthrough className="h-full w-full p-2" />
+        {status === "error" && (
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <p className="text-sm text-status-error px-6 text-center">{err}</p>
+          </div>
+        )}
+      </div>
+    </Modal>
   );
 }
 
