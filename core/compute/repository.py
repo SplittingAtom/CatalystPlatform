@@ -20,6 +20,11 @@ from uuid import UUID
 import psycopg2
 
 from core.base_repository import BaseRepository
+from core.user_api_keys_repository import (
+    INSTANCE_KEY_DESCRIPTION,
+    LAKE_KEY_RENEW_EVERY_HOURS,
+    LAKE_KEY_TTL_HOURS,
+)
 from models.compute import (
     ComputeBuild,
     ComputeBuildStatus,
@@ -440,6 +445,55 @@ class ComputeRepository(BaseRepository):
                 "UPDATE compute_workspaces SET lake_key_id = %s WHERE id = %s",
                 (str(key_id) if key_id is not None else None, str(workspace_id)),
             )
+
+    def renew_lake_keys(self) -> int:
+        """Push out the expiry of every running Runtime's lake key; returns how
+        many were renewed (CAT-381).
+
+        One statement, so it cannot bring back a revoked key: ``is_active`` is
+        checked on the locked row, and a key revoked by a person, a password
+        change, a stop or a delete stays revoked. A key that merely lapsed (the
+        reconciler was down) is renewed. Each key is written about once a day."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE public.user_api_keys k
+                SET expires_at = NOW() + make_interval(hours => %s), updated_at = NOW()
+                FROM compute_workspaces w
+                WHERE w.lake_key_id = k.id
+                  AND w.status::text IN ('ready', 'paused')
+                  AND k.is_active
+                  AND k.description = %s
+                  AND k.expires_at < NOW() + make_interval(hours => %s)
+                """,
+                (LAKE_KEY_TTL_HOURS, INSTANCE_KEY_DESCRIPTION,
+                 LAKE_KEY_TTL_HOURS - LAKE_KEY_RENEW_EVERY_HOURS),
+            )
+            return cursor.rowcount
+
+    def count_unusable_lake_keys(self) -> dict[str, int]:
+        """Running Runtimes that cannot sign in to the lake, by reason:
+        ``expired``, ``revoked`` or ``missing`` (the mint failed). Model servers
+        and headless agents hold no lake key by design and are left out."""
+        counts = {"expired": 0, "revoked": 0, "missing": 0}
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT CASE WHEN k.id IS NULL THEN 'missing'
+                            WHEN NOT k.is_active THEN 'revoked'
+                            ELSE 'expired' END AS reason, COUNT(*) AS c
+                FROM compute_workspaces w
+                LEFT JOIN public.user_api_keys k ON k.id = w.lake_key_id
+                WHERE w.status::text IN ('ready', 'paused')
+                  AND w.type::text <> 'model'
+                  AND w.headless_service_account_id IS NULL
+                  AND (k.id IS NULL OR NOT k.is_active OR k.expires_at < NOW())
+                GROUP BY 1
+                """
+            )
+            for row in cursor.fetchall():
+                counts[row["reason"]] = int(row["c"])
+        return counts
 
     def update_workspace_model_key(
         self, workspace_id: UUID, key_id: "str | UUID | None"

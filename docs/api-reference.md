@@ -140,7 +140,7 @@ Get workload audit logs (admin only).
 ```
 
 ### GET /storage
-Get S3 storage size and object count for the default bucket.
+Get S3 storage size and object count for the default bucket. Needs a signed-in caller.
 
 **Response:**
 ```json
@@ -157,7 +157,7 @@ Get S3 storage size and object count for the default bucket.
 ```
 
 ### GET /storage/breakdown
-Get storage breakdown by bucket.
+Get storage breakdown by bucket. Needs a signed-in caller.
 
 **Response:**
 ```json
@@ -419,6 +419,10 @@ Get current user info.
   "is_active": true
 }
 ```
+
+### GET /auth/directory/people/{id}, /auth/directory/people, /auth/directory/groups
+Read-only directory for service accounts holding `directory:read`: a person's status and groups, and search by name.
+See [the contract](external-integration/service-directory.md).
 
 ### GET /auth/users
 List all users (admin only).
@@ -1702,7 +1706,7 @@ Create Table As Select - Execute a SQL query and save results to an Iceberg tabl
 | Mode | Behavior |
 |------|----------|
 | `create` | Creates new table (fails if exists) |
-| `replace` | Drops existing table, creates new with query results |
+| `replace` | Replaces the table with the query results in one step; if it fails, the existing table is kept. Snapshot history is not carried over |
 | `append` | Adds rows to existing table (fails if not exists) |
 
 **Table Name Format:**
@@ -1734,6 +1738,7 @@ Create Table As Select - Execute a SQL query and save results to an Iceberg tabl
 | 400 | Table exists (create mode) |
 | 400 | Table not found (append mode) |
 | 400 | Query returned no rows |
+| 400 | Query returns more than `CTAS_MAX_ROWS` rows (default 1,000,000). Nothing is written, and `replace` keeps the existing table |
 | 400 | SQL execution error |
 | 500 | Internal server error |
 
@@ -3030,6 +3035,8 @@ The `GET .../tables/{table}` endpoint is critical for Rust Flight integration. I
 ## Configuration (V2)
 
 Database-backed configuration with version history and feature flags. See [Configuration Guide](./configuration.md) for full details.
+
+**Permission:** `configurations:reader` to read, `configurations:contributor` to change, super admin for flags that switch a security control. One flag by key is readable by anyone signed in.
 
 ### Configuration CRUD
 

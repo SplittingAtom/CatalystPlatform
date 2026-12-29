@@ -53,9 +53,10 @@ sudo kubectl exec -it supabase-db-0 -n catalyst -- psql -U supabase -d supabase
 When code changes are pushed:
 
 ```bash
-# On compute1, sync source and rebuild
+# rsync the source from the dev machine to compute5 (the build host), then
+# build and push ON COMPUTE5; run the kubectl lines ON COMPUTE1.
+ssh claude@compute5.atom.splittingatom.io
 cd ~/catalyst-src
-# rsync from dev machine, then:
 
 sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
@@ -84,6 +85,8 @@ sudo kubectl rollout restart deployment/ui -n catalyst
 ## Database Operations
 
 ### Backup
+
+A CronJob backs up every database nightly: `docs/operations/database-backups.md`. By hand:
 
 ```bash
 # Iceberg catalog DB
@@ -126,17 +129,44 @@ VALUES ('$USER_ID', 'user@example.com', 'Display Name', false);
 
 ## Secret Rotation
 
-```bash
-# Update a secret value
-sudo kubectl create secret generic catalyst-secrets -n catalyst \
-  --from-literal=POSTGRES_PASSWORD='new-password' \
-  --from-literal=SUPABASE_DB_PASSWORD='existing' \
-  ... \
-  --dry-run=client -o yaml | sudo kubectl apply -f -
+Change one entry of `catalyst-secrets` with a patch. Re-creating the whole secret with
+`create secret ... | apply` removes every entry you leave out.
 
-# Restart affected services
-sudo kubectl rollout restart deployment/api deployment/scheduler-worker -n catalyst
+A service reads its secrets when it starts, so restart everything that uses the entry. To list
+what uses `POSTGRES_PASSWORD`:
+
+```bash
+sudo kubectl get deploy,sts -n catalyst -o json | jq -r '.items[]
+  | select([.spec.template.spec.containers[].env[]?.valueFrom.secretKeyRef.key] | index("POSTGRES_PASSWORD"))
+  | "\(.kind)/\(.metadata.name)"'
 ```
+
+### Catalog database password (`POSTGRES_PASSWORD`)
+
+Postgres takes this value from the environment only when it creates its data directory. Later the
+password has to be changed in Postgres too. Run on compute1. Nothing here prints the password or
+puts it in a command's arguments:
+
+```bash
+NEW=$(openssl rand -base64 64 | tr -dc 'A-Za-z0-9' | head -c 32)   # letters and digits: it goes in a URL
+
+printf '{"data":{"POSTGRES_PASSWORD":"%s"}}' "$(printf %s "$NEW" | base64 -w0)" |
+  sudo kubectl patch secret catalyst-secrets -n catalyst --type merge --patch-file /dev/stdin
+
+printf "SET log_min_error_statement=panic; ALTER ROLE catalyst PASSWORD '%s';\n" "$NEW" |
+  sudo kubectl exec -i postgres-0 -n catalyst -- psql -v ON_ERROR_STOP=1 -U catalyst -d iceberg_catalog -q
+unset NEW
+
+sudo kubectl rollout restart -n catalyst deployment/api deployment/scheduler-worker \
+  deployment/compute deployment/duckdb-query deployment/serving deployment/postgres-exporter-catalog
+```
+
+Between the second command and the end of the restarts, open connections keep working and new ones
+fail (39 seconds on 2026-12-29). `postgres` itself does not restart. If it goes wrong, set the
+password again: Postgres accepts local connections inside its pod without one.
+
+The secret's `kubectl.kubernetes.io/last-applied-configuration` annotation keeps the old value until
+it is updated as well.
 
 ## Updating the TLS Certificate
 
@@ -149,6 +179,11 @@ sudo kubectl get secret wildcard-atom-splittingatom-io-tls -n kube-system -o yam
   | grep -v 'resourceVersion\|uid\|creationTimestamp\|kubectl.kubernetes.io' \
   | sudo kubectl apply -f -
 ```
+
+Foundry Runtimes hold copies of `wildcard-atom-tls` and `app-foundry-wildcard-tls` in their own
+namespaces. The compute reconciler updates them within about a minute when the original in `catalyst`
+changes; no restart is needed (CAT-407). The metric `catalyst_compute_tls_copy_expiry_timestamp_seconds`
+shows the first copy to expire, and `RuntimeCertificateExpiring` fires at 14 days.
 
 ## Ingress Client IP (Traefik)
 

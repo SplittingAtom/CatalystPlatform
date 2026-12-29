@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { Bridge } from "../bridge";
-import { Grid } from "../Grid";
 import { Icon } from "../icons";
-import { DEFAULT_ENGINE, ENGINE_LABELS, MAX_SQL_LENGTH, TYPING_PUBLISH_MS, engineOf, engineTool, queryContextFor, queryResultOf, sendToChatText, type Engine, type Opened, type RunState } from "./model";
+import { EngineToggle } from "./EngineToggle";
+import type { ChartConfig } from "./chart";
+import { Results, type View } from "./Results";
+import { DEFAULT_ENGINE, MAX_SQL_LENGTH, TYPING_PUBLISH_MS, engineTool, queryContextFor, queryResultOf, sendToChatText, type Engine, type Opened, type RunState } from "./model";
 
 /** Something the host handed the app: a tool result or a re-filled tool input. */
 export interface Incoming {
@@ -16,8 +18,9 @@ interface Props {
 }
 
 /**
- * Lake Query (CAT-242): a SQL editor over query_sql_readonly (DuckDB) or
- * query_sql_datafusion (DataFusion) with a results grid. The host can pre-fill it (open_lake_query sql) and re-fill it
+ * Lake Query (CAT-242, CAT-296): a SQL editor over query_sql_readonly (DuckDB)
+ * or query_sql_datafusion (DataFusion) with a sortable, filterable results
+ * table that flips to a chart. The host can pre-fill it (open_lake_query sql) and re-fill it
  * (tool-input notifications); every run publishes model context.
  */
 export function Query({ bridge, incoming }: Props) {
@@ -27,6 +30,12 @@ export function Query({ bridge, incoming }: Props) {
   const [fullscreen, setFullscreen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef(0); // the run whose answer may still land
+  const resultKey = useRef(0); // a fresh Results (sort, filters) per result
+  // What outlives a result: the engine that produced it (the toggle may move on),
+  // the Table | Chart choice and the last chart settings (CAT-296 review).
+  const [ranOn, setRanOn] = useState<Engine>(DEFAULT_ENGINE);
+  const [view, setView] = useState<View>("table");
+  const lastChart = useRef<ChartConfig | null>(null);
   const engineRef = useRef<Engine>(DEFAULT_ENGINE);
   engineRef.current = engine;
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -46,6 +55,10 @@ export function Query({ bridge, incoming }: Props) {
     const { sql: opened, result, error } = incoming.opened;
     const on = incoming.opened.engine ?? engineRef.current;
     setEngine(on);
+    if (result) {
+      resultKey.current++;
+      setRanOn(on);
+    }
     const next: RunState = result ? { state: "ready", sql: opened, result } : error ? { state: "error", sql: opened, error } : { state: "idle" };
     setRun(next);
     publish(next, opened, on);
@@ -70,9 +83,15 @@ export function Query({ bridge, incoming }: Props) {
     }
     const id = ++latest.current;
     setRun({ state: "running", sql: text });
+    const started = performance.now();
     const r = await bridge.callTool<unknown>(engineTool(engine), { sql: text });
     if (latest.current !== id) return; // superseded
-    const next: RunState = r.ok ? { state: "ready", sql: text, result: queryResultOf(r.value) } : { state: "error", sql: text, error: r.error };
+    const totalMs = performance.now() - started;
+    if (r.ok) {
+      resultKey.current++;
+      setRanOn(engine);
+    }
+    const next: RunState = r.ok ? { state: "ready", sql: text, result: { ...queryResultOf(r.value), totalMs } } : { state: "error", sql: text, error: r.error };
     setRun(next);
     publish(next, sql, engine);
   }, [sql, engine, run.state, bridge, publish]);
@@ -87,8 +106,7 @@ export function Query({ bridge, incoming }: Props) {
   }, [publish, engine]);
 
   const changeEngine = useCallback(
-    (value: string) => {
-      const on = engineOf(value);
+    (on: Engine) => {
       setEngine(on);
       publish(run, sql, on);
     },
@@ -134,41 +152,25 @@ export function Query({ bridge, incoming }: Props) {
         <textarea ref={textarea} value={sql} spellcheck={false} aria-label="SQL" placeholder="SELECT * FROM catalog.namespace.table LIMIT 100"
           onInput={(e) => { typed.current = true; setSql((e.target as HTMLTextAreaElement).value); }} onKeyDown={onKeyDown} disabled={running} />
         <div class="actions">
-          <button type="button" class="primary" onClick={() => void execute()} disabled={running || sql.trim() === ""} title="Run (Ctrl/Cmd+Enter)">
-            <Icon name="play" title="Run" /> {running ? "Running…" : "Run"}
-          </button>
           <button type="button" class="ghost" onClick={clear} title="Clear the editor and results (a running query is discarded)">Clear</button>
           <button type="button" class="ghost" onClick={() => void sendToChat()} disabled={sql.trim() === ""} title="Send the SQL to the chat">
             <Icon name="chat" title="Send to chat" /> Send to chat
           </button>
-          <label class="engine muted small" title="DataFusion handles large joins and aggregations; DuckDB is the default">
-            Engine{" "}
-            <select aria-label="Engine" value={engine} disabled={running} onChange={(e) => changeEngine((e.target as HTMLSelectElement).value)}>
-              {(Object.keys(ENGINE_LABELS) as Engine[]).map((k) => (
-                <option key={k} value={k}>{ENGINE_LABELS[k]}</option>
-              ))}
-            </select>
-          </label>
-          <span class="hint muted small">Ctrl/Cmd+Enter runs one SELECT</span>
+          <span class="hint muted small">Ctrl/Cmd+Enter executes one SELECT</span>
+          <EngineToggle engine={engine} disabled={running} onChange={changeEngine} />
+          <button type="button" class="primary execute" onClick={() => void execute()} disabled={running || sql.trim() === ""} title="Execute (Ctrl/Cmd+Enter)">
+            <Icon name="play" title="Execute" /> {running ? "Executing…" : "Execute"}
+          </button>
         </div>
       </section>
-      <section class="results" aria-live="polite">
+      <section class="results">
         {notice && <p class="muted small" role="status">{notice}</p>}
-        {run.state === "idle" && <p class="muted">Write a SELECT and run it. Results show the first 200 rows.</p>}
-        {run.state === "running" && <p class="muted">Running…</p>}
+        {run.state === "idle" && <p class="muted">Write a SELECT and execute it. Up to 1,000 rows load; sort, filter and chart them here.</p>}
+        {run.state === "running" && <p class="muted" role="status">Running…</p>}
         {run.state === "error" && <p class="error" role="alert">{run.error}</p>}
         {run.state === "ready" && (
-          <>
-            <p class="meta muted small">
-              <span>{run.result.schema.length} columns</span>
-              {run.result.elapsedMs !== undefined && <span>{Math.round(run.result.elapsedMs)} ms</span>}
-              <span>{ENGINE_LABELS[engine]}</span>
-            </p>
-            {run.result.truncated && (
-              <p class="muted small" role="status">More rows matched than the engine returned. Add a LIMIT or aggregate.</p>
-            )}
-            <Grid result={run.result} total={run.result.total} />
-          </>
+          <Results key={resultKey.current} result={run.result} engine={ranOn} view={view} onView={setView}
+            initialChart={lastChart.current} onChart={(c) => (lastChart.current = c)} />
         )}
       </section>
     </div>

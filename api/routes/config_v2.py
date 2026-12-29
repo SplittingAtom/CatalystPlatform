@@ -4,8 +4,14 @@ import logging
 import os
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from api.middleware.permissions import (
+    require_auth,
+    require_contributor,
+    require_reader,
+    require_super_admin,
+)
 from config.settings import (
     get_app_db_uri,
     get_hybrid_loader,
@@ -37,6 +43,34 @@ router = APIRouter(prefix="/config/v2", tags=["Configuration V2"])
 # cached). When that flag is written here, notify the cache so enabling takes
 # effect on the next request; disabling stays TTL-delayed (the safe direction).
 AUTH_ENABLED_FLAG_KEY = "auth_enabled"
+
+# Who may do what. The auth middleware only establishes who is calling, so
+# every route names its guard; test_config_route_guards.py fails for one that
+# does not.
+READ = [Depends(require_reader("configurations"))]
+WRITE = [Depends(require_contributor("configurations"))]
+# Pages read a single flag as an ordinary user to decide what to show.
+SIGNED_IN = [Depends(require_auth)]
+
+# Flags that switch a security control. "configurations" is a grant for
+# managing settings, not for lifting everybody's access checks.
+SECURITY_FLAGS = frozenset({
+    AUTH_ENABLED_FLAG_KEY,
+    "dev_super_admin_bypass",
+    "data_policies",
+    "query_engine_gbac_enforced",
+    "route_permissions_enforced",
+    "mcp_sign_in_enabled",
+    "mcp_dynamic_registration_enabled",
+})
+
+MASK = "********"
+
+
+def _require_flag_writer(key: str, request: Request) -> None:
+    """Take a super admin for a flag that switches a security control."""
+    if key in SECURITY_FLAGS:
+        require_super_admin(request)
 
 
 def _invalidate_auth_flag_cache(flag: FeatureFlag) -> None:
@@ -89,7 +123,7 @@ def _mask_secret_value(config: ConfigItem) -> ConfigItem:
         return ConfigItem(
             id=config.id,
             config_key=config.config_key,
-            config_value="********",
+            config_value=MASK,
             environment=config.environment,
             version=config.version,
             description=config.description,
@@ -100,12 +134,23 @@ def _mask_secret_value(config: ConfigItem) -> ConfigItem:
     return config
 
 
+def _mask_history(items: list[ConfigHistoryItem], secret_keys: set[str]) -> list[ConfigHistoryItem]:
+    """Mask both values of the entries that belong to a secret item."""
+    return [
+        i.model_copy(update={
+            "config_value": MASK,
+            "previous_value": None if i.previous_value is None else MASK,
+        }) if i.config_key in secret_keys else i
+        for i in items
+    ]
+
+
 # ============================================================================
 # Static Routes (must come BEFORE path parameter routes)
 # ============================================================================
 
 
-@router.get("", response_model=ConfigListResponse)
+@router.get("", response_model=ConfigListResponse, dependencies=READ)
 def list_configs(environment: str = Query("production", description="Environment to list configs for")):
     """List all configurations for an environment."""
     try:
@@ -118,7 +163,7 @@ def list_configs(environment: str = Query("production", description="Environment
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/status", response_model=ConfigStatus)
+@router.get("/status", response_model=ConfigStatus, dependencies=READ)
 def get_config_status():
     """Get configuration system status."""
     try:
@@ -148,7 +193,7 @@ def get_config_status():
         )
 
 
-@router.get("/status/sources")
+@router.get("/status/sources", dependencies=READ)
 def get_config_sources():
     """
     Get all configuration values with their sources.
@@ -202,7 +247,7 @@ def get_config_sources():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/reload", response_model=ReloadResponse)
+@router.post("/reload", response_model=ReloadResponse, dependencies=WRITE)
 def reload_config(key: Optional[str] = Query(None, description="Specific key to reload, or all if not specified")):
     """Reload configuration cache."""
     global _config_cache
@@ -237,7 +282,7 @@ def reload_config(key: Optional[str] = Query(None, description="Specific key to 
 # ============================================================================
 
 
-@router.get("/flags", response_model=FeatureFlagListResponse)
+@router.get("/flags", response_model=FeatureFlagListResponse, dependencies=READ)
 def list_feature_flags():
     """List all feature flags."""
     try:
@@ -249,9 +294,10 @@ def list_feature_flags():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/flags", response_model=FeatureFlag, status_code=201)
+@router.post("/flags", response_model=FeatureFlag, status_code=201, dependencies=WRITE)
 def create_feature_flag(flag: FeatureFlagCreate, request: Request):
     """Create a new feature flag."""
+    _require_flag_writer(flag.flag_key, request)
     try:
         repo = get_repository()
 
@@ -269,7 +315,7 @@ def create_feature_flag(flag: FeatureFlagCreate, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/flags/{key}", response_model=FeatureFlag)
+@router.get("/flags/{key}", response_model=FeatureFlag, dependencies=SIGNED_IN)
 def get_feature_flag(key: str):
     """Get a feature flag by key."""
     try:
@@ -285,9 +331,10 @@ def get_feature_flag(key: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/flags/{key}", response_model=FeatureFlag)
+@router.put("/flags/{key}", response_model=FeatureFlag, dependencies=WRITE)
 def update_feature_flag(key: str, update: FeatureFlagUpdate, request: Request):
     """Update a feature flag."""
+    _require_flag_writer(key, request)
     try:
         repo = get_repository()
         result = repo.update_flag(key, update, actor="api", actor_ip=_get_client_ip(request))
@@ -302,9 +349,10 @@ def update_feature_flag(key: str, update: FeatureFlagUpdate, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/flags/{key}/toggle", response_model=FeatureFlag)
+@router.post("/flags/{key}/toggle", response_model=FeatureFlag, dependencies=WRITE)
 def toggle_feature_flag(key: str, request: Request):
     """Toggle a feature flag's enabled state."""
+    _require_flag_writer(key, request)
     try:
         repo = get_repository()
         result = repo.toggle_flag(key, actor="api", actor_ip=_get_client_ip(request))
@@ -332,9 +380,10 @@ def toggle_feature_flag(key: str, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/flags/{key}", status_code=204)
+@router.delete("/flags/{key}", status_code=204, dependencies=WRITE)
 def delete_feature_flag(key: str, request: Request):
     """Delete a feature flag."""
+    _require_flag_writer(key, request)
     try:
         repo = get_repository()
         success = repo.delete_flag(key, actor="api", actor_ip=_get_client_ip(request))
@@ -352,7 +401,7 @@ def delete_feature_flag(key: str, request: Request):
 # ============================================================================
 
 
-@router.get("/audit", response_model=AuditLogListResponse)
+@router.get("/audit", response_model=AuditLogListResponse, dependencies=READ)
 def get_audit_log(
     entity_type: Optional[str] = Query(None, description="Filter by entity type (config, feature_flag)"),
     entity_key: Optional[str] = Query(None, description="Filter by entity key"),
@@ -363,6 +412,14 @@ def get_audit_log(
     try:
         repo = get_repository()
         logs, total = repo.get_audit_log(entity_type, entity_key, limit, offset)
+        secret = repo.secret_keys({e.entity_key for e in logs if e.entity_type == "config"})
+        logs = [
+            e.model_copy(update={
+                "old_value": None if e.old_value is None else MASK,
+                "new_value": None if e.new_value is None else MASK,
+            }) if e.entity_type == "config" and e.entity_key in secret else e
+            for e in logs
+        ]
         return AuditLogListResponse(logs=logs, total=total, limit=limit, offset=offset)
     except Exception as e:
         logger.error(f"Error getting audit log: {e}")
@@ -374,7 +431,7 @@ def get_audit_log(
 # ============================================================================
 
 
-@router.post("", response_model=ConfigItem, status_code=201)
+@router.post("", response_model=ConfigItem, status_code=201, dependencies=WRITE)
 def create_config(config: ConfigCreate, request: Request):
     """Create a new configuration."""
     try:
@@ -402,7 +459,7 @@ def create_config(config: ConfigCreate, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/{key:path}", response_model=ConfigItem)
+@router.get("/{key:path}", response_model=ConfigItem, dependencies=READ)
 def get_config(
     key: str,
     environment: str = Query("production", description="Environment"),
@@ -421,7 +478,7 @@ def get_config(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/{key:path}", response_model=ConfigItem)
+@router.put("/{key:path}", response_model=ConfigItem, dependencies=WRITE)
 def update_config(
     key: str,
     update: ConfigUpdate,
@@ -447,7 +504,7 @@ def update_config(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/{key:path}", status_code=204)
+@router.delete("/{key:path}", status_code=204, dependencies=WRITE)
 def delete_config(
     key: str,
     request: Request,
@@ -476,7 +533,7 @@ def delete_config(
 # ============================================================================
 
 
-@router.get("/{key:path}/history", response_model=list[ConfigHistoryItem])
+@router.get("/{key:path}/history", response_model=list[ConfigHistoryItem], dependencies=READ)
 def get_config_history(
     key: str,
     environment: Optional[str] = Query(None, description="Filter by environment"),
@@ -486,13 +543,13 @@ def get_config_history(
     try:
         repo = get_repository()
         history = repo.get_history(key, environment, limit)
-        return history
+        return _mask_history(history, repo.secret_keys({key}))
     except Exception as e:
         logger.error(f"Error getting history for {key}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/{key:path}/version/{version}", response_model=ConfigHistoryItem)
+@router.get("/{key:path}/version/{version}", response_model=ConfigHistoryItem, dependencies=READ)
 def get_config_version(key: str, version: int):
     """Get a specific version of a configuration."""
     try:
@@ -500,7 +557,7 @@ def get_config_version(key: str, version: int):
         history_item = repo.get_version(key, version)
         if not history_item:
             raise HTTPException(status_code=404, detail=f"Version {version} not found for {key}")
-        return history_item
+        return _mask_history([history_item], repo.secret_keys({key}))[0]
     except HTTPException:
         raise
     except Exception as e:
@@ -508,7 +565,7 @@ def get_config_version(key: str, version: int):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/{key:path}/rollback", response_model=ConfigItem)
+@router.post("/{key:path}/rollback", response_model=ConfigItem, dependencies=WRITE)
 def rollback_config(
     key: str,
     rollback: ConfigRollbackRequest,

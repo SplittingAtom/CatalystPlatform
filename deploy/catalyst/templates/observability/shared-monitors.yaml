@@ -1,0 +1,57 @@
+{{- if and .Values.observability.enabled .Values.observability.shared.enabled }}
+{{- /*
+Catalyst and Foundry's side of the shared-observability contract
+(deploy/observability/CONTRACT.md): one PodMonitor per workload job, picked up
+by the cluster's Prometheus Operator stack when this namespace carries
+`splittingatom.io/monitoring: "true"`. Needs the monitoring.coreos.com CRDs, so
+it is off by default and the chart installs without them.
+
+The `job` values match the static jobs in observability/prometheus.yml, because
+dashboards, alert rules and the metrics proxy filter on them. Pod discovery on
+a fixed port number, as the static jobs do, so every replica is scraped.
+
+Not here yet: MLServer pods in workspace namespaces. Their `workspace-isolation`
+NetworkPolicy admits only the catalyst namespace, so a Prometheus elsewhere
+cannot reach them until the provisioner's policy changes.
+*/ -}}
+{{- $jobs := list
+  (dict "job" "catalyst-api" "app" "api" "port" 8000 "interval" "10s")
+  (dict "job" "catalyst-compute" "app" "compute" "port" 8000)
+  (dict "job" "catalyst-mcp" "app" "mcp" "port" 8819)
+  (dict "job" "foundry-mcp" "app" "foundry-mcp" "port" 8820)
+  (dict "job" "flight-rust" "app" "flight-rust" "port" 9817)
+  (dict "job" "duckdb-query" "app" "duckdb-query" "port" 8000)
+  (dict "job" "catalyst-serving-router" "app" "catalyst-serving-router" "port" 8000)
+  (dict "job" "postgres-catalog" "app" "postgres-exporter-catalog" "port" 9187 "labels" (dict "database" "iceberg_catalog" "role" "catalog"))
+  (dict "job" "postgres-app" "app" "postgres-exporter-app" "port" 9188 "labels" (dict "database" "supabase" "role" "app"))
+}}
+{{- range $j := $jobs }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $j.job }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $j.job }}
+    app.kubernetes.io/component: monitoring
+    {{- include "catalyst.observability.labels" $ | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $j.app }}
+  podMetricsEndpoints:
+    - portNumber: {{ $j.port }}
+      path: /metrics
+      interval: {{ $j.interval | default $.Values.observability.shared.interval }}
+      relabelings:
+        - targetLabel: job
+          replacement: {{ $j.job }}
+          action: replace
+        {{- range $k, $val := $j.labels }}
+        - targetLabel: {{ $k }}
+          replacement: {{ $val }}
+          action: replace
+        {{- end }}
+{{- end }}
+{{- end }}

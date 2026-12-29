@@ -24,12 +24,14 @@ import time
 
 import jwt as pyjwt
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from ..auth import decode_token
 from ..session_tokens import (
     ISSUER,
     create_session_token,
     derive_session_key,
+    gotrue_session_id,
     mint_access_token,
     verify_session_token,
 )
@@ -73,6 +75,34 @@ async def _is_revoked(request: Request, jti: str | None) -> bool:
         return False
 
 
+def _clear_cookies(response: Response, settings) -> None:
+    response.delete_cookie(settings.session_cookie_name, path="/")
+    # The datalake UI writes catalyst_token both host-only and domain-wide
+    # depending on environment — clear both variants.
+    response.delete_cookie(settings.auth_cookie_name, path="/")
+    if settings.cookie_domain:
+        response.delete_cookie(
+            settings.auth_cookie_name, path="/", domain=settings.cookie_domain)
+
+
+async def _session_refusal(request: Request, subject: str, gsid: str | None) -> JSONResponse | None:
+    """401 + cleared cookies when the user is deactivated or the (SSO) session
+    ended; 503 when the identity DB can't answer (fail closed, cookies kept)."""
+    settings = request.app.state.settings
+    try:
+        reason = await request.app.state.identity.session_refusal(
+            subject, gsid, sso_enabled=settings.sso_enabled)
+    except Exception as e:
+        logger.error("foundry session check unavailable: %s", type(e).__name__)
+        return JSONResponse(status_code=503, content={"detail": "session check unavailable"})
+    if reason is None:
+        return None
+    logger.info("foundry session refused: %s", reason)
+    response = JSONResponse(status_code=401, content={"detail": "session ended"})
+    _clear_cookies(response, settings)
+    return response
+
+
 @router.post("/auth/session")
 async def establish_session(request: Request, response: Response):
     """Requires a currently-valid GoTrue JWT — the session is an extension
@@ -90,6 +120,10 @@ async def establish_session(request: Request, response: Response):
     if payload.get("iss") == ISSUER:
         # Minted tokens refresh sessions; they must not create them.
         raise HTTPException(status_code=401, detail="minted token cannot establish a session")
+
+    refused = await _session_refusal(request, str(payload["sub"]), gotrue_session_id(payload))
+    if refused is not None:
+        return refused
 
     session_key = derive_session_key(settings.supabase_jwt_secret)
     cookie = create_session_token(
@@ -115,6 +149,9 @@ async def refresh_access_token(request: Request, response: Response):
         raise HTTPException(status_code=401, detail="invalid or expired session")
     if await _is_revoked(request, claims.get("jti")):
         raise HTTPException(status_code=401, detail="session revoked")
+    refused = await _session_refusal(request, str(claims.get("sub", "")), gotrue_session_id(claims))
+    if refused is not None:
+        return refused
 
     token, expires_at = mint_access_token(
         claims, settings.supabase_jwt_secret, settings.access_ttl_seconds)
@@ -152,10 +189,4 @@ async def logout(request: Request, response: Response):
             # Cookie clearing still proceeds; only the denylist write failed.
             logger.warning("session revocation write failed: %s", e)
 
-    response.delete_cookie(settings.session_cookie_name, path="/")
-    # The datalake UI writes catalyst_token both host-only and domain-wide
-    # depending on environment — clear both variants.
-    response.delete_cookie(settings.auth_cookie_name, path="/")
-    if settings.cookie_domain:
-        response.delete_cookie(
-            settings.auth_cookie_name, path="/", domain=settings.cookie_domain)
+    _clear_cookies(response, settings)

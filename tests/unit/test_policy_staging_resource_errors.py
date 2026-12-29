@@ -25,7 +25,7 @@ def cfg(tmp_path):
 def _failing_execute(exc):
     class Con:
         def register(self, *a, **k): ...
-        def execute(self, *a, **k):
+        def sql(self, *a, **k):  # staging runs through con.sql() (CAT-289)
             raise exc
         def close(self): ...
     return patch("core.data_policies.enforcement.open_connection", return_value=Con()), \
@@ -54,7 +54,7 @@ def test_streaming_oserror_out_of_memory_is_resource_limit():
     with patch("core.data_policies.enforcement.open_connection") as oc, \
          patch("core.data_policies.enforcement.lock_down"):
         con = oc.return_value
-        con.execute.return_value.to_arrow_reader.return_value = reader
+        con.sql.return_value.to_arrow_reader.return_value = reader
         wrapped = apply_policy("c.n.t", RAW, POLICY, streaming=True)
         with pytest.raises(Exception) as raised:
             wrapped.read_all()

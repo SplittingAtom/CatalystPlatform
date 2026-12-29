@@ -5,6 +5,10 @@ import {
   Boxes, Circle, Cpu, FolderGit2, HardDrive, MemoryStick, Moon, Plus,
   Settings as SettingsIcon,
 } from "lucide-react";
+import {
+  Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, usePrompt,
+} from "@catalyst/ui";
+import { NEW_WORKSPACE_PROMPT, newProjectPrompt } from "@/lib/names";
 import { SettingsDialog } from "@/components/settings-dialog";
 import {
   createProject, createWorkspace, getAllWorkloads, getProjects, getWorkspaces,
@@ -24,6 +28,7 @@ function projectTag(owner: string, repo: string): string {
  * aggregate resources, and inline actions (Open, New Project, Settings).
  */
 export function WorkspaceTiles({ onAuthError }: { onAuthError: () => void }) {
+  const prompt = usePrompt();
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
   const [instances, setWorkloads] = useState<Workload[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +47,7 @@ export function WorkspaceTiles({ onAuthError }: { onAuthError: () => void }) {
   useEffect(load, [load]);
 
   const onCreate = async () => {
-    const name = window.prompt("New workspace name (lowercase, letters/numbers/-):");
+    const name = await prompt(NEW_WORKSPACE_PROMPT);
     if (!name) return;
     setCreating(true);
     setError(null);
@@ -106,6 +111,7 @@ export function WorkspaceTiles({ onAuthError }: { onAuthError: () => void }) {
 function WorkspaceTile({ name, instances, onError, onChanged }: {
   name: string; instances: Workload[]; onError: (m: string) => void; onChanged: () => void;
 }) {
+  const prompt = usePrompt();
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -123,70 +129,77 @@ function WorkspaceTile({ name, instances, onError, onChanged }: {
   const totGb = mine.reduce((s, i) => s + (i.storageGb || 0), 0);
 
   const onNewProject = async () => {
-    const proj = window.prompt(`New project in "${name}":`);
+    const proj = await prompt(newProjectPrompt(name));
     if (!proj) return;
     try { await createProject(name, proj); loadProjects(); onChanged(); }
     catch (e) { onError((e as Error).message); }
   };
 
   return (
-    <div className="glow-hover relative flex flex-col rounded-lg border bg-card">
-      <div className="flex items-start gap-2 p-3">
-        <FolderGit2 className="h-5 w-5 text-primary shrink-0 mt-0.5" />
-        <a href={`/workspaces/${name}`} className="font-medium truncate hover:text-primary hover:underline" title={name}>
-          {name}
-        </a>
-        <button onClick={() => setSettingsOpen(true)} title="Workspace settings"
-          className="ml-auto shrink-0 p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary">
-          <SettingsIcon className="h-4 w-4" />
-        </button>
-      </div>
-
-      <div className="px-3 pb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
-          <FolderGit2 className="h-3.5 w-3.5" />
-          {projects === null ? "…" : `${projects.length} project${projects.length === 1 ? "" : "s"}`}
-        </span>
-        {running > 0 && (
-          <span className="inline-flex items-center gap-1 text-status-success">
-            <Circle className="h-2 w-2 fill-current" /> {running} running
-          </span>
-        )}
-        {hibernated > 0 && (
+    <Card className="relative">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 min-w-0">
+          <FolderGit2 className="h-5 w-5 text-primary shrink-0" />
+          <a href={`/workspaces/${name}`} className="truncate hover:text-primary hover:underline" title={name}>
+            {name}
+          </a>
+        </CardTitle>
+        <CardAction>
+          <button onClick={() => setSettingsOpen(true)} title="Workspace settings"
+            className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-secondary">
+            <SettingsIcon className="h-4 w-4" />
+          </button>
+        </CardAction>
+        <CardDescription className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <span className="inline-flex items-center gap-1">
-            <Moon className="h-3.5 w-3.5" /> {hibernated} hibernated
+            <FolderGit2 className="h-3.5 w-3.5" />
+            {projects === null ? "…" : `${projects.length} project${projects.length === 1 ? "" : "s"}`}
           </span>
-        )}
-      </div>
-
-      {mine.length > 0 && (
-        <div className="px-3 pb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5" /> {totCpu} vCPU</span>
-          <span className="inline-flex items-center gap-1"><MemoryStick className="h-3.5 w-3.5" /> {Math.round(totMem / 1024)} GiB</span>
-          <span className="inline-flex items-center gap-1"><HardDrive className="h-3.5 w-3.5" /> {totGb} GiB</span>
-        </div>
-      )}
-
-      {/* Project peek: first few, link to the rest. */}
-      {projects && projects.length > 0 && (
-        <div className="px-3 pb-2 space-y-0.5">
-          {projects.slice(0, 3).map((p) => (
-            <a key={p.name} href={`/projects/${name}/${p.name}`}
-              className="flex items-center gap-1.5 rounded px-1.5 py-1 text-sm hover:bg-secondary/60">
-              <FolderGit2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <span className="truncate">{p.name}</span>
-              {p.private && <span className="text-[10px] text-muted-foreground border rounded px-1">private</span>}
-            </a>
-          ))}
-          {projects.length > 3 && (
-            <a href={`/workspaces/${name}`} className="block px-1.5 py-1 text-xs text-primary hover:underline">
-              +{projects.length - 3} more
-            </a>
+          {running > 0 && (
+            <span className="inline-flex items-center gap-1 text-status-success">
+              <Circle className="h-2 w-2 fill-current" /> {running} running
+            </span>
           )}
-        </div>
+          {hibernated > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <Moon className="h-3.5 w-3.5" /> {hibernated} hibernated
+            </span>
+          )}
+        </CardDescription>
+      </CardHeader>
+
+      {(mine.length > 0 || (projects?.length ?? 0) > 0) && (
+      <CardContent className="space-y-3">
+        {mine.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1"><Cpu className="h-3.5 w-3.5" /> {totCpu} vCPU</span>
+            <span className="inline-flex items-center gap-1"><MemoryStick className="h-3.5 w-3.5" /> {Math.round(totMem / 1024)} GiB</span>
+            <span className="inline-flex items-center gap-1"><HardDrive className="h-3.5 w-3.5" /> {totGb} GiB</span>
+          </div>
+        )}
+
+        {/* Project peek: first few, link to the rest. */}
+        {projects && projects.length > 0 && (
+          <div className="-mx-1.5 space-y-0.5">
+            {projects.slice(0, 3).map((p) => (
+              <a key={p.name} href={`/projects/${name}/${p.name}`}
+                className="flex items-center gap-1.5 rounded px-1.5 py-1 text-sm hover:bg-secondary/60">
+                <FolderGit2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <span className="truncate">{p.name}</span>
+                {p.private && <span className="text-[10px] text-muted-foreground border rounded px-1">private</span>}
+              </a>
+            ))}
+            {projects.length > 3 && (
+              <a href={`/workspaces/${name}`} className="block px-1.5 py-1 text-xs text-primary hover:underline">
+                +{projects.length - 3} more
+              </a>
+            )}
+          </div>
+        )}
+      </CardContent>
       )}
 
-      <div className="mt-auto border-t px-3 py-2 flex items-center gap-2">
+      <CardFooter className="mt-auto border-t gap-2">
         <a href={`/workspaces/${name}`}
           className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
           Open
@@ -195,10 +208,10 @@ function WorkspaceTile({ name, instances, onError, onChanged }: {
           className="ml-auto inline-flex items-center gap-1 text-xs text-primary hover:underline">
           <Plus className="h-3.5 w-3.5" /> New Project
         </button>
-      </div>
+      </CardFooter>
 
       {settingsOpen && <SettingsDialog org={name} onClose={() => setSettingsOpen(false)} />}
-    </div>
+    </Card>
   );
 }
 
@@ -210,29 +223,32 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
     ["Connect & work", "Open the Workload UI, edit and run, commit — your commits appear back on the Project page."],
   ];
   return (
-    <div className="glow-hover rounded-lg border bg-card p-6 max-w-2xl">
-      <div className="flex items-center gap-2 mb-1">
-        <Boxes className="h-5 w-5 text-primary" />
-        <h3 className="text-lg font-semibold">Welcome to Catalyst Foundry</h3>
-      </div>
-      <p className="text-sm text-muted-foreground mb-4">
-        Notebooks, agents, and apps on the Catalyst platform. Four steps to your first Workload:
-      </p>
-      <ol className="space-y-3 mb-5">
-        {steps.map(([title, body], idx) => (
-          <li key={title} className="flex gap-3">
-            <span className="flex-shrink-0 h-6 w-6 rounded-full bg-primary/15 text-primary text-xs font-semibold grid place-items-center">{idx + 1}</span>
-            <div>
-              <p className="text-sm font-medium">{title}</p>
-              <p className="text-sm text-muted-foreground">{body}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <button onClick={onCreate}
-        className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-        <Plus className="h-4 w-4" /> Create your first Workspace
-      </button>
-    </div>
+    <Card className="max-w-2xl">
+      <CardHeader>
+        <CardTitle as="h3" className="flex items-center gap-2 text-lg">
+          <Boxes className="h-5 w-5 text-primary" /> Welcome to Catalyst Foundry
+        </CardTitle>
+        <CardDescription>
+          Notebooks, agents, and apps on the Catalyst platform. Four steps to your first Workload:
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <ol className="space-y-3">
+          {steps.map(([title, body], idx) => (
+            <li key={title} className="flex gap-3">
+              <span className="flex-shrink-0 h-6 w-6 rounded-full bg-primary/15 text-primary text-xs font-semibold grid place-items-center">{idx + 1}</span>
+              <div>
+                <p className="text-sm font-medium">{title}</p>
+                <p className="text-sm text-muted-foreground">{body}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <button onClick={onCreate}
+          className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+          <Plus className="h-4 w-4" /> Create your first Workspace
+        </button>
+      </CardContent>
+    </Card>
   );
 }

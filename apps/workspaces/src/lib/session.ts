@@ -183,5 +183,6 @@ export function catalystLoginUrl(): string {
   const base = host.endsWith("atom.splittingatom.io")
     ? "https://catalyst.atom.splittingatom.io"
     : "http://localhost:3000";
-  return `${base}/login`;
+  const returnTo = typeof window !== "undefined" ? window.location.href : "";
+  return returnTo ? `${base}/login?returnTo=${encodeURIComponent(returnTo)}` : `${base}/login`;
 }

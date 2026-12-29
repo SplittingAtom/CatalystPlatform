@@ -14,7 +14,7 @@ from botocore.config import Config as BotoConfig
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from api.middleware.permissions import require_access
+from api.middleware.permissions import require_access, require_auth
 from config import get_settings
 from models.auth import AccessLevel
 
@@ -370,7 +370,8 @@ async def get_logs(
         return {"lines": [f"Error reading logs: {str(e)}"], "count": 1, "source": source}
 
 
-@router.post("/logs/workload")
+# Every signed-in page reports what its user does.
+@router.post("/logs/workload", dependencies=[Depends(require_auth)])
 def log_workload(entry: WorkloadLogEntry):
     """Log a workload action from the UI."""
     timestamp = datetime.now().isoformat()
@@ -501,7 +502,7 @@ def _get_bucket_size(
         }
 
 
-@router.get("/storage")
+@router.get("/storage", dependencies=[Depends(require_auth)])
 def get_storage_size():
     """Get S3 bucket storage size and object count."""
     settings = get_settings()
@@ -676,7 +677,7 @@ def _compute_storage_breakdown() -> dict:
         }
 
 
-@router.get("/storage/breakdown")
+@router.get("/storage/breakdown", dependencies=[Depends(require_auth)])
 def get_storage_breakdown(refresh: bool = False):
     """Return storage usage per configured bucket.
 

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Brain, Plus } from "lucide-react";
 import { AgentsSubnav } from "@/components/agents/agents-subnav";
-import { PageHeader, useToast } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, PageHeader, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { MAX_INDEX_LINES, MEMORY_INDEX_PATH, indexCapMessage, indexLineCount, isTopicPath, listMemory, putMemory, type MemoryFileView } from "@/lib/agents";
 import { getWorkspaces } from "@/lib/api";
@@ -91,10 +91,12 @@ export default function AgentMemoryPage() {
   if (!authed) {
     return (
       <AppNav active="agents">
-        <div className="rounded-lg border bg-card p-8 text-center max-w-md mx-auto">
-          <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
-          <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
-        </div>
+        <Card className="max-w-md mx-auto text-center">
+          <CardContent>
+            <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
+            <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
+          </CardContent>
+        </Card>
       </AppNav>
     );
   }
@@ -133,20 +135,26 @@ export default function AgentMemoryPage() {
             <button type="submit" className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-sm" data-testid="new-topic"><Plus className="h-3.5 w-3.5" /> Topic</button>
           </form>
         </div>
-        <section className="space-y-2 rounded-lg border bg-card p-4" aria-label={`Edit ${selected}`}>
-          <div className="flex items-center gap-2">
-            <h2 className="font-mono text-sm font-semibold">{selected}</h2>
-            {selected === MEMORY_INDEX_PATH && (
-              <span className={`ml-auto text-xs ${capWarning ? "text-status-error" : "text-muted-foreground"}`} data-testid="index-lines">{indexLineCount(draft)} / {MAX_INDEX_LINES} lines</span>
-            )}
-          </div>
-          <textarea aria-label={`Content of ${selected}`} disabled={unreadable || !loaded} data-loaded={loaded ? "true" : "false"} className="h-[28rem] w-full resize-y rounded-md border bg-background p-2 font-mono text-xs disabled:opacity-60" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
-          {capWarning && <p className="text-xs text-status-error" data-testid="index-cap">{capWarning}</p>}
-          {unreadable && <p className="text-xs text-status-error">This file's body could not be read right now; editing is disabled so nothing is overwritten.</p>}
-          <div className="flex gap-2">
-            <button type="button" disabled={busy || !dirty} onClick={() => void save()} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-60" data-testid="save-memory">Save</button>
-            <button type="button" disabled={busy || !dirty} onClick={() => open(selected)} className="rounded-md border px-3 py-1.5 text-sm">Discard</button>
-          </div>
+        <section aria-label={`Edit ${selected}`}>
+          <Card>
+            <CardHeader>
+              <CardTitle><h2 className="font-mono text-sm font-semibold">{selected}</h2></CardTitle>
+              {selected === MEMORY_INDEX_PATH && (
+                <CardAction>
+                  <span className={`text-xs ${capWarning ? "text-status-error" : "text-muted-foreground"}`} data-testid="index-lines">{indexLineCount(draft)} / {MAX_INDEX_LINES} lines</span>
+                </CardAction>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <textarea aria-label={`Content of ${selected}`} disabled={unreadable || !loaded} data-loaded={loaded ? "true" : "false"} className="h-[28rem] w-full resize-y rounded-md border bg-background p-2 font-mono text-xs disabled:opacity-60" value={draft} onChange={(e) => setDraft(e.target.value)} spellCheck={false} />
+              {capWarning && <p className="text-xs text-status-error" data-testid="index-cap">{capWarning}</p>}
+              {unreadable && <p className="text-xs text-status-error">This file's body could not be read right now; editing is disabled so nothing is overwritten.</p>}
+              <div className="flex gap-2">
+                <button type="button" disabled={busy || !dirty} onClick={() => void save()} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-60" data-testid="save-memory">Save</button>
+                <button type="button" disabled={busy || !dirty} onClick={() => open(selected)} className="rounded-md border px-3 py-1.5 text-sm">Discard</button>
+              </div>
+            </CardContent>
+          </Card>
         </section>
       </div>
     </AppNav>

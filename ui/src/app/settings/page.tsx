@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { useTheme } from "next-themes";
 import { ApiKeysSection } from "@/components/settings/api-keys";
 import { ChangePasswordCard } from "@/components/settings/change-password";
+import { MySignInMethodsCard } from "@/components/sso/my-sign-in-methods";
+import { ConnectedApplicationsCard } from "@/components/oauth/connected-applications";
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -91,6 +93,7 @@ export default function SettingsPage() {
             </Card>
 
             <ChangePasswordCard />
+            <MySignInMethodsCard />
 
             <Card>
               <CardHeader>
@@ -111,6 +114,7 @@ export default function SettingsPage() {
             </Card>
 
             <ApiKeysSection />
+            <ConnectedApplicationsCard />
           </div>
         </div>
       </main>

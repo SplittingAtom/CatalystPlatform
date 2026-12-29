@@ -3,7 +3,7 @@
 import { use, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, BrainCircuit, ChevronRight, FolderGit2, Settings as SettingsIcon, Pencil, Trash2 } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { Card, CardContent, useConfirm, usePrompt, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { RailNav, RailSection } from "@/components/left-rail";
 import { WorkloadsSection } from "@/components/workloads-section";
@@ -14,23 +14,38 @@ import { StarToggle } from "@/components/star-toggle";
 import { StarredSection } from "@/components/starred-section";
 import { VariablesPanel } from "@/components/variables-panel";
 import { deleteProject, renameProject } from "@/lib/api";
+import { PROJECT_NAME_HINT, projectNameError } from "@/lib/names";
 
 export default function ProjectPage({ params }:
   { params: Promise<{ owner: string; repo: string }> }) {
   const { owner, repo } = use(params);
   const router = useRouter();
   const toast = useToast();
+  const confirm = useConfirm();
+  const prompt = usePrompt();
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const onRename = async () => {
-    const name = window.prompt("Rename project to:", repo);
+    const name = await prompt({
+      title: `Rename project "${owner}/${repo}"`,
+      label: "Project name",
+      hint: PROJECT_NAME_HINT,
+      defaultValue: repo,
+      confirmLabel: "Rename project",
+      validate: projectNameError,
+    });
     if (!name || name === repo) return;
     try { await renameProject(owner, repo, name); toast.success("Project renamed"); router.push(`/projects/${owner}/${name}`); }
     catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
   };
   const onDelete = async () => {
-    if (!window.confirm(`Delete project "${owner}/${repo}"?\n\nThe repo and its Workloads will be permanently removed.`)) return;
+    if (!(await confirm({
+      title: `Delete project "${owner}/${repo}"?`,
+      description: "The repo and its Workloads will be permanently removed.",
+      confirmLabel: "Delete project",
+      destructive: true,
+    }))) return;
     try { await deleteProject(owner, repo); toast.success("Project deleted"); router.push("/"); }
     catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
   };
@@ -42,13 +57,15 @@ export default function ProjectPage({ params }:
       </a>
 
       <RailSection title="Project" icon={<FolderGit2 />}>
-        <div className="rounded-lg border bg-card p-3 space-y-2">
-          <div className="flex items-center gap-1.5">
-            <span className="font-medium truncate" title={repo}>{repo}</span>
-            <StarToggle type="project" id={`${owner}/${repo}`} name={repo} size="sm" />
-          </div>
-          <div className="text-xs text-muted-foreground truncate">{owner}/{repo}</div>
-        </div>
+        <Card className="py-4 gap-0">
+          <CardContent className="px-4 space-y-2">
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium truncate" title={repo}>{repo}</span>
+              <StarToggle type="project" id={`${owner}/${repo}`} name={repo} size="sm" />
+            </div>
+            <div className="text-xs text-muted-foreground truncate">{owner}/{repo}</div>
+          </CardContent>
+        </Card>
       </RailSection>
 
       <RailSection title="Build">

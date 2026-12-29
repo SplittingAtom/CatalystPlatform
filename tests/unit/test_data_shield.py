@@ -140,7 +140,7 @@ class TestDataAccessDeny:
             r = client.post(URL, json={"limit": 100})
         assert r.status_code == 403
 
-    def test_schema_permission_error_is_403(self):
+    def test_schema_permission_error_is_403(self, catalog_reader):
         tbl = _iceberg_table(_customers_table(), total=5)
         client = _client(tbl)
         with patch.object(

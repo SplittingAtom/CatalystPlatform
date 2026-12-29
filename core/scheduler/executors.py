@@ -254,12 +254,14 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     job row's owner_id, resolved now — M5): denials, row filters, masks.
     The owner must also pass the CAT-253 lake-read rule at run time (M1).
     """
+    from config.settings import get_duckdb_config
     from core.catalog import Catalog
     from core.data_policies import principal
     from core.query import query_sql
 
     config = job.config
     sql = config.get("sql")
+    target_table = config.get("target_table")
 
     if not sql:
         raise JobExecutionError("Query job requires 'sql' in config")
@@ -271,6 +273,8 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     result_table = query_sql(
         catalog, sql,
         policy_resolver=principal.resolver_for_owner(job.owner_id, lake_gate=True),
+        # CAT-319: a result that will be stored is complete or the job fails.
+        write_row_limit=get_duckdb_config().ctas_max_rows if target_table else None,
     )
     row_count = result_table.num_rows
 
@@ -280,7 +284,6 @@ def execute_query_job(job: Job) -> JobExecutionResult:
     }
 
     # Optional: Write results to target table
-    target_table = config.get("target_table")
     if target_table:
         write_result = _write_results_to_table(
             catalog, result_table, target_table, config, job_id=str(job.id)

@@ -65,6 +65,20 @@ spec:
                 name: mcp
                 port:
                   number: 8819
+          # MCP sign-in (CAT-359, decision D7): the MCP server serves its own
+          # OAuth discovery document (RFC 9728) for the resource at /mcp. Exact,
+          # so nothing else under /.well-known leaves the API: the authorization
+          # server's metadata (/.well-known/oauth-authorization-server) stays on
+          # the "/" rule. Until the mcp Deployment has MCP_OAUTH_* set, the
+          # server answers 404 here, as the API does today.
+          # NOT APPLIED: goes live with the CAT-361 rollout, by the owner.
+          - path: /.well-known/oauth-protected-resource/mcp
+            pathType: Exact
+            backend:
+              service:
+                name: mcp
+                port:
+                  number: 8819
           - path: /
             pathType: Prefix
             backend:

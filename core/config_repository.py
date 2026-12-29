@@ -330,6 +330,26 @@ class ConfigRepository(BaseRepository):
     # History & Versioning
     # =========================================================================
 
+    def secret_keys(self, keys: set[str]) -> set[str]:
+        """The keys whose stored values must not be shown.
+
+        Secrecy is a property of the item, not of its history, so a key whose
+        item was deleted counts as secret: nothing says any more that it was not.
+        """
+        if not keys:
+            return set()
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT config_key FROM app_config
+                WHERE config_key = ANY(%s)
+                GROUP BY config_key
+                HAVING NOT bool_or(COALESCE(is_secret, FALSE))
+                """,
+                (list(keys),),
+            )
+            return set(keys) - {row["config_key"] for row in cursor.fetchall()}
+
     def get_history(
         self,
         key: str,

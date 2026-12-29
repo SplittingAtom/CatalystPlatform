@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, KeyRound, Layers, Lock, Pencil, Plus, Save, Trash2, X } from "lucide-react";
-import { EmptyState, useToast } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useConfirm, useToast } from "@catalyst/ui";
 import {
   createEnvVar, deleteEnvVar, getEffectiveEnv, getEnvVars, updateEnvVar,
   type EffectiveEnvSet, type EnvScopeLevel, type EnvSource, type EnvVar, type EnvVarType,
@@ -47,6 +47,7 @@ function TypeBadge({ type }: { type: EnvVarType | "system-managed" }) {
 export function VariablesPanel({ level, scopeRef, collapsible = false }:
   { level: EnvScopeLevel; scopeRef?: string; collapsible?: boolean }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const projectRef = level === "project" ? scopeRef : undefined;
   const [expanded, setExpanded] = usePersistentState<boolean>(
     collapsible ? `foundry.variables.expanded.${level}:${scopeRef ?? ""}` : null,
@@ -154,7 +155,12 @@ export function VariablesPanel({ level, scopeRef, collapsible = false }:
   };
 
   const onDelete = async (row: EnvVar) => {
-    if (!window.confirm(`Delete variable "${row.key}"?\n\nThis can't be undone.`)) return;
+    if (!(await confirm({
+      title: `Delete variable "${row.key}"?`,
+      description: "This can't be undone.",
+      confirmLabel: "Delete variable",
+      destructive: true,
+    }))) return;
     try {
       await deleteEnvVar(row.id);
       toast.success("Variable deleted");
@@ -165,42 +171,46 @@ export function VariablesPanel({ level, scopeRef, collapsible = false }:
   };
 
   return (
-    <div className="glow-hover rounded-lg border bg-card p-4">
-      <div className={`flex items-center justify-between ${open ? "mb-3" : ""}`}>
+    <Card>
+      <CardHeader>
         {collapsible ? (
-          <button type="button" onClick={() => setExpanded(!expanded)}
-            aria-expanded={open}
-            className="flex items-center gap-2 text-lg font-semibold hover:text-primary transition">
-            {open ? <ChevronDown className="h-4 w-4 text-muted-foreground" />
-              : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
-            <KeyRound className="h-5 w-5 text-primary" /> Variables — {LEVEL_LABEL[level]}
-            {rows !== null && (
-              <span className="rounded-full border px-2 py-0.5 text-xs font-normal text-muted-foreground"
-                title={`${rows.length} variable${rows.length === 1 ? "" : "s"} at this level`}>
-                {rows.length}
-              </span>
-            )}
-          </button>
+          <CardTitle>
+            <button type="button" onClick={() => setExpanded(!expanded)}
+              aria-expanded={open}
+              className="flex items-center gap-2 text-lg font-semibold hover:text-primary transition">
+              {open ? <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+              <KeyRound className="h-5 w-5 text-primary" /> Variables — {LEVEL_LABEL[level]}
+              {rows !== null && (
+                <span className="rounded-full border px-2 py-0.5 text-xs font-normal text-muted-foreground"
+                  title={`${rows.length} variable${rows.length === 1 ? "" : "s"} at this level`}>
+                  {rows.length}
+                </span>
+              )}
+            </button>
+          </CardTitle>
         ) : (
-          <h2 className="text-lg font-semibold flex items-center gap-2">
+          <CardTitle as="h2" className="flex items-center gap-2 text-lg">
             <KeyRound className="h-5 w-5 text-primary" /> Variables — {LEVEL_LABEL[level]}
-          </h2>
+          </CardTitle>
         )}
         {projectRef && open && (
-          <div className="flex items-center gap-1 text-sm">
-            <button onClick={() => setTab("level")}
-              className={`rounded-md border px-3 py-1.5 ${tab === "level" ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary/50"}`}>
-              This level
-            </button>
-            <button onClick={() => setTab("effective")}
-              className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 ${tab === "effective" ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary/50"}`}>
-              <Layers className="h-3.5 w-3.5" /> Effective
-            </button>
-          </div>
+          <CardAction>
+            <div className="flex items-center gap-1 text-sm">
+              <button onClick={() => setTab("level")}
+                className={`rounded-md border px-3 py-1.5 ${tab === "level" ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary/50"}`}>
+                This level
+              </button>
+              <button onClick={() => setTab("effective")}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 ${tab === "effective" ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary/50"}`}>
+                <Layers className="h-3.5 w-3.5" /> Effective
+              </button>
+            </div>
+          </CardAction>
         )}
-      </div>
+      </CardHeader>
 
-      {open && (<>
+      {open && (<CardContent>
       {loadError && (
         <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error mb-3">
           {loadError}
@@ -361,7 +371,7 @@ export function VariablesPanel({ level, scopeRef, collapsible = false }:
         Environment changes apply on next resume — running Workloads keep the values they started
         with until hibernated and resumed (or reprovisioned).
       </p>
-      </>)}
-    </div>
+      </CardContent>)}
+    </Card>
   );
 }

@@ -87,7 +87,20 @@ func TestUndeclaredCapabilityMethodsAreNotFound(t *testing.T) {
 	if err := cs.SetLoggingLevel(context.Background(), &mcp.SetLoggingLevelParams{Level: "debug"}); err == nil || !strings.Contains(err.Error(), "method not found") {
 		t.Fatalf("logging/setLevel err = %v, want method not found", err)
 	}
-	if err := cs.Ping(context.Background(), nil); err != nil {
+	// ping left the protocol in 2026-07-28 and go-sdk v1.9's client refuses to
+	// send it on a session of that version, so the legacy check needs a
+	// session negotiated at an older one.
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(context.Background(), st, nil); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "0"}, nil).Connect(
+		context.Background(), ct, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if err := legacy.Ping(context.Background(), nil); err != nil {
 		t.Fatalf("legacy ping refused: %v", err)
 	}
 }

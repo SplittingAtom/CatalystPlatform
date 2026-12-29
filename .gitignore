@@ -94,3 +94,5 @@ secrets.values.yaml
 
 # Benchmark harness secrets
 scripts/bench/.env
+tests/e2e/sso/.env.e2e
+tests/e2e/sso/.run/

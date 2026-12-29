@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { X, Cpu, MemoryStick, Network, HardDrive, Activity, Timer, AlertTriangle } from "lucide-react";
-import { Sparkline } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, Sparkline } from "@catalyst/ui";
 import { getRuntimeSeries, type AgentMetricQuery, type AppMetricQuery, type MetricQuery, type MetricWindow } from "@/lib/api";
 import { toWorkloads, type Workload } from "@/lib/workload";
 import { streamMetric } from "@/lib/metrics-stream";
@@ -73,44 +73,42 @@ export function RuntimeMetricsModal({ workload, onClose }:
   }, [workload.id, window]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <span className="font-semibold">Metrics — {workload.name}</span>
-          <div className="ml-auto flex items-center gap-1">
-            {WINDOWS.map((w) => (
-              <button key={w} onClick={() => setWindow(w)}
-                aria-pressed={window === w}
-                className={"rounded px-2 py-0.5 text-xs border " +
-                  (window === w ? "border-primary bg-primary/10" : "hover:bg-secondary")}>
-                {w}
-              </button>
-            ))}
-            <button onClick={onClose} className="p-1 rounded hover:bg-secondary ml-1"><X className="h-4 w-4" /></button>
-          </div>
-        </div>
-        <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {METRICS.map(({ q, label, icon: Icon, fmt }) => {
-            const vals = data[q] ?? [];
-            const cur = vals.length ? vals[vals.length - 1] : undefined;
-            return (
-              <div key={q} className="rounded-md border p-3">
-                <div className="flex items-center gap-2 text-sm">
-                  <Icon className="h-4 w-4 text-primary" />
-                  <span className="font-medium">{label}</span>
-                  <span className="ml-auto text-xs text-muted-foreground">
-                    {cur === undefined ? "—" : fmt(cur)}
-                  </span>
-                </div>
-                <Sparkline data={vals} className="w-full h-10 mt-2" />
-                {vals.length === 0 && (
-                  <p className="text-xs text-muted-foreground mt-1">no data yet</p>
-                )}
-              </div>
-            );
-          })}
+    <Modal onClose={onClose} className="max-w-2xl">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <DialogTitle className="text-base leading-normal">Metrics — {workload.name}</DialogTitle>
+        <div className="ml-auto flex items-center gap-1">
+          {WINDOWS.map((w) => (
+            <button key={w} onClick={() => setWindow(w)}
+              aria-pressed={window === w}
+              className={"rounded px-2 py-0.5 text-xs border " +
+                (window === w ? "border-primary bg-primary/10" : "hover:bg-secondary")}>
+              {w}
+            </button>
+          ))}
+          <DialogClose className="p-1 rounded hover:bg-secondary ml-1" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
         </div>
       </div>
-    </div>
+      <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {METRICS.map(({ q, label, icon: Icon, fmt }) => {
+          const vals = data[q] ?? [];
+          const cur = vals.length ? vals[vals.length - 1] : undefined;
+          return (
+            <div key={q} className="rounded-md border p-3">
+              <div className="flex items-center gap-2 text-sm">
+                <Icon className="h-4 w-4 text-primary" />
+                <span className="font-medium">{label}</span>
+                <span className="ml-auto text-xs text-muted-foreground">
+                  {cur === undefined ? "—" : fmt(cur)}
+                </span>
+              </div>
+              <Sparkline data={vals} className="w-full h-10 mt-2" />
+              {vals.length === 0 && (
+                <p className="text-xs text-muted-foreground mt-1">no data yet</p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </Modal>
   );
 }

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -66,6 +66,7 @@ from api.routes import (
     data,
     data_policies,
     databases,
+    directory,
     endpoint_security,
     event_hub,
     feature_datasets,
@@ -89,6 +90,10 @@ from api.routes import (
     roles,
     scheduler,
     service_accounts,
+    oauth,
+    oauth_admin,
+    sso,
+    sso_admin,
     storage,
     table_maintenance,
     tables,
@@ -99,6 +104,8 @@ from api.routes import (
 from api.error_handlers import register_error_handlers
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.timeout import TimeoutMiddleware
 from api.middleware.security_headers import SecurityHeadersMiddleware
@@ -200,6 +207,14 @@ app.include_router(health.router)
 app.include_router(metrics.router)
 app.include_router(auth.router)
 app.include_router(auth_introspect.router)  # POST /auth/introspect (CAT-197)
+app.include_router(directory.router)  # GET /auth/directory/* for services (CAT-367)
+app.include_router(sso.router)  # Entra SSO sign-in (CAT-299)
+app.include_router(sso_admin.router)  # Entra SSO admin + self (CAT-298/300/301)
+app.include_router(oauth.router)  # MCP sign-in: OAuth 2.1 authorization server (CAT-355)
+from core.oauth import log_scrub as _oauth_log_scrub  # noqa: E402
+
+_oauth_log_scrub.install()  # a sign-in token pasted into an address is masked in the access log (CAT-361)
+app.include_router(oauth_admin.router)  # MCP sign-in admin: resources, pre-registered clients
 app.include_router(users.router)
 app.include_router(roles.router)
 app.include_router(groups.router)
@@ -254,14 +269,17 @@ app.mount("/mcp", FlagGatedMCPApp())
 
 
 # Catalog endpoints at root level (for UI compatibility)
-@app.get("/catalog/tree", tags=["Catalog"])
+CATALOG_READ = [Depends(require_access("catalog", AccessLevel.READER, log_first=True))]
+
+
+@app.get("/catalog/tree", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_catalog_tree():
     """Get full catalog hierarchy as a tree."""
     catalog = get_catalog()
     return {"tree": catalog.get_catalog_tree()}
 
 
-@app.get("/catalog/domain/{domain}", tags=["Catalog"])
+@app.get("/catalog/domain/{domain}", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_domain_info(domain: str):
     """Get information about a domain."""
     from fastapi import HTTPException
@@ -279,7 +297,7 @@ def get_domain_info(domain: str):
         raise HTTPException(status_code=500, detail="Failed to retrieve domain information")
 
 
-@app.get("/catalog/database/{domain}/{database}", tags=["Catalog"])
+@app.get("/catalog/database/{domain}/{database}", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_database_info(domain: str, database: str, include_snapshots: bool = False):
     """Get information about a database namespace.
 
@@ -300,7 +318,7 @@ def get_database_info(domain: str, database: str, include_snapshots: bool = Fals
         raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
 
 
-@app.get("/catalog/table/{domain}/{database}/{table_name}", tags=["Catalog"])
+@app.get("/catalog/table/{domain}/{database}/{table_name}", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_full_table_info(domain: str, database: str, table_name: str):
     """Get comprehensive table metadata."""
     from fastapi import HTTPException
@@ -345,6 +363,13 @@ async def startup_event():
     from core.ingestion_secrets import verify_startup_key_presence
 
     verify_startup_key_presence(get_app_db_uri())
+
+    # Entra SSO (CAT-298/302): secret-managed providers + kill-switch session purge.
+    # Never raises: password sign-in must keep working whatever SSO's state.
+    if _auth_on():
+        import asyncio as _asyncio
+        from core.sso.bootstrap import run_startup as _sso_startup
+        await _asyncio.to_thread(_sso_startup)
 
     catalog = get_catalog()
     # Default to postgresql - Iceberg catalog always uses PostgreSQL

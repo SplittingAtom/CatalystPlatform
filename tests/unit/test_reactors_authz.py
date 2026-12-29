@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from api.routes import reactors
 from core.reactor_endpoint import ReactorEndpointError, validate_reactor_endpoint
-from models.auth import CurrentUser, PermissionMatrix
+from models.auth import AccessLevel, CurrentUser, PermissionMatrix
 
 TOKEN = "reactor_secret-token"
 REACTOR_UUID = uuid4()
@@ -167,7 +167,11 @@ class TestReactorFacing:
         ctx.repo.update_workload_progress.assert_not_called()
 
 
-def test_get_reactor_hides_token(ctx):
-    r = _call(ctx, _user(False), "get", "/reactors/r1")
+def test_get_reactor_hides_token(ctx, monkeypatch):
+    monkeypatch.setenv("ROUTE_PERMISSIONS", "enforce")
+    assert _call(ctx, _user(False), "get", "/reactors/r1").status_code == 403
+    grants = PermissionMatrix({"configurations": AccessLevel.READER})
+    reader = _user(False).model_copy(update={"effective_permissions": grants})
+    r = _call(ctx, reader, "get", "/reactors/r1")
     assert r.status_code == 200
     assert "api_token" not in r.json() or r.json()["api_token"] is None

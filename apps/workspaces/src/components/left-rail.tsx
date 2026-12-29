@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode } from "react";
+import { Card, CardContent } from "@catalyst/ui";
 
 /**
  * Left-rail building blocks for the Foundry 2-column layout.
@@ -79,6 +80,8 @@ export function RailStat({ label, value, icon, hint }: {
 /** A framed card wrapper for a rail block (e.g. an observability panel). */
 export function RailCard({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <div className={`rounded-lg border bg-card p-2 ${className}`}>{children}</div>
+    <Card className="py-2 gap-0">
+      <CardContent className={`px-2 ${className}`}>{children}</CardContent>
+    </Card>
   );
 }

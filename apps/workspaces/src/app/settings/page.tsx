@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Boxes, BrainCircuit, Container, FolderGit2, HardDrive, Package, Settings as SettingsIcon } from "lucide-react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { AdminReaperPanel } from "@/components/admin-reaper-panel";
 import { SshKeysPanel } from "@/components/ssh-keys-panel";
@@ -37,24 +38,29 @@ export default function WorkspacesSettingsPage() {
       {isAdmin === null ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : !isAdmin ? (
-        <div className="rounded-lg border bg-card p-6 text-sm text-muted-foreground">
-          Workspaces administration requires an administrator account. Your
-          profile and preferences live in the{" "}
-          <a href="https://catalyst.atom.splittingatom.io/settings" className="text-primary hover:underline">
-            Catalyst user settings
-          </a>.
-        </div>
+        <Card>
+          <CardContent className="text-sm text-muted-foreground">
+            Workspaces administration requires an administrator account. Your
+            profile and preferences live in the{" "}
+            <a href="https://catalyst.atom.splittingatom.io/settings" className="text-primary hover:underline">
+              Catalyst user settings
+            </a>.
+          </CardContent>
+        </Card>
       ) : (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {AREAS.map(({ label, href, icon: Icon, desc }) => (
-              <a key={href} href={href}
-                className="glow-hover rounded-lg border bg-card p-4 flex items-start gap-3 hover:border-primary">
-                <Icon className="h-5 w-5 text-primary mt-0.5 shrink-0" />
-                <span>
-                  <span className="block font-medium text-sm">{label}</span>
-                  <span className="block text-xs text-muted-foreground mt-0.5">{desc}</span>
-                </span>
+              <a key={href} href={href} className="block">
+                <Card className="h-full py-4 gap-3">
+                  <CardHeader className="px-4">
+                    <CardTitle className="flex items-center gap-2 text-sm">
+                      <Icon className="h-5 w-5 text-primary shrink-0" />
+                      {label}
+                    </CardTitle>
+                    <CardDescription className="text-xs">{desc}</CardDescription>
+                  </CardHeader>
+                </Card>
               </a>
             ))}
           </div>

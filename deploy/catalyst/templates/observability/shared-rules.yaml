@@ -1,0 +1,22 @@
+{{- if and .Values.observability.enabled .Values.observability.shared.enabled .Values.observability.shared.ruleGroups }}
+{{- /* Alert rules for the shared monitoring stack (deploy/observability/CONTRACT.md),
+taken from observability/alerts.yml so each rule is written once. */ -}}
+{{- $wanted := .Values.observability.shared.ruleGroups }}
+{{- $all := (.Files.Get "observability/alerts.yml" | fromYaml).groups }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: catalyst
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst
+    app.kubernetes.io/component: monitoring
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
+spec:
+  groups:
+    {{- range $all }}
+    {{- if has .name $wanted }}
+    - {{ toYaml . | nindent 6 | trim }}
+    {{- end }}
+    {{- end }}
+{{- end }}

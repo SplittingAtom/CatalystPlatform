@@ -57,7 +57,7 @@ class TestSeedModules:
         assert keys == {
             "catalog", "ingestion", "query", "logs", "scheduler",
             "configurations", "user_management", "shield", "workspaces",
-            "compute", "agents", "features",
+            "compute", "agents", "features", "directory",
         }
 
     def test_seed_modules_are_protected(self):

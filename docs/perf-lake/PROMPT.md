@@ -101,13 +101,13 @@ docs/perf-lake/baseline.md @ <sha>
 - **Stack:** FastAPI · Next.js · DuckDB · DataFusion (Arrow Flight) · Polars · PostgreSQL · Redis · S3/MinIO · Apache Iceberg on k3s.
 - **Work tracking — Hadron.** Cycles 0–5 file against project **`catalyst`** (CAT-N); Phase C files against project **`WS`** (Foundry).
   ```bash
-  export HADRON_API_URL=http://192.168.1.30:18881
+  export HADRON_API_URL=https://hadron.atom.splittingatom.io
   # Data platform (Cycles 0–5)
   export HADRON_PROJECT=catalyst
-  export HADRON_API_KEY=hdn_proj_nVmKTM_Rb05VTdM1_xtJKxqG0PhQCDau_61
+  export HADRON_API_KEY=<load with Secrets/hadron-env.sh>
   # Foundry (Phase C)
   # export HADRON_PROJECT=WS
-  # export HADRON_API_KEY=hdn_proj_QMslm-Kk6HRBKnuUCI7OaygshwxPgVVa_bb
+  # export HADRON_API_KEY=<load with Secrets/hadron-env.sh>
   BASE="$HADRON_API_URL/api/v1/projects/$HADRON_PROJECT"; AUTH="X-API-Key: $HADRON_API_KEY"
   ```
   Start each session with `GET $BASE/ignite?agent=lake-perf`. Responses use a `{"data": ...}` envelope. Endpoint reference: `GET $HADRON_API_URL/api/v1/agent-api`. **Use `curl`, never python urllib** (macOS blocks urllib's local-network access to 192.168.1.30).

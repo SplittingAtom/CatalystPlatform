@@ -244,11 +244,14 @@ def validate_spine(
 
     ts = _q(timestamp_column)
     try:
-        null_count, future_count = con.execute(
+        # fetchall, not fetchone: DuckDB 2.0 keeps an undrained result open
+        # and the build's next con.sql() on this connection would then raise
+        # ResourceInUseException (CAT-289).
+        [(null_count, future_count)] = con.execute(
             f"SELECT count(*) FILTER (WHERE {ts} IS NULL), "
             f"count(*) FILTER (WHERE {ts} > now()) "
             f"FROM ({body})"
-        ).fetchone()
+        ).fetchall()
     except Exception as e:
         return SpineValidationResult(
             errors=[f"spine SQL failed to execute: {e}"], warnings=[], columns=columns

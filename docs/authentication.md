@@ -90,6 +90,7 @@ The user's effective permissions are the maximum of all sources, so they get:
 | `scheduler` | Scheduled job management |
 | `configurations` | System configuration |
 | `user_management` | User and group administration |
+| `directory` | Read-only lookup of people and groups, for service accounts only ([contract](external-integration/service-directory.md)) |
 
 ## Roles
 
@@ -139,8 +140,8 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 ### Neutron Catalog Module (catalog)
 | Access | Endpoints |
 |--------|-----------|
-| `reader` | `GET /namespaces`, `GET /tables`, `GET /tables/{ns}`, `GET /tables/{ns}/{tbl}/schema`, `GET /tables/{ns}/{tbl}/metadata`, `GET /tables/{ns}/{tbl}/snapshots` |
-| `contributor` | `POST /namespaces`, `POST /tables`, `DELETE /tables/{ns}/{tbl}` |
+| `reader` | `GET /namespaces`, `GET /tables/*`, `GET /catalog/*`, `GET /maintenance/*`, `GET /data/{catalog}/{ns}/{tbl}/schema`, and where tables are stored: `GET /storage/status`, `/storage/buckets`, `/storage/buckets/{id}`, `/storage/resolve`, `/storage/tier/{tier}` |
+| `contributor` | `POST /namespaces`; `POST`, `PUT`, `PATCH` and `DELETE /tables/*` (schema changes, rollback, deleting and overwriting rows included); `POST /catalog/health/*`; `POST /maintenance/*` |
 
 ### Query Module (query)
 | Access | Endpoints |
@@ -150,13 +151,14 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 ### Ingestion Module (ingestion)
 | Access | Endpoints |
 |--------|-----------|
-| `reader` | `POST /ingest/preview`, `POST /ingest/api/preview` |
-| `contributor` | `POST /ingest/{ns}/{tbl}/*`, `POST /ingest/bulk/*` |
+| `reader` | `POST /ingest/preview`, `POST /ingest/bulk/preview`, `POST /ingest/api/preview`, `GET /ingest/server/allowed-paths` |
+| `contributor` | `POST /ingest/{ns}/{tbl}/*`, `POST /ingest/bulk`, `POST /ingest/bulk/merge`, `POST /ingest/server/*` (its preview reads files on the server) |
 
 ### Logs Module (logs)
 | Access | Endpoints |
 |--------|-----------|
-| `reader` | `GET /logs`, `GET /logs/workload` |
+| any signed-in caller | `POST /logs/workload` (pages report what their user does), `GET /storage` and `GET /storage/breakdown` (sizes, for the page header) |
+| `reader` | `GET /logs`, `GET /logs/workload`, `GET /audit/*` |
 
 ### Scheduler Module (scheduler)
 | Access | Endpoints |
@@ -167,13 +169,69 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 ### Configurations Module (configurations)
 | Access | Endpoints |
 |--------|-----------|
-| `reader` | `GET /config/*`, `GET /feature-flags/*` |
-| `contributor` | `POST /config/*`, `PUT /config/*`, `PUT /feature-flags/*` |
+| any signed-in caller | `GET /config/v2/flags/{key}` (one flag by name; pages use it to decide what to show) |
+| `reader` | every other `GET /config/*`; `GET /health-monitor/*`, `GET /databases/status`, `GET /reactors`, `GET /reactors/{id}`; the storage reads not listed under catalog (browsing a bucket, its history, overrides, logs and unstructured config) |
+| `contributor` | `POST`, `PUT` and `DELETE /config/*`, feature flags included; changing or running a health monitor; every change under `/storage/*`, connection tests and Iceberg scans included |
+| super admin | `/databases/{id}/*`: list, create, restore and delete backups |
+| super admin | creating, changing, toggling or deleting a flag that switches a security control: `auth_enabled`, `dev_super_admin_bypass`, `data_policies`, `query_engine_gbac_enforced`, `route_permissions_enforced`, `mcp_sign_in_enabled`, `mcp_dynamic_registration_enabled` |
 
-### User Management Module (user_management)
+Stored secrets are never returned: the value of an item marked secret is masked in the item, its history, its versions and the audit log, and `GET /config/env` masks passwords, keys, tokens and connection URIs.
+
+### Turning on the newer route guards (CAT-371)
+
+The guards on `/tables`, `/namespaces`, `/catalog`, `/maintenance`, `/ingest`, `/storage`, `/audit`,
+`/health-monitor`, `/databases`, `GET /reactors`, `GET /reactors/{id}` and `GET /data/.../schema` were
+added to routes that were already in use. They have two modes:
+
+- **log only**: a request the guard denies is let through, logged and counted;
+- **enforce**: it gets a 403, like any other guard.
+
+The flag `route_permissions_enforced` chooses (on = enforce). Fresh installs have it on. On an existing
+install, `docker/supabase/migrations/add_route_permissions_flag.sql` adds it switched off, and a missing
+flag also means log only. If the flag has never been read since the process started, the guards enforce.
+`ROUTE_PERMISSIONS=audit|enforce` on the API overrides the flag; any other value enforces.
+
+To switch an existing install over:
+
+1. Apply the migration and roll out the API.
+2. Let it run long enough to include every scheduled job, then look for `Route permission would be denied`
+   in the API log. Each line names the principal, whether it is a user or a service account, the access it
+   lacks and the route. `catalyst_route_permission_would_deny_total{module,level}` counts them.
+3. Grant each legitimate caller what it lacks, and repeat until nothing new appears.
+4. Turn the flag on (super admin). It takes effect within five seconds. Turning it off goes back to log only.
+
+Until step 4 any signed-in caller can still use these routes, database restore included. A caller without a
+credential, on a module whose policy is `no_auth`, is refused anything but reads in both modes.
+
+### Single Sign-On (Microsoft Entra ID)
+
+Catalyst and Foundry can sign people in with Microsoft Entra ID over OpenID Connect, beside
+password sign-in. The API runs the authorization-code flow (PKCE, `state`, `nonce`), validates the
+Entra ID token against the tenant-pinned issuer, maps Entra **app roles** to GBAC groups, and then
+creates an ordinary GoTrue session, so every service that accepts Catalyst tokens accepts SSO users
+unchanged.
+
+- Identity is keyed on Entra `oid`, never email. An existing account is linked only with a password
+  sign-in by its owner or an admin's **Expect SSO link**.
+- Mappings only manage memberships they created (`user_groups.added_via = 'idp:<provider>'`). They
+  never grant super admin, Platform Administrators, or user-management rights.
+- People created through SSO have no Catalyst password. The setup super admin
+  (`users.setup_super_admin`) is a permanent password-only break-glass account.
+- SSO sessions are capped at 12 hours by default; `SSO_ENABLED=false` is the kill switch.
+
+Setup: [sso-entra-setup.md](sso-entra-setup.md). Design: [specs/entra-sso-oidc.md](specs/entra-sso-oidc.md).
+
+## User Management Module (user_management)
 | Access | Endpoints |
 |--------|-----------|
 | `contributor` | `GET /users/*`, `POST /users/*`, `PUT /users/*`, `DELETE /users/*`, `GET /groups/*`, `POST /groups/*`, `PUT /groups/*`, `DELETE /groups/*`, `GET /roles/*`, `POST /roles/*`, `PUT /roles/*`, `DELETE /roles/*`, `GET /service-accounts/*`, `POST /service-accounts/*` |
+
+### Service Directory Module (directory)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /auth/directory/*`, for service accounts only |
+
+The module has no other action, and no seeded role or group holds it. See [the contract](external-integration/service-directory.md).
 
 **Note:** Super admins have `contributor` access to all modules.
 

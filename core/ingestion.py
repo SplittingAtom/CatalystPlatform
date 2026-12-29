@@ -718,6 +718,54 @@ def write_dataframe(
     )
 
 
+def replace_dataframe(
+    catalog: Catalog,
+    namespace: str,
+    table_name: str,
+    df: pa.Table,
+    *,
+    properties: Optional[dict[str, str]] = None,
+    partition_by: Optional[list[Any]] = None,
+    source_type: str = "unknown",
+    files: Optional[int] = None,
+    emit_events: bool = True,
+) -> WriteResult:
+    """Replace a table's schema and rows; a failure leaves the old table intact.
+
+    Use instead of drop + create + write_dataframe, which loses the table when
+    the write fails. Metrics and events match write_dataframe.
+    """
+    table_identifier = f"{namespace}.{table_name}"
+    start = time.monotonic()
+    try:
+        catalog.replace_table_from_arrow(
+            namespace, table_name, df, properties=properties, partition_by=partition_by
+        )
+    except ValueError as exc:
+        # Data Iceberg cannot store. As in write_dataframe, the route reports it.
+        raise SchemaDriftError(
+            f"Incoming data does not fit {table_identifier}: {exc}",
+            new_columns=[], missing_columns=[], retyped_columns=[],
+        ) from exc
+    except Exception as exc:
+        if emit_events:
+            _emit_failure(
+                table_identifier, source_type, exc, "system", "system",
+                mode="overwrite", job_id=None,
+                duration_ms=(time.monotonic() - start) * 1000,
+            )
+            # Route-level handlers check this to avoid double-publishing.
+            exc._ingestion_event_published = True  # type: ignore[attr-defined]
+        raise
+    if emit_events:
+        _emit_success(
+            table_identifier, source_type, df.num_rows, "system", "system",
+            mode="overwrite", job_id=None, files=files,
+            duration_ms=(time.monotonic() - start) * 1000,
+        )
+    return WriteResult(rows=df.num_rows, mode="overwrite")
+
+
 def _emit_success(
     table_identifier: str,
     source_type: str,

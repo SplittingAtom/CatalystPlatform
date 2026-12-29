@@ -5,7 +5,7 @@ import { usePolling } from "@/lib/use-polling";
 import { Plus, Cpu, FileText, X, RefreshCw, Database, Braces, Lock } from "lucide-react";
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
-import { EmptyState, useToast } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useConfirm, useToast } from "@catalyst/ui";
 import {
   connectUrl, deleteWorkload, getContainers, getInjectedEnv, getServedModels,
   getWorkloadQuota, getWorkloads, getLakeSchema, getLakeTables,
@@ -101,38 +101,36 @@ function LakeAccessModal({ workload, onClose }: { workload: Workload; onClose: (
     : (slug.includes("jupyter") || slug.includes("marimo")) ? python : shell;
   const copy = () => { navigator.clipboard?.writeText(snippet); };
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-xl">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <Database className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Lake access — {workload.name}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <div className="p-4 space-y-3 text-sm">
-          <p className="text-muted-foreground">
-            This Workload was provisioned with <strong>user-bound Catalyst credentials</strong> as
-            environment variables (values are injected into the Workload, never shown here):
-          </p>
-          <ul className="font-mono text-xs space-y-1">
-            <li>CATALYST_API_URL <span className="text-muted-foreground">— REST API base</span></li>
-            <li>CATALYST_API_KEY <span className="text-muted-foreground">— your per-Workload lake key</span></li>
-            <li>CATALYST_ICEBERG_URI <span className="text-muted-foreground">— Iceberg REST catalog</span></li>
-          </ul>
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-xs uppercase tracking-wide text-muted-foreground">Starter snippet ({slug || "shell"})</span>
-              <button onClick={copy} className="text-xs text-primary hover:underline">Copy</button>
-            </div>
-            <pre className="rounded border bg-background/60 p-3 text-xs overflow-auto whitespace-pre-wrap">{snippet}</pre>
-          </div>
-          <LakeBrowser />
-          <p className="text-xs text-muted-foreground">
-            Tables use <code>catalog.namespace.table</code> notation; columns are snake_case
-            (ingestion may rename them — check the browser above).
-          </p>
-        </div>
+    <Modal onClose={onClose} className="max-w-xl">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <Database className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">Lake access — {workload.name}</DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
       </div>
-    </div>
+      <div className="p-4 space-y-3 text-sm">
+        <p className="text-muted-foreground">
+          This Workload was provisioned with <strong>user-bound Catalyst credentials</strong> as
+          environment variables (values are injected into the Workload, never shown here):
+        </p>
+        <ul className="font-mono text-xs space-y-1">
+          <li>CATALYST_API_URL <span className="text-muted-foreground">— REST API base</span></li>
+          <li>CATALYST_API_KEY <span className="text-muted-foreground">— your per-Workload lake key</span></li>
+          <li>CATALYST_ICEBERG_URI <span className="text-muted-foreground">— Iceberg REST catalog</span></li>
+        </ul>
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-xs uppercase tracking-wide text-muted-foreground">Starter snippet ({slug || "shell"})</span>
+            <button onClick={copy} className="text-xs text-primary hover:underline">Copy</button>
+          </div>
+          <pre className="rounded border bg-background/60 p-3 text-xs overflow-auto whitespace-pre-wrap">{snippet}</pre>
+        </div>
+        <LakeBrowser />
+        <p className="text-xs text-muted-foreground">
+          Tables use <code>catalog.namespace.table</code> notation; columns are snake_case
+          (ingestion may rename them — check the browser above).
+        </p>
+      </div>
+    </Modal>
   );
 }
 
@@ -157,49 +155,47 @@ function EnvInjectedModal({ owner, repo, workload, onClose }:
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[85vh] flex flex-col">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <Braces className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Environment — {workload.name}</span>
-          <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
-          <button onClick={onClose} className="p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <div className="flex-1 overflow-auto p-3 text-sm">
-          {error && <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-status-error">{error}</div>}
-          {!error && entries === null && <p className="text-muted-foreground">Loading…</p>}
-          {!error && entries !== null && entries.length === 0 && (
-            <p className="text-muted-foreground">No variables were injected into this Workload.</p>
-          )}
-          {!error && entries && entries.length > 0 && groups.map((g) => {
-            const rows = entries.filter((e) => e.type === g.type);
-            if (rows.length === 0) return null;
-            return (
-              <div key={g.type} className="mb-4">
-                <div className="flex items-center gap-2 mb-1 text-xs uppercase tracking-wide text-muted-foreground">
-                  {g.label} <span className="normal-case">· {g.hint}</span>
-                </div>
-                <ul className="divide-y border rounded-md">
-                  {rows.map((e) => (
-                    <li key={`${e.type}:${e.key}`} className="flex items-center gap-3 px-3 py-1.5 font-mono text-xs">
-                      <span className="font-medium text-primary shrink-0">{e.key}</span>
-                      <span className="ml-auto text-muted-foreground truncate">
-                        {e.type === "plain"
-                          ? e.value
-                          : <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" /> ••••••</span>}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-          <p className="text-xs text-muted-foreground mt-2">
-            Shows what was injected at this Workload&apos;s last spin-up/resume. Edits apply on the next resume.
-          </p>
-        </div>
+    <Modal onClose={onClose} className="max-w-2xl max-h-[85vh] flex flex-col">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <Braces className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">Environment — {workload.name}</DialogTitle>
+        <button onClick={load} title="Refresh" className="ml-auto p-1 rounded hover:bg-secondary"><RefreshCw className="h-4 w-4" /></button>
+        <DialogClose className="p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
       </div>
-    </div>
+      <div className="flex-1 overflow-auto p-3 text-sm">
+        {error && <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-status-error">{error}</div>}
+        {!error && entries === null && <p className="text-muted-foreground">Loading…</p>}
+        {!error && entries !== null && entries.length === 0 && (
+          <p className="text-muted-foreground">No variables were injected into this Workload.</p>
+        )}
+        {!error && entries && entries.length > 0 && groups.map((g) => {
+          const rows = entries.filter((e) => e.type === g.type);
+          if (rows.length === 0) return null;
+          return (
+            <div key={g.type} className="mb-4">
+              <div className="flex items-center gap-2 mb-1 text-xs uppercase tracking-wide text-muted-foreground">
+                {g.label} <span className="normal-case">· {g.hint}</span>
+              </div>
+              <ul className="divide-y border rounded-md">
+                {rows.map((e) => (
+                  <li key={`${e.type}:${e.key}`} className="flex items-center gap-3 px-3 py-1.5 font-mono text-xs">
+                    <span className="font-medium text-primary shrink-0">{e.key}</span>
+                    <span className="ml-auto text-muted-foreground truncate">
+                      {e.type === "plain"
+                        ? e.value
+                        : <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" /> ••••••</span>}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })}
+        <p className="text-xs text-muted-foreground mt-2">
+          Shows what was injected at this Workload&apos;s last spin-up/resume. Edits apply on the next resume.
+        </p>
+      </div>
+    </Modal>
   );
 }
 
@@ -234,6 +230,7 @@ export function WorkloadsSection({ owner, repo, onError }:
   const [envFor, setEnvFor] = useState<Workload | null>(null);
   const [metricsFor, setMetricsFor] = useState<Workload | null>(null);
   const [manageFor, setManageFor] = useState<Workload | null>(null);
+  const confirm = useConfirm();
   const toast = useToast();
 
   const share = async (id: string) => {
@@ -278,8 +275,12 @@ export function WorkloadsSection({ owner, repo, onError }:
     const warning = dirty > 0
       ? `${dirty} uncommitted change${dirty === 1 ? "" : "s"} on its volume will be LOST. `
       : "Uncommitted changes on its volume will be lost. ";
-    if (!window.confirm(
-      `Delete Workload "${w.name}"?\n\n${warning}Commit and push first if you want to keep them.`)) return;
+    if (!(await confirm({
+      title: `Delete Workload "${w.name}"?`,
+      description: `${warning}Commit and push first if you want to keep them.`,
+      confirmLabel: "Delete Workload",
+      destructive: true,
+    }))) return;
     try { await deleteWorkload(owner, repo, w.id); toast.success("Workload deleted"); load(); }
     catch (e) { const m = (e as Error).message; onError(m); toast.error(m); }
   };
@@ -329,58 +330,61 @@ export function WorkloadsSection({ owner, repo, onError }:
   };
 
   return (
-    <div className="glow-hover rounded-lg border bg-card p-4">
-      <div className="flex items-center justify-between mb-3">
-        <h2 className="text-lg font-semibold flex items-center gap-2">
+    <Card>
+      <CardHeader>
+        <CardTitle as="h2" className="flex items-center gap-2 text-lg">
           <Cpu className="h-5 w-5 text-primary" /> Workloads
-        </h2>
-        {tab === "model" ? (
-          <button onClick={() => setDeployOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-            <Plus className="h-4 w-4" /> Deploy Model
-          </button>
-        ) : (
-          <button onClick={() => setDialog({})}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-            <Plus className="h-4 w-4" /> New Workload
-          </button>
-        )}
-      </div>
+        </CardTitle>
+        <CardAction>
+          {tab === "model" ? (
+            <button onClick={() => setDeployOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+              <Plus className="h-4 w-4" /> Deploy Model
+            </button>
+          ) : (
+            <button onClick={() => setDialog({})}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+              <Plus className="h-4 w-4" /> New Workload
+            </button>
+          )}
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        <WorkloadTabs counts={counts} active={tab} onChange={setTab}
+          modelCount={models === null ? null : models.length} />
 
-      <WorkloadTabs counts={counts} active={tab} onChange={setTab}
-        modelCount={models === null ? null : models.length} />
-
-      <div className="pt-3">
-        {tab === "model" ? (
-          <ModelsGrid owner={owner} repo={repo} models={models}
-            onRefresh={loadModels} onDeploy={() => setDeployOpen(true)} onError={onError} />
-        ) : workloads === null ? (
-          <p className="text-sm text-muted-foreground">Loading Workloads…</p>
-        ) : shown.length === 0 ? (
-          <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
-            description={typeCard.blurb}
-            action={
-              <button onClick={() => setDialog({})}
-                className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-                <Plus className="h-4 w-4" /> New Workload
-              </button>
-            } />
-        ) : (
-          /* 3 columns >=1280px, 2 at 900-1279, 1 below — never 4, so tiles
-             stay near-square. Grid stretch gives row-mates equal heights. */
-          <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
-            {shown.map((w) => (
-              <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions}
-                pause={{
-                  enabled: quota?.pause.enabled ?? false,
-                  maxMinutes: quota?.pause.max_minutes ?? 0,
-                  containerSupports: !(w.containerId && noPauseContainers.has(w.containerId)),
-                }}
-                star={<StarToggle type="workload" id={w.id} name={w.name} size="sm" />} />
-            ))}
-          </div>
-        )}
-      </div>
+        <div className="pt-3">
+          {tab === "model" ? (
+            <ModelsGrid owner={owner} repo={repo} models={models}
+              onRefresh={loadModels} onDeploy={() => setDeployOpen(true)} onError={onError} />
+          ) : workloads === null ? (
+            <p className="text-sm text-muted-foreground">Loading Workloads…</p>
+          ) : shown.length === 0 ? (
+            <EmptyState icon={<Cpu />} title={`No ${typeCard.label} Workloads`}
+              description={typeCard.blurb}
+              action={
+                <button onClick={() => setDialog({})}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+                  <Plus className="h-4 w-4" /> New Workload
+                </button>
+              } />
+          ) : (
+            /* 3 columns >=1280px, 2 at 900-1279, 1 below — never 4, so tiles
+               stay near-square. Grid stretch gives row-mates equal heights. */
+            <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
+              {shown.map((w) => (
+                <WorkloadTile key={w.id} workload={w} metrics={metrics} actions={actions}
+                  pause={{
+                    enabled: quota?.pause.enabled ?? false,
+                    maxMinutes: quota?.pause.max_minutes ?? 0,
+                    containerSupports: !(w.containerId && noPauseContainers.has(w.containerId)),
+                  }}
+                  star={<StarToggle type="workload" id={w.id} name={w.name} size="sm" />} />
+              ))}
+            </div>
+          )}
+        </div>
+      </CardContent>
       {terminalFor && <WorkloadTerminalModal workload={terminalFor} onClose={() => setTerminalFor(null)} />}
       {sshFor && <SshConnectModal workload={sshFor} onClose={() => setSshFor(null)} />}
       {logsFor && <LogViewerModal runtimeId={logsFor.id} name={logsFor.name} onClose={() => setLogsFor(null)} />}
@@ -399,6 +403,6 @@ export function WorkloadsSection({ owner, repo, onError }:
         <DeployModelDialog owner={owner} repo={repo} runtimes={devRuntimes}
           onClose={() => setDeployOpen(false)} onDeployed={loadModels} />
       )}
-    </div>
+    </Card>
   );
 }

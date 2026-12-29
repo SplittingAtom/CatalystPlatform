@@ -6,12 +6,9 @@
 .query textarea:focus-visible { box-shadow: inset 0 0 0 2px var(--ring); }
 .query .actions { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: var(--bg-2); border-top: 1px solid var(--line); }
 .query .actions .hint { flex: 1; }
-.query .actions .engine { display: inline-flex; align-items: center; gap: 4px; }
-.query .actions .engine select { font: inherit; color: inherit; background: var(--bg-1, transparent); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
-.query .results { flex: 1; overflow: auto; padding: 8px 10px; min-height: 0; }
+.query .results { flex: 1; display: flex; flex-direction: column; overflow: auto; padding: 8px 10px; min-height: 0; }
 .query .results .grid-wrap { max-height: none; }
 .query .primary:disabled, .query .ghost:disabled { opacity: 0.5; cursor: default; }
-.query .meta { display: flex; gap: 12px; margin: 0 0 6px; }
 
 /* Fit (sizing.ts): a frame that grows with the app up to the host's maxHeight
    (Kobe's chat cards). Size to content between the 460px floor and that cap;
@@ -19,3 +16,62 @@
 :root[data-sizing="fit"] .query:not(.is-fullscreen) { height: auto; max-height: var(--frame-max-height); }
 :root[data-sizing="fit"] .query:not(.is-fullscreen) .editor { flex: none; }
 :root[data-sizing="fit"] .query:not(.is-fullscreen) .results { flex: 1 1 auto; }
+
+/* CAT-296: engine toggle (the Catalyst Query tool's blue DuckDB / orange DataFusion), Execute on the right. */
+.query .execute { margin-left: 2px; }
+.engine-toggle { display: inline-flex; }
+.engine-btn { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--line); background: transparent; color: var(--fg-2); cursor: pointer; font-size: var(--font-text-xs-size, 12px); white-space: nowrap; }
+.engine-btn:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+.engine-btn:last-child { border-radius: 0 var(--radius) var(--radius) 0; border-left: 0; }
+.engine-btn .icon { width: 12px; height: 12px; }
+.engine-btn.duckdb .icon { color: #2563eb; }
+.engine-btn.datafusion .icon { color: #f97316; }
+.engine-btn.on .icon { color: inherit; }
+.engine-btn.duckdb.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+.engine-btn.datafusion.on { background: #f97316; border-color: #f97316; color: #fff; }
+.engine-btn:disabled { opacity: 0.6; cursor: default; }
+
+/* Results bar: count, server/total time, engine, Table | Chart. */
+.results-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 6px; }
+.results-bar .count { font-weight: var(--font-weight-medium, 500); }
+.results-bar .spacer { flex: 1; }
+.engine-badge { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; font-size: var(--font-text-xs-size, 11px); }
+.engine-badge .icon { width: 11px; height: 11px; }
+.engine-badge.duckdb { color: #2563eb; }
+.engine-badge.datafusion { color: #f97316; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 0; background: transparent; color: var(--fg-2); cursor: pointer; font-size: var(--font-text-xs-size, 12px); }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--accent-bg); color: var(--accent-fg); }
+.seg .icon { width: 12px; height: 12px; }
+.co-toggle { gap: 4px; font-size: var(--font-text-xs-size, 12px); border: 1px solid var(--line); padding: 3px 8px; }
+.co-toggle.on { background: var(--bg-2); color: var(--fg); }
+
+/* Table: sortable headers and a filter row under them. */
+.query .results .rt { flex: 1; min-height: 0; }
+.rt thead th { position: sticky; background: var(--bg-2); z-index: 1; }
+.rt thead tr:first-child th { top: 0; }
+.rt thead tr.filters th { top: 26px; padding: 2px 4px 4px; }
+.rt .sort { display: flex; align-items: center; gap: 4px; width: 100%; padding: 2px 0; border: 0; background: transparent; cursor: pointer; font: inherit; font-weight: var(--font-weight-semibold, 600); color: var(--fg); text-align: left; white-space: nowrap; }
+.rt .sort .icon { width: 12px; height: 12px; opacity: 0.35; }
+.rt .sort.on .icon, .rt .sort:hover .icon { opacity: 1; }
+.rt .filters input { width: 100%; min-width: 64px; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); font: inherit; font-weight: normal; }
+.rt > p { margin: 8px; }
+
+/* Chart: full width; the tools drop down over it instead of taking a column. */
+.chart-area { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 320px; }
+.chart-box { position: relative; flex: 1; min-height: 320px; }
+.chart-canvas { position: absolute; inset: 0; }
+.chart-empty { margin: 16px 4px; }
+.chart-options { position: absolute; top: 0; left: 0; right: 0; z-index: 5; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); font-size: var(--font-text-xs-size, 12px); }
+.co-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.co-label { width: 64px; color: var(--fg-2); }
+.co-close { margin-left: auto; }
+.chart-options select { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 2px 4px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 4px; border: 1px solid var(--line); border-radius: 999px; }
+.chip input[type="color"] { width: 16px; height: 16px; padding: 0; border: 0; background: none; cursor: pointer; }
+.chip .ghost { padding: 1px; }
+.co-checks label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+:root[data-sizing="fit"] .query:not(.is-fullscreen) .chart-area { flex: none; height: 340px; }
+/* Resolves the theme variables to rgb() for ECharts (Results.tsx readTheme). */
+.theme-probe { position: absolute; width: 0; height: 0; overflow: hidden; border-top: 1px solid var(--line); color: var(--fg); background-color: var(--fg-2); pointer-events: none; }

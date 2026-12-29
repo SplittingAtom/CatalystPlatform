@@ -5,7 +5,7 @@ import {
   Boxes, FileCode2, GitFork, History, Hammer, Loader2, Power, RefreshCw,
   Save, Trash2, Undo2, X,
 } from "lucide-react";
-import { CodeEditor, StatusDot } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, UNSAVED_CHANGES, CodeEditor, StatusDot } from "@catalyst/ui";
 import {
   deleteContainer, forkContainer, getBuildStatus, getContainerDockerfile,
   getContainerLogs, patchContainer, putContainerDockerfile,
@@ -29,6 +29,7 @@ export function ContainerDetail({ container, initialTab = "overview", onClose, o
   const [tab, setTab] = useState<DetailTab>(initialTab);
   const [error, setError] = useState<string | null>(null);
   const [building, setBuilding] = useState(rt.status === "building");
+  const [dirty, setDirty] = useState(false);
 
   // Poll the latest build while one is running so the whole dialog (all
   // tabs) knows when Build actions may re-enable.
@@ -57,57 +58,55 @@ export function ContainerDetail({ container, initialTab = "overview", onClose, o
   }, [onChanged]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-3xl max-h-[92vh] flex flex-col">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <Boxes className="h-4 w-4 text-primary" />
-          <span className="font-semibold">{rt.name}</span>
-          <span className="text-xs text-muted-foreground font-mono">{rt.slug}</span>
-          {building && (
-            <span className="inline-flex items-center gap-1 text-xs text-status-warning">
-              <Loader2 className="h-3 w-3 animate-spin" /> building
-            </span>
-          )}
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex gap-1 px-3 pt-2 border-b">
-          {([
-            ["overview", "Overview", Boxes],
-            ["dockerfile", "Dockerfile", FileCode2],
-            ["versions", "Versions", History],
-          ] as const).map(([key, label, Icon]) => (
-            <button key={key} onClick={() => setTab(key)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-t-md border border-b-0 ${
-                tab === key ? "bg-card font-medium" : "bg-muted text-muted-foreground hover:text-foreground"
-              }`}>
-              <Icon className="h-3.5 w-3.5" /> {label}
-              {key === "versions" && (rt.version_count ?? 0) > 0 && (
-                <span className="text-[10px] rounded-full border px-1.5">{rt.version_count}</span>
-              )}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex-1 overflow-auto p-4">
-          {error && <p className="text-sm text-status-error mb-3">{error}</p>}
-          {tab === "overview" && (
-            <OverviewTab rt={rt} onError={setError} onUpdated={applyUpdated}
-              onDeleted={() => { onChanged(); onClose(); }} onForked={onForked} />
-          )}
-          {tab === "dockerfile" && (
-            <DockerfileTab rt={rt} building={building} onError={setError}
-              onBuildStarted={startedBuild} onSaved={applyUpdated} />
-          )}
-          {tab === "versions" && (
-            <ContainerVersionsTab rt={rt} building={building} onError={setError}
-              onRuntimeUpdated={applyUpdated} onBuildStarted={startedBuild} />
-          )}
-        </div>
+    <Modal onClose={onClose} guard={dirty ? UNSAVED_CHANGES : null} className="max-w-3xl max-h-[92vh] flex flex-col">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <Boxes className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">{rt.name}</DialogTitle>
+        <span className="text-xs text-muted-foreground font-mono">{rt.slug}</span>
+        {building && (
+          <span className="inline-flex items-center gap-1 text-xs text-status-warning">
+            <Loader2 className="h-3 w-3 animate-spin" /> building
+          </span>
+        )}
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close">
+          <X className="h-4 w-4" />
+        </DialogClose>
       </div>
-    </div>
+
+      <div className="flex gap-1 px-3 pt-2 border-b">
+        {([
+          ["overview", "Overview", Boxes],
+          ["dockerfile", "Dockerfile", FileCode2],
+          ["versions", "Versions", History],
+        ] as const).map(([key, label, Icon]) => (
+          <button key={key} onClick={() => setTab(key)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-t-md border border-b-0 ${
+              tab === key ? "bg-card font-medium" : "bg-muted text-muted-foreground hover:text-foreground"
+            }`}>
+            <Icon className="h-3.5 w-3.5" /> {label}
+            {key === "versions" && (rt.version_count ?? 0) > 0 && (
+              <span className="text-[10px] rounded-full border px-1.5">{rt.version_count}</span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 overflow-auto p-4">
+        {error && <p className="text-sm text-status-error mb-3">{error}</p>}
+        {tab === "overview" && (
+          <OverviewTab rt={rt} onError={setError} onUpdated={applyUpdated}
+            onDeleted={() => { onChanged(); onClose(); }} onForked={onForked} />
+        )}
+        {tab === "dockerfile" && (
+          <DockerfileTab rt={rt} building={building} onError={setError}
+            onBuildStarted={startedBuild} onSaved={applyUpdated} onDirtyChange={setDirty} />
+        )}
+        {tab === "versions" && (
+          <ContainerVersionsTab rt={rt} building={building} onError={setError}
+            onRuntimeUpdated={applyUpdated} onBuildStarted={startedBuild} />
+        )}
+      </div>
+    </Modal>
   );
 }
 
@@ -185,7 +184,7 @@ function OverviewTab({ rt, onError, onUpdated, onDeleted, onForked }: {
         {forkName != null ? (
           <span className="inline-flex items-center gap-2 text-sm">
             <input value={forkName} onChange={(e) => setForkName(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") doFork(); if (e.key === "Escape") setForkName(null); }}
+              onKeyDown={(e) => { if (e.key === "Enter") doFork(); if (e.key === "Escape") { e.preventDefault(); setForkName(null); } }}
               autoFocus placeholder="New container name"
               aria-label="Fork name"
               className="w-56 rounded-md border bg-background px-2 py-1.5 text-sm" />
@@ -234,12 +233,14 @@ function OverviewTab({ rt, onError, onUpdated, onDeleted, onForked }: {
   );
 }
 
-function DockerfileTab({ rt, building, onError, onBuildStarted, onSaved }: {
+function DockerfileTab({ rt, building, onError, onBuildStarted, onSaved, onDirtyChange }: {
   rt: RuntimeImage;
   building: boolean;
   onError: (e: string | null) => void;
   onBuildStarted: () => void;
   onSaved: (r: RuntimeImage) => void;
+  /** Tells the modal whether closing would lose edits. */
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [dockerfile, setDockerfile] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -278,11 +279,17 @@ function DockerfileTab({ rt, building, onError, onBuildStarted, onSaved }: {
     setBusy(false);
   };
 
+  const dirty = dockerfile != null && (dockerfile !== original.current || note !== "");
+  useEffect(() => {
+    onDirtyChange(dirty);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
+
   if (dockerfile == null) {
     return <p className="text-sm text-muted-foreground">Loading Dockerfile…</p>;
   }
 
-  const dirty = dockerfile !== original.current;
+  const edited = dockerfile !== original.current;
 
   return (
     <div className="space-y-3">
@@ -292,11 +299,11 @@ function DockerfileTab({ rt, building, onError, onBuildStarted, onSaved }: {
         <input value={note} onChange={(e) => setNote(e.target.value)}
           placeholder="Version note (optional)"
           className="flex-1 rounded-md border bg-background px-2 py-1.5 text-sm" />
-        <button onClick={() => { setDockerfile(original.current); }} disabled={!dirty || busy}
+        <button onClick={() => { setDockerfile(original.current); }} disabled={!edited || busy}
           className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
           <Undo2 className="h-4 w-4" /> Revert
         </button>
-        <button onClick={() => save(false)} disabled={!dirty || busy || building}
+        <button onClick={() => save(false)} disabled={!edited || busy || building}
           className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
           <Save className="h-4 w-4" /> Save only
         </button>

@@ -13,6 +13,16 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 let supabaseClient: SupabaseClient | null = null;
 
+// One-shot SSO link confirmation for the next password login (CAT-301). The
+// link token itself never touches JS: it is an HttpOnly cookie on the API host,
+// sent because the login fetch uses credentials: "include".
+let pendingSsoLinkConfirm = false;
+
+/** Whether the next password login confirms linking the pending Microsoft account. */
+export function setPendingSsoLinkConfirm(confirm: boolean) {
+  pendingSsoLinkConfirm = confirm;
+}
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 /**
@@ -31,15 +41,20 @@ function createProxyFetch() {
       if (grantType === "password") {
         // Login request - proxy through /auth/login
         const body = init?.body ? JSON.parse(init.body as string) : {};
+        const linkConfirm = pendingSsoLinkConfirm;
+        pendingSsoLinkConfirm = false; // single use, whatever the outcome
 
         return fetch(`${API_URL}/auth/login`, {
           method: "POST",
+          // Sends the API-host SSO link cookie (if any); the API consumes it.
+          credentials: "include",
           headers: {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
             email: body.email,
             password: body.password,
+            ...(linkConfirm ? { sso_link_confirm: true } : {}),
           }),
         });
       } else if (grantType === "refresh_token") {
@@ -60,9 +75,14 @@ function createProxyFetch() {
 
     // Proxy user info requests
     if (url.includes("/auth/v1/user")) {
+      // Forward only the bearer token. supabase-js also sends apikey and
+      // x-client-info, which the API's CORS policy does not allow, so the
+      // preflight failed and setSession() (used by the SSO completion page)
+      // could never validate the session.
+      const authorization = new Headers(init?.headers).get("Authorization");
       return fetch(`${API_URL}/auth/user`, {
         method: "GET",
-        headers: init?.headers as HeadersInit,
+        headers: authorization ? { Authorization: authorization } : {},
       });
     }
 

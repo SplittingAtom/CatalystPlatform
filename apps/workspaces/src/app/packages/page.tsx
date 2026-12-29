@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Package as PackageIcon, Plus, Trash2, Upload, X } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { Card, CardContent, DialogClose, DialogTitle, Modal, UNSAVED_CHANGES, useConfirm, useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import { parseRequirements, ReqEditor } from "@/components/package-req-editor";
@@ -16,14 +16,19 @@ export default function PackagesPage() {
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const load = useCallback(() => {
     getPackages().then(setRows).catch((e) => toast.error((e as Error).message));
   }, [toast]);
   useEffect(load, [load]);
 
-  const onDelete = async (id: string) => {
-    if (!window.confirm("Delete this package bundle?")) return;
+  const onDelete = async (id: string, bundle: string) => {
+    if (!(await confirm({
+      title: `Delete package bundle "${bundle}"?`,
+      confirmLabel: "Delete bundle",
+      destructive: true,
+    }))) return;
     try { await deletePackage(id); toast.success("Bundle deleted"); load(); }
     catch (e) { toast.error((e as Error).message); }
   };
@@ -44,37 +49,39 @@ export default function PackagesPage() {
         Package bundles pip-install into a container at provision. Pick one in the
         provisioning panel on any Project page.
       </p>
-      <div className="glow-hover rounded-lg border bg-card p-4">
-        {rows === null ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : rows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No package bundles yet.</p>
-        ) : (
-          <ul className="divide-y">
-            {rows.map((p) => (
-              <li key={p.id}>
-                <div className="flex items-center gap-2 py-2 text-sm">
-                  <button onClick={() => setOpenId(openId === p.id ? null : p.id)}
-                    className="flex items-center gap-2 flex-1 text-left hover:text-primary">
-                    <ChevronRight className={`h-4 w-4 transition-transform ${openId === p.id ? "rotate-90" : ""}`} />
-                    <PackageIcon className="h-4 w-4 text-muted-foreground" />
-                    <span className="font-medium">{p.name}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {p.requirements?.length ?? 0} package{(p.requirements?.length ?? 0) === 1 ? "" : "s"}
-                    </span>
-                  </button>
-                  <button onClick={() => onDelete(p.id)} title="Delete bundle"
-                    className="p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
-                </div>
-                {openId === p.id && (
-                  <BundleEditor pkg={p} onSaved={() => { toast.success("Bundle updated"); load(); }}
-                    onError={(m) => toast.error(m)} />
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <Card>
+        <CardContent>
+          {rows === null ? (
+            <p className="text-sm text-muted-foreground">Loading…</p>
+          ) : rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No package bundles yet.</p>
+          ) : (
+            <ul className="divide-y">
+              {rows.map((p) => (
+                <li key={p.id}>
+                  <div className="flex items-center gap-2 py-2 text-sm">
+                    <button onClick={() => setOpenId(openId === p.id ? null : p.id)}
+                      className="flex items-center gap-2 flex-1 text-left hover:text-primary">
+                      <ChevronRight className={`h-4 w-4 transition-transform ${openId === p.id ? "rotate-90" : ""}`} />
+                      <PackageIcon className="h-4 w-4 text-muted-foreground" />
+                      <span className="font-medium">{p.name}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {p.requirements?.length ?? 0} package{(p.requirements?.length ?? 0) === 1 ? "" : "s"}
+                      </span>
+                    </button>
+                    <button onClick={() => onDelete(p.id, p.name)} title="Delete bundle"
+                      className="p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
+                  </div>
+                  {openId === p.id && (
+                    <BundleEditor pkg={p} onSaved={() => { toast.success("Bundle updated"); load(); }}
+                      onError={(m) => toast.error(m)} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
       {creating && (
         <PackageDialog onClose={() => setCreating(false)}
           onDone={() => { setCreating(false); toast.success("Bundle created"); load(); }}
@@ -113,6 +120,7 @@ function PackageDialog({ onClose, onDone, onError }:
   const [reqs, setReqs] = useState<PackageReq[]>([]);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const dirty = name !== "" || reqs.length > 0;
 
   const onDrop = async (e: React.DragEvent) => {
     e.preventDefault();
@@ -137,35 +145,33 @@ function PackageDialog({ onClose, onDone, onError }:
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-lg"
+    <Modal onClose={onClose} guard={dirty ? UNSAVED_CHANGES : null} className="max-w-lg"
         onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}>
-        <div className="flex items-center gap-2 p-3 border-b">
-          <PackageIcon className="h-4 w-4 text-primary" />
-          <span className="font-semibold">New package bundle</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <div className="p-3 space-y-3">
-          <label className="text-sm block">
-            <span className="block text-muted-foreground mb-1">Name</span>
-            <input value={name} onChange={(e) => setName(e.target.value)}
-              className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
-          </label>
-          <div className={`rounded-md border-2 border-dashed p-3 text-center text-sm transition-colors ${dragging ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>
-            <Upload className="h-4 w-4 inline mr-1.5 -mt-0.5" />
-            Drop a <code>requirements.txt</code> here to import its packages
-          </div>
-          <ReqEditor reqs={reqs} onChange={setReqs} />
-        </div>
-        <div className="flex justify-end p-3 border-t">
-          <button onClick={save} disabled={busy}
-            className="rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-            {busy ? "Creating…" : "Create bundle"}
-          </button>
-        </div>
+      <div className="flex items-center gap-2 p-3 border-b">
+        <PackageIcon className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">New package bundle</DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
       </div>
-    </div>
+      <div className="p-3 space-y-3">
+        <label className="text-sm block">
+          <span className="block text-muted-foreground mb-1">Name</span>
+          <input data-initial-focus value={name} onChange={(e) => setName(e.target.value)}
+            className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
+        </label>
+        <div className={`rounded-md border-2 border-dashed p-3 text-center text-sm transition-colors ${dragging ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"}`}>
+          <Upload className="h-4 w-4 inline mr-1.5 -mt-0.5" />
+          Drop a <code>requirements.txt</code> here to import its packages
+        </div>
+        <ReqEditor reqs={reqs} onChange={setReqs} />
+      </div>
+      <div className="flex justify-end p-3 border-t">
+        <button onClick={save} disabled={busy}
+          className="rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
+          {busy ? "Creating…" : "Create bundle"}
+        </button>
+      </div>
+    </Modal>
   );
 }

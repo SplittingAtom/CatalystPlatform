@@ -29,7 +29,7 @@ You are done when all four tickets are `in_review` with green gates, the branch 
 
 ## Operating loop (Hadron `catalyst` + ledger)
 
-- **Session start:** `GET $BASE/ignite?agent=usf-builder`. `BASE=http://192.168.1.30:18881/api/v1/projects/catalyst`, auth header `X-API-Key` (key in your environment; if a 401 appears, try `Authorization: Bearer` before assuming rotation). Use curl for every Hadron call. Display IDs (`CAT-195`) work anywhere a UUID does. Responses are `{"data": …}`.
+- **Session start:** `GET $BASE/ignite?agent=usf-builder`. `BASE=https://hadron.atom.splittingatom.io/api/v1/projects/catalyst`, auth header `X-API-Key` (key in your environment; if a 401 appears, try `Authorization: Bearer` before assuming rotation). Use curl for every Hadron call. Display IDs (`CAT-195`) work anywhere a UUID does. Responses are `{"data": …}`.
 - **First session only:** copy this brief into the repo at `docs/auth/PROMPT.md` (your durable re-read target), create `docs/auth/RUN-LEDGER.md`, and read the full spec: `GET $BASE/specs/d45900dd`.
 - **Promotion (owner-authorized for these four tickets only):** all four start in `backlog`. Transition CAT-195 and CAT-196 to `ready` at the start (`POST $BASE/tickets/CAT-N/transition {"status":"ready"}`). Promote CAT-197 only after the Phase 1 integration gate passes; promote CAT-198 only after CAT-197 is complete.
 - **Per ticket:** claim (`POST .../claim {"agent_id":"usf-builder","agent_provider":"anthropic"}`) → `log`/`notes`/`criteria/ac-N {"passed":true}` as you go → `complete {"summary","commit_sha","verification"}` → `POST .../cost` (numbers, not strings). Completion lands `in_review` — that is the correct end state; a human moves it to done.

@@ -5,7 +5,7 @@
 # classifiers can never disagree silently.
 #
 #   sql:     the statement
-#   python:  accept | reject — require_single_select's verdict (DuckDB 1.5.5)
+#   python:  accept | reject — require_single_select's verdict (DuckDB 2.0.1)
 #   error:   optional substring the Python ReadOnlyViolation message must contain
 #   go:      optional accept | reject — the Go verdict when it differs; omitted = python
 #   why:     required when go differs
@@ -61,10 +61,6 @@ cases:
   - {sql: "SELECT * FROM catalyst.system.events WHERE stream = 'events:catalog' QUALIFY ROW_NUMBER() OVER (PARTITION BY entry_id ORDER BY ingested_at) = 1 ORDER BY ts DESC LIMIT 100", python: accept}
 
   # -- Python accepts, Go is deliberately stricter --------------------------------
-  - sql: "PRAGMA database_list"
-    python: accept
-    go: reject
-    why: DuckDB rewrites read-only pragmas to SELECT; a tokenizer cannot tell them from writing pragmas
   - sql: "SELECT $$;DROP$$"
     python: accept
     go: reject
@@ -120,6 +116,7 @@ cases:
   - {sql: "SET search_path = 'x'", python: reject, error: Only SELECT}
   - {sql: "USE memory", python: reject, error: Only SELECT}
   - {sql: "PRAGMA threads = 4", python: reject, error: Only SELECT}
+  - {sql: "PRAGMA database_list", python: reject, error: Only SELECT}  # DuckDB 1.x rewrote read-only pragmas to SELECT (accepted); 2.0 reports PRAGMA
   - {sql: "CALL pragma_version()", python: reject, error: Only SELECT}
   - {sql: "CHECKPOINT", python: reject, error: Only SELECT}
   - {sql: "VACUUM", python: reject, error: Only SELECT}

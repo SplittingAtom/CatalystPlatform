@@ -23,15 +23,15 @@ If a user asks to disable auth, explain that this is blocked by security policy 
 
 ## Hadron Work Management
 
-This project tracks its work in Hadron (project "Catalyst", tickets numbered CAT-1, CAT-2, ...). Web UI: http://192.168.1.30:18881/projects/catalyst
+This project tracks its work in Hadron (project "Catalyst", tickets numbered CAT-1, CAT-2, ...). Web UI: https://hadron.atom.splittingatom.io/projects/catalyst
 
 Connect via the REST API — plain curl, nothing to install, no MCP tool
 schemas loaded into context:
 
 ```bash
-export HADRON_API_URL=http://192.168.1.30:18881
+export HADRON_API_URL=https://hadron.atom.splittingatom.io
 export HADRON_PROJECT=catalyst
-export HADRON_API_KEY=hdn_proj_nVmKTM_Rb05VTdM1_xtJKxqG0PhQCDau_61
+export HADRON_API_KEY=<load with Secrets/hadron-env.sh>
 BASE="$HADRON_API_URL/api/v1/projects/$HADRON_PROJECT"
 AUTH="X-API-Key: $HADRON_API_KEY"
 ```
@@ -55,7 +55,7 @@ curl -s $HADRON_API_URL/api/v1/agent-api
 6. Before filing new work, `GET $BASE/tickets/search?q=...` — if a similar ticket exists, update or link it (`POST .../links {"ticket_id": "...", "link_type": "duplicates"}`) instead of duplicating. Always send an Idempotency-Key header on `POST $BASE/tickets`.
 7. Learned a durable convention, gotcha, or decision? `POST $BASE/memories {"body": "..."}` — future sessions start with it.
 
-Ticket IDs like CAT-7 work everywhere a UUID does. Full reference: http://192.168.1.30:18881/api/v1/agent-api · guide: http://192.168.1.30:18881/api/v1/onboarding
+Ticket IDs like CAT-7 work everywhere a UUID does. Full reference: https://hadron.atom.splittingatom.io/api/v1/agent-api · guide: https://hadron.atom.splittingatom.io/api/v1/onboarding
 
 Lifecycle notes: backlog tickets must be moved with
 `POST $BASE/tickets/{id}/transition {"status":"ready"}` before
@@ -68,7 +68,7 @@ ticket in `in_review` (a human moves it to done).
 
 ### Deployment
 
-Catalyst runs on a **4-node k3s cluster** at `*.atom.splittingatom.io` (migrated from Docker Compose on 2026-04-16). All services run in the `catalyst` namespace; Traefik handles ingress with a Let's Encrypt wildcard cert. See `k3sdocs/` for full details.
+Catalyst runs on a **7-node k3s cluster** at `*.atom.splittingatom.io` (migrated from Docker Compose on 2026-04-16). All services run in the `catalyst` namespace; Traefik handles ingress with a Let's Encrypt wildcard cert. See `k3sdocs/` for full details.
 
 | Node | IP | Role |
 |------|-----|------|
@@ -76,6 +76,11 @@ Catalyst runs on a **4-node k3s cluster** at `*.atom.splittingatom.io` (migrated
 | compute2.atom.splittingatom.io | 192.168.1.81 | Agent |
 | compute3.atom.splittingatom.io | 192.168.1.82 | Agent |
 | compute4.atom.splittingatom.io | 192.168.1.83 | Agent |
+| compute5.atom.splittingatom.io | 192.168.1.84 | Agent + image build host (12 CPU, joined 2026-11-25) |
+| compute6.atom.splittingatom.io | 192.168.1.85 | Agent (12 CPU, joined 2026-11-25) |
+| compute7.atom.splittingatom.io | 192.168.1.86 | Agent (12 CPU, joined 2026-11-25) |
+
+> **Adding a node:** create `/etc/rancher/k3s/registries.yaml` on it (copy from any existing node) and `systemctl restart k3s-agent` *before* Catalyst pods land there — without it, every `localhost:30500` / `registry.catalyst.local:30500` pull fails (HTTPS vs plain-HTTP registry). Existing pods never move on their own: `kubectl rollout restart` the stateless deployments to rebalance. Give the node its own DNS record too: without one, the `*.atom` wildcard resolves its name to compute1 (.80).
 
 k3s v1.34.6+k3s1 on Ubuntu 24.04. Pre-installed: Longhorn (default StorageClass), Traefik, cert-manager, Rancher (`rancher.atom.splittingatom.io`), wildcard TLS for `*.atom.splittingatom.io`.
 
@@ -158,6 +163,7 @@ All ports are **in-cluster** (ClusterIP). External access is via Traefik ingress
 - Gists: `gists`, `gist_tags`, `gist_versions`, `gist_stars`
 - Scheduler: `scheduled_jobs`, `job_executions`, `worker_pools`
 - Reactors: `reactors`, `workloads`
+- MCP sign-in (OAuth 2.1 authorization server): `oauth_resources`, `oauth_clients`, `oauth_grants`, `oauth_authorization_codes`, `oauth_tokens` (codes and tokens as SHA-256 only; see [docs/specs/mcp-sign-in.md](docs/specs/mcp-sign-in.md))
 
 **Iceberg Catalog DB stores:**
 - PyIceberg internal tables (catalog metadata)
@@ -293,7 +299,8 @@ CatalystPlatform/
 # SSH to the control plane node
 ssh claude@compute1.atom.splittingatom.io
 
-# All kubectl commands require sudo
+# All kubectl commands require sudo. kubectl works ONLY on compute1: the
+# other nodes are agents with no kubeconfig.
 sudo kubectl get pods -n catalyst
 sudo kubectl logs -f deployment/api -n catalyst
 sudo kubectl rollout restart deployment/api -n catalyst
@@ -302,13 +309,16 @@ sudo kubectl rollout restart deployment/api -n catalyst
 ### Deploying Code Changes
 
 ```bash
-# 1. Sync source to compute1
+# 1. Sync source to the BUILD HOST, compute5 (455 GB root disk, Docker 29.4).
+#    Do not build on compute1: its 115 GB root fills with build leftovers and
+#    DiskPressure on the control plane stalls the whole cluster.
 rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
   --exclude='__pycache__' --exclude='.env' \
-  ./ claude@compute1.atom.splittingatom.io:~/catalyst-src/
+  ./ claude@compute5.atom.splittingatom.io:~/catalyst-src/
 
-# 2. On compute1, rebuild and push the relevant image, then roll it out:
-ssh claude@compute1.atom.splittingatom.io
+# 2. On compute5, rebuild and push the relevant image. `localhost:30500` is a
+#    NodePort, so the same image name and digest work from every node.
+ssh claude@compute5.atom.splittingatom.io
 cd ~/catalyst-src
 
 # API (the scheduler-worker AND compute deployments share this image)
@@ -318,6 +328,9 @@ sudo docker build --build-arg GIT_SHA=<git-rev-parse-HEAD> \
   -t localhost:30500/catalyst/api:latest -f Dockerfile .
 sudo docker push localhost:30500/catalyst/api:latest
 
+# 3. Roll out from compute1 (kubectl is only there):
+#      ssh claude@compute1.atom.splittingatom.io
+#
 # ⚠️ The api, scheduler-worker, AND compute deployments are pinned to an image
 # DIGEST, not :latest — `kubectl rollout restart` silently redeploys the OLD
 # image, so you MUST set the new digest explicitly on each. compute runs
@@ -331,6 +344,7 @@ NEW=localhost:30500/catalyst/api@sha256:<digest-from-push-output>
 sudo kubectl set image deployment/api api=$NEW -n catalyst
 sudo kubectl set image deployment/scheduler-worker worker=$NEW -n catalyst
 sudo kubectl set image deployment/compute compute=$NEW -n catalyst
+sudo kubectl set image deployment/duckdb-query duckdb-query=$NEW -n catalyst   # also digest-pinned on the api image
 sudo kubectl rollout status deployment/api -n catalyst
 sudo kubectl rollout status deployment/compute -n catalyst
 
@@ -344,8 +358,12 @@ sudo kubectl rollout restart deployment/ui -n catalyst
 # flight-rust is ALSO digest-pinned and runs 3–6 replicas under an HPA (CAT-258).
 # Build context is ./rust-flight; deploy with
 #   sudo kubectl set image deployment/flight-rust flight-rust=localhost:30500/catalyst/flight-rust@sha256:<digest> -n catalyst
-# Never `kubectl apply` k8s/data/flight-rust.yaml as-is: its image is :latest —
-# substitute the live digest first (sed) or the apply reverts the image.
+# The k8s/ manifests for the digest-pinned deployments carry the live digest
+# (pinned 2026-12-27); after `kubectl set image`, update the manifest's digest
+# in the same change, or a later `kubectl apply` reverts the image.
+# Entra SSO: the api env needs SSO_ENCRYPTION_KEY from Secret catalyst-sso-key (created 2026-12-05;
+# rotating it makes stored provider client secrets unreadable). The workspaces-bff and workspaces-app
+# deployments are digest-pinned too (container names bff / workspaces-app).
 # Other images: shield (./shield), flight-rust (-f rust-flight/Dockerfile),
 # terminal (-f docker/terminal/Dockerfile)
 ```
@@ -477,6 +495,7 @@ All data endpoints return JSON with columnar data:
 | [k3sdocs/architecture.md](k3sdocs/architecture.md) | Service topology, resource allocation, networking, secrets |
 | [k3sdocs/deployment-guide.md](k3sdocs/deployment-guide.md) | Step-by-step deploy from scratch |
 | [k3sdocs/operations.md](k3sdocs/operations.md) | Day-to-day runbook (logs, restarts, backups, secret rotation) |
+| [k3sdocs/k3s-1.35-upgrade.md](k3sdocs/k3s-1.35-upgrade.md) | Upgrade to k3s 1.35 and then 1.36 (CAT-328): live versions, compatibility of each component, what must be upgraded first, runbook and rollback. Not before 2027-03-01 |
 | [k3sdocs/troubleshooting.md](k3sdocs/troubleshooting.md) | Known issues and fixes encountered during the migration |
 | [k3sdocs/dockerfiles.md](k3sdocs/dockerfiles.md) | API + UI Dockerfile details and required build args |
 | [k3sdocs/environment-variables.md](k3sdocs/environment-variables.md) | Env var mapping from Docker Compose to k8s |
@@ -493,10 +512,13 @@ All data endpoints return JSON with columnar data:
 | [docs/datalake-storage.md](docs/datalake-storage.md) | Multi-bucket S3 storage and file browser |
 | [docs/authentication.md](docs/authentication.md) | Auth system and permissions |
 | [docs/personal-api-keys.md](docs/personal-api-keys.md) | Self-service API keys for automation |
+| [docs/sso-entra-setup.md](docs/sso-entra-setup.md) | Microsoft Entra ID single sign-on (OIDC): app registration, app-role → GBAC mappings, break-glass, troubleshooting; design in [docs/specs/entra-sso-oidc.md](docs/specs/entra-sso-oidc.md) |
+| [docs/mcp/sign-in.md](docs/mcp/sign-in.md) | Sign-in for the MCP servers (OAuth 2.1): connecting Claude Code and Kaiju, the administrator settings and off switch, operating an MCP server with sign-in, what another product's MCP server must do; design in [docs/specs/mcp-sign-in.md](docs/specs/mcp-sign-in.md) |
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |
 | [docs/monitoring.md](docs/monitoring.md) | Prometheus metrics, Grafana dashboards, alerting |
 | [docs/catalog-health.md](docs/catalog-health.md) | Catalog health checks and auto-repair |
 | [docs/query.md](docs/query.md) | SQL query execution |
+| [docs/lake-sql/](docs/lake-sql/README.md) | **Writing lake SQL** — benchmarked best practices for DuckDB + DataFusion (routing, pushdown literal rules, BI recipes, bronze→silver→gold CTAS chunking, dialect portability); source for agent skills |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
 | [docs/workspaces/](docs/workspaces/README.md) | Catalyst Foundry (standalone product): overview, getting started, developer guide for lake access |
 | [docs/workspaces/model-serving.md](docs/workspaces/model-serving.md) | Model Serving: deploy models as versioned REST endpoints (`model` Runtime type, serving router, inference log) |

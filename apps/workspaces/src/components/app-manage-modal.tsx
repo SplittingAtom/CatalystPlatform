@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle, Camera, ArrowUpCircle, TerminalSquare } from "lucide-react";
-import { StatusDot, useToast } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, StatusDot, useConfirm, useToast } from "@catalyst/ui";
 import {
   createSnapshot, deployRuntime, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
   rollbackRuntime, upgradeRuntime,
@@ -31,6 +31,7 @@ export function AppManageModal({ workload, onClose, onError }:
   const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const load = useCallback(() => {
     getRuntimeHealth(workload.id).then(setHealth).catch(() => {});
@@ -45,7 +46,11 @@ export function AppManageModal({ workload, onClose, onError }:
     finally { setBusy(false); }
   };
   const doUpgrade = async () => {
-    if (!window.confirm("Upgrade to the Container's latest version? The PV (app state) is retained.")) return;
+    if (!(await confirm({
+      title: "Upgrade to the Container's latest version?",
+      description: "The PV (app state) is retained.",
+      confirmLabel: "Upgrade",
+    }))) return;
     setBusy(true);
     try { const r = await upgradeRuntime(workload.id); toast.success(`Upgraded${r.version_number ? ` to v${r.version_number}` : ""} (PV retained)`); load(); }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
@@ -71,120 +76,118 @@ export function AppManageModal({ workload, onClose, onError }:
     ? `https://${workload.subdomain}.app.foundry.atom.splittingatom.io` : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-xl max-h-[85vh] overflow-auto">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <Rocket className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Manage — {workload.name}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
+    <Modal onClose={onClose} className="max-w-xl max-h-[85vh] overflow-auto">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <Rocket className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">Manage — {workload.name}</DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
+      </div>
+      <div className="p-4 space-y-4 text-sm">
+        {/* Access */}
+        <div className="flex items-center gap-2 flex-wrap">
+          {url && <a href={url} target="_blank" rel="noreferrer" className="text-primary hover:underline font-mono text-xs">{url}</a>}
+          {workload.accessTier && <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground">{workload.accessTier}</span>}
         </div>
-        <div className="p-4 space-y-4 text-sm">
-          {/* Access */}
-          <div className="flex items-center gap-2 flex-wrap">
-            {url && <a href={url} target="_blank" rel="noreferrer" className="text-primary hover:underline font-mono text-xs">{url}</a>}
-            {workload.accessTier && <span className="text-[10px] rounded-full border px-1.5 py-0.5 text-muted-foreground">{workload.accessTier}</span>}
-          </div>
 
-          {/* Health */}
-          <div className="rounded-md border p-3">
-            <div className="flex items-center gap-2">
-              <HeartPulse className="h-4 w-4 text-primary" />
-              <span className="font-medium">Health</span>
-              <span className="ml-auto flex items-center gap-1.5 text-xs">
-                <StatusDot status={HEALTH_DOT[health?.health ?? "starting"] ?? "neutral"} />
-                {health?.health ?? "…"}{typeof health?.restart_count === "number" ? ` · ${health.restart_count} restarts` : ""}
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">Single replica — one workload, no rolling redundancy.</p>
-            {health?.crash_reason && (
-              <div className="mt-2 text-xs">
-                <p className="flex items-center gap-1 text-status-error"><AlertTriangle className="h-3 w-3" /> {health.crash_reason}</p>
-                {health.pre_crash_logs && (
-                  <pre className="mt-1 rounded border bg-background/60 p-2 overflow-auto max-h-40 whitespace-pre-wrap text-[11px]">{health.pre_crash_logs}</pre>
-                )}
-              </div>
-            )}
+        {/* Health */}
+        <div className="rounded-md border p-3">
+          <div className="flex items-center gap-2">
+            <HeartPulse className="h-4 w-4 text-primary" />
+            <span className="font-medium">Health</span>
+            <span className="ml-auto flex items-center gap-1.5 text-xs">
+              <StatusDot status={HEALTH_DOT[health?.health ?? "starting"] ?? "neutral"} />
+              {health?.health ?? "…"}{typeof health?.restart_count === "number" ? ` · ${health.restart_count} restarts` : ""}
+            </span>
           </div>
-
-          {/* Process (Run-from-repo / foundry.yaml apps) */}
-          {workload.appCommand && (
-            <div className="rounded-md border p-3">
-              <div className="flex items-center gap-2">
-                <TerminalSquare className="h-4 w-4 text-primary" />
-                <span className="font-medium">Process</span>
-                {workload.appPort != null && (
-                  <span className="ml-auto text-xs text-muted-foreground">port {workload.appPort}</span>
-                )}
-              </div>
-              <pre className="mt-2 rounded border bg-background/60 p-2 overflow-auto max-h-24 whitespace-pre-wrap text-[11px] font-mono">{workload.appCommand}</pre>
-              <p className="text-xs text-muted-foreground mt-1">
-                {CONFIG_SOURCE_LABEL[workload.configSource ?? ""] ?? "process config"}
-                {workload.appHealthPath ? ` · health ${workload.appHealthPath}` : ""}
-              </p>
+          <p className="text-xs text-muted-foreground mt-1">Single replica — one workload, no rolling redundancy.</p>
+          {health?.crash_reason && (
+            <div className="mt-2 text-xs">
+              <p className="flex items-center gap-1 text-status-error"><AlertTriangle className="h-3 w-3" /> {health.crash_reason}</p>
+              {health.pre_crash_logs && (
+                <pre className="mt-1 rounded border bg-background/60 p-2 overflow-auto max-h-40 whitespace-pre-wrap text-[11px]">{health.pre_crash_logs}</pre>
+              )}
             </div>
           )}
+        </div>
 
-          {/* Deploy */}
-          <div className="rounded-md border p-3">
-            <span className="font-medium">Deploy a git ref</span>
-            <div className="flex items-center gap-2 mt-2">
-              <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="branch, tag, or SHA"
-                className="flex-1 rounded-md border bg-background px-2 py-1 text-xs font-mono" />
-              <button onClick={doDeploy} disabled={busy || !ref.trim()}
-                className="inline-flex items-center gap-1 rounded-md bg-primary text-primary-foreground px-2.5 py-1 text-xs font-medium disabled:opacity-50">
-                <Rocket className="h-3 w-3" /> Deploy
-              </button>
-            </div>
-            {deploys.length > 0 && (
-              <ul className="mt-3 space-y-1">
-                {deploys.map((d, idx) => (
-                  <li key={d.sha + idx} className="flex items-center gap-2 text-xs">
-                    <span className="font-mono">{d.sha}</span>
-                    <span className="text-muted-foreground truncate">{d.ref}{d.note ? ` (${d.note})` : ""}</span>
-                    {idx === 0 && <span className="text-[10px] text-status-success">current</span>}
-                    {idx > 0 && (
-                      <button onClick={() => doRollback(d.sha)} disabled={busy} title="Roll back to this SHA"
-                        className="ml-auto inline-flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-secondary disabled:opacity-50">
-                        <RotateCcw className="h-3 w-3" /> rollback
-                      </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {deploys.length === 0 && <p className="text-xs text-muted-foreground mt-2">No deploys yet — deploy a ref to start history (last 5 kept).</p>}
-          </div>
-
-          {/* State + upgrades (D11) */}
+        {/* Process (Run-from-repo / foundry.yaml apps) */}
+        {workload.appCommand && (
           <div className="rounded-md border p-3">
             <div className="flex items-center gap-2">
-              <Camera className="h-4 w-4 text-primary" />
-              <span className="font-medium">State &amp; upgrades</span>
-              <div className="ml-auto flex items-center gap-1">
-                <button onClick={doSnapshot} disabled={busy} title="Longhorn snapshot of the app's volume"
-                  className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
-                  <Camera className="h-3 w-3" /> Snapshot
-                </button>
-                <button onClick={doUpgrade} disabled={busy} title="Bump to the Container's latest version (PV retained)"
-                  className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
-                  <ArrowUpCircle className="h-3 w-3" /> Upgrade
-                </button>
-              </div>
+              <TerminalSquare className="h-4 w-4 text-primary" />
+              <span className="font-medium">Process</span>
+              {workload.appPort != null && (
+                <span className="ml-auto text-xs text-muted-foreground">port {workload.appPort}</span>
+              )}
             </div>
-            <p className="text-xs text-muted-foreground mt-1">App state lives on the PV — it survives hibernate/resume and Container upgrades.</p>
-            {snapshots.length > 0 && (
-              <ul className="mt-2 space-y-1">
-                {snapshots.slice(0, 5).map((s) => (
-                  <li key={s.name} className="flex items-center gap-2 text-xs">
-                    <span className="font-mono truncate max-w-[16rem]">{s.name}</span>
-                    {s.created && <span className="ml-auto text-muted-foreground">{new Date(s.created).toLocaleString()}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <pre className="mt-2 rounded border bg-background/60 p-2 overflow-auto max-h-24 whitespace-pre-wrap text-[11px] font-mono">{workload.appCommand}</pre>
+            <p className="text-xs text-muted-foreground mt-1">
+              {CONFIG_SOURCE_LABEL[workload.configSource ?? ""] ?? "process config"}
+              {workload.appHealthPath ? ` · health ${workload.appHealthPath}` : ""}
+            </p>
           </div>
+        )}
+
+        {/* Deploy */}
+        <div className="rounded-md border p-3">
+          <span className="font-medium">Deploy a git ref</span>
+          <div className="flex items-center gap-2 mt-2">
+            <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="branch, tag, or SHA"
+              className="flex-1 rounded-md border bg-background px-2 py-1 text-xs font-mono" />
+            <button onClick={doDeploy} disabled={busy || !ref.trim()}
+              className="inline-flex items-center gap-1 rounded-md bg-primary text-primary-foreground px-2.5 py-1 text-xs font-medium disabled:opacity-50">
+              <Rocket className="h-3 w-3" /> Deploy
+            </button>
+          </div>
+          {deploys.length > 0 && (
+            <ul className="mt-3 space-y-1">
+              {deploys.map((d, idx) => (
+                <li key={d.sha + idx} className="flex items-center gap-2 text-xs">
+                  <span className="font-mono">{d.sha}</span>
+                  <span className="text-muted-foreground truncate">{d.ref}{d.note ? ` (${d.note})` : ""}</span>
+                  {idx === 0 && <span className="text-[10px] text-status-success">current</span>}
+                  {idx > 0 && (
+                    <button onClick={() => doRollback(d.sha)} disabled={busy} title="Roll back to this SHA"
+                      className="ml-auto inline-flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-secondary disabled:opacity-50">
+                      <RotateCcw className="h-3 w-3" /> rollback
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {deploys.length === 0 && <p className="text-xs text-muted-foreground mt-2">No deploys yet — deploy a ref to start history (last 5 kept).</p>}
+        </div>
+
+        {/* State + upgrades (D11) */}
+        <div className="rounded-md border p-3">
+          <div className="flex items-center gap-2">
+            <Camera className="h-4 w-4 text-primary" />
+            <span className="font-medium">State &amp; upgrades</span>
+            <div className="ml-auto flex items-center gap-1">
+              <button onClick={doSnapshot} disabled={busy} title="Longhorn snapshot of the app's volume"
+                className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
+                <Camera className="h-3 w-3" /> Snapshot
+              </button>
+              <button onClick={doUpgrade} disabled={busy} title="Bump to the Container's latest version (PV retained)"
+                className="inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary disabled:opacity-50">
+                <ArrowUpCircle className="h-3 w-3" /> Upgrade
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground mt-1">App state lives on the PV — it survives hibernate/resume and Container upgrades.</p>
+          {snapshots.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {snapshots.slice(0, 5).map((s) => (
+                <li key={s.name} className="flex items-center gap-2 text-xs">
+                  <span className="font-mono truncate max-w-[16rem]">{s.name}</span>
+                  {s.created && <span className="ml-auto text-muted-foreground">{new Date(s.created).toLocaleString()}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

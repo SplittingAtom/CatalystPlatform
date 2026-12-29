@@ -2,6 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { Card, CardContent } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { AgentsRail } from "@/components/agents/agents-rail";
 import { AgentsSubnav } from "@/components/agents/agents-subnav";
@@ -227,10 +228,12 @@ function AgentsSection() {
   if (!authed) {
     return (
       <AppNav active="agents">
-        <div className="rounded-lg border bg-card p-8 text-center max-w-md mx-auto">
-          <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
-          <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
-        </div>
+        <Card className="max-w-md mx-auto text-center">
+          <CardContent>
+            <h1 className="text-xl font-semibold">Sign in to Catalyst</h1>
+            <a href={catalystLoginUrl()} className="inline-block mt-4 rounded-md bg-primary text-primary-foreground px-4 py-2 text-sm font-medium">Go to sign in</a>
+          </CardContent>
+        </Card>
       </AppNav>
     );
   }

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, UserPlus, Trash2, Settings } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, useConfirm, useToast } from "@catalyst/ui";
 import {
   addCollaborator, addMember, deleteWorkspace, getCatalystUsers, getCollaborators, getMembers,
   removeCollaborator, removeMember, type CatalystUser,
@@ -24,6 +24,7 @@ export function SettingsDialog({ org, repo, onClose }:
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const load = useCallback(() => {
     setError(null);
@@ -61,77 +62,78 @@ export function SettingsDialog({ org, repo, onClose }:
   const levels = isProject ? ["read", "write", "admin"] : ["Member", "Owner"];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-lg">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <Settings className="h-4 w-4 text-primary" />
-          <span className="font-semibold">
-            {isProject ? `${org}/${repo}` : org} — {isProject ? "Collaborators" : "Members"}
-          </span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
+    <Modal onClose={onClose} className="max-w-lg">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <Settings className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">
+          {isProject ? `${org}/${repo}` : org} — {isProject ? "Collaborators" : "Members"}
+        </DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
+      </div>
+
+      <div className="p-3 space-y-3">
+        <div className="flex items-end gap-2">
+          <label className="flex-1 text-sm">
+            <span className="block text-muted-foreground mb-1">Catalyst user</span>
+            <input data-initial-focus list="cat-users" value={email} onChange={(e) => setEmail(e.target.value)}
+              placeholder="email@…" className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
+            <datalist id="cat-users">
+              {users.map((u) => <option key={u.email} value={u.email}>{u.display_name}</option>)}
+            </datalist>
+          </label>
+          <label className="text-sm">
+            <span className="block text-muted-foreground mb-1">{isProject ? "Permission" : "Role"}</span>
+            <select value={level} onChange={(e) => setLevel(e.target.value)}
+              className="rounded-md border bg-background px-2 py-1.5 text-sm">
+              {levels.map((l) => <option key={l} value={l}>{l}</option>)}
+            </select>
+          </label>
+          <button onClick={add} disabled={busy || !email}
+            className="inline-flex items-center gap-1 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
+            <UserPlus className="h-4 w-4" /> Add
+          </button>
         </div>
 
-        <div className="p-3 space-y-3">
-          <div className="flex items-end gap-2">
-            <label className="flex-1 text-sm">
-              <span className="block text-muted-foreground mb-1">Catalyst user</span>
-              <input list="cat-users" value={email} onChange={(e) => setEmail(e.target.value)}
-                placeholder="email@…" className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
-              <datalist id="cat-users">
-                {users.map((u) => <option key={u.email} value={u.email}>{u.display_name}</option>)}
-              </datalist>
-            </label>
-            <label className="text-sm">
-              <span className="block text-muted-foreground mb-1">{isProject ? "Permission" : "Role"}</span>
-              <select value={level} onChange={(e) => setLevel(e.target.value)}
-                className="rounded-md border bg-background px-2 py-1.5 text-sm">
-                {levels.map((l) => <option key={l} value={l}>{l}</option>)}
-              </select>
-            </label>
-            <button onClick={add} disabled={busy || !email}
-              className="inline-flex items-center gap-1 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-              <UserPlus className="h-4 w-4" /> Add
+        {error && <p className="text-sm text-status-error">{error}</p>}
+
+        {rows === null ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No {isProject ? "collaborators" : "members"} yet.</p>
+        ) : (
+          <ul className="divide-y">
+            {rows.map((r) => (
+              <li key={r.username} className="flex items-center gap-2 py-2 text-sm">
+                <span className="font-medium">{r.username}</span>
+                {r.full_name && <span className="text-muted-foreground">{r.full_name}</span>}
+                <span className="text-xs border rounded px-1.5 text-muted-foreground">{r.kind}</span>
+                <button onClick={() => remove(r.username)} title="Remove"
+                  className="ml-auto p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {!isProject && (
+          <div className="mt-4 pt-3 border-t border-status-error/30">
+            <p className="text-xs uppercase tracking-wide text-status-error mb-2">Danger zone</p>
+            <button
+              onClick={async () => {
+                if (!(await confirm({
+                  title: `Delete workspace "${org}"?`,
+                  description: "All its projects and Runtimes are deleted with it. This can't be undone.",
+                  confirmLabel: "Delete workspace and contents",
+                  destructive: true,
+                }))) return;
+                try { await deleteWorkspace(org, true); toast.success("Workspace deleted"); window.location.href = "/"; }
+                catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-status-error/40 text-status-error px-3 py-1.5 text-sm hover:bg-status-error/10">
+              <Trash2 className="h-4 w-4" /> Delete this workspace
             </button>
           </div>
-
-          {error && <p className="text-sm text-status-error">{error}</p>}
-
-          {rows === null ? (
-            <p className="text-sm text-muted-foreground">Loading…</p>
-          ) : rows.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No {isProject ? "collaborators" : "members"} yet.</p>
-          ) : (
-            <ul className="divide-y">
-              {rows.map((r) => (
-                <li key={r.username} className="flex items-center gap-2 py-2 text-sm">
-                  <span className="font-medium">{r.username}</span>
-                  {r.full_name && <span className="text-muted-foreground">{r.full_name}</span>}
-                  <span className="text-xs border rounded px-1.5 text-muted-foreground">{r.kind}</span>
-                  <button onClick={() => remove(r.username)} title="Remove"
-                    className="ml-auto p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {!isProject && (
-            <div className="mt-4 pt-3 border-t border-status-error/30">
-              <p className="text-xs uppercase tracking-wide text-status-error mb-2">Danger zone</p>
-              <button
-                onClick={async () => {
-                  const cascade = window.confirm(
-                    `Delete workspace "${org}"?\n\nOK = delete it AND all its projects + Runtimes.\nCancel to abort.`);
-                  if (!cascade) return;
-                  try { await deleteWorkspace(org, true); toast.success("Workspace deleted"); window.location.href = "/"; }
-                  catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-status-error/40 text-status-error px-3 py-1.5 text-sm hover:bg-status-error/10">
-                <Trash2 className="h-4 w-4" /> Delete this workspace
-              </button>
-            </div>
-          )}
-        </div>
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }

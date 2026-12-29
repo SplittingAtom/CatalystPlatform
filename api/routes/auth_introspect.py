@@ -15,6 +15,10 @@ Caller policy (contract §3):
   ``insufficient_scope``. The subject token's state is never revealed to an
   unauthorized caller.
 
+MCP sign-in access tokens (``mcp_oauth``, CAT-357) are active only for a
+caller that sends ``resource``, the address of the MCP server asking, equal to
+the token's audience. Everyone else gets ``{"active": false}`` for them.
+
 The endpoint is public in the auth middleware: it authenticates the caller
 itself so an inactive credential gets ``200 {"active": false}``, never a 401.
 """
@@ -31,7 +35,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from api.middleware.auth import extract_api_key, get_credential_resolver
-from api.middleware.rate_limit import SlidingWindowRateLimiter
+from api.middleware.rate_limit import create_rate_limiter
 from api.routes.auth import _get_client_ip
 from api.services.introspection import introspect_credential
 from core.introspection import is_plausible_credential
@@ -58,26 +62,10 @@ _RATE_PER_HOUR = int(os.getenv("INTROSPECT_RATE_LIMIT_PER_HOUR", "20000"))
 _introspect_rate_limiter = None
 
 
-def _make_limiter(per_minute: int, per_hour: int):
-    try:
-        from config.settings import get_valkey_config
-
-        cfg = get_valkey_config()
-        if cfg.enabled and cfg.rate_limit_enabled:
-            from api.middleware.rate_limit import ValkeyRateLimiter
-            from core.valkey_client import get_valkey_client
-
-            if get_valkey_client().is_available():
-                return ValkeyRateLimiter(requests_per_minute=per_minute, requests_per_hour=per_hour)
-    except Exception as e:
-        logger.warning("Introspection rate limiter falling back to memory: %s", type(e).__name__)
-    return SlidingWindowRateLimiter(requests_per_minute=per_minute, requests_per_hour=per_hour)
-
-
 def _rate_limiter():
     global _introspect_rate_limiter
     if _introspect_rate_limiter is None:
-        _introspect_rate_limiter = _make_limiter(_RATE_PER_MINUTE, _RATE_PER_HOUR)
+        _introspect_rate_limiter = create_rate_limiter(_RATE_PER_MINUTE, _RATE_PER_HOUR)
     return _introspect_rate_limiter
 
 
@@ -122,11 +110,16 @@ async def _bounded_body(request: Request) -> bytes:
     return body
 
 
-async def _token_param(request: Request) -> Optional[str]:
-    """The RFC 7662 ``token`` parameter from a JSON or form body, if any."""
+MAX_RESOURCE_LENGTH = 2048
+
+
+async def _body_params(request: Request) -> tuple[Optional[str], Optional[str]]:
+    """The RFC 7662 ``token`` parameter and the ``resource`` parameter (the
+    address of the server asking; MCP sign-in tokens only) from a JSON or form
+    body. Either may be absent."""
     raw = await _bounded_body(request)
     if not raw:
-        return None
+        return None, None
     content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if content_type == "application/json":
         try:
@@ -134,15 +127,18 @@ async def _token_param(request: Request) -> Optional[str]:
         except ValueError:
             raise _BadRequest()
         token = payload.get("token") if isinstance(payload, dict) else None
+        resource = payload.get("resource") if isinstance(payload, dict) else None
     elif content_type == "application/x-www-form-urlencoded":
-        token = (await request.form()).get("token")
+        form = await request.form()
+        token, resource = form.get("token"), form.get("resource")
     else:
         raise _BadRequest()
-    if token is None:
-        return None
-    if not isinstance(token, str) or not token:
+    if token is not None and (not isinstance(token, str) or not token):
         raise _BadRequest()
-    return token
+    if resource is not None and (not isinstance(resource, str) or not resource
+                                 or len(resource) > MAX_RESOURCE_LENGTH):
+        raise _BadRequest()
+    return token, resource
 
 
 async def _caller_may_introspect_others(credential: str) -> Optional[bool]:
@@ -168,7 +164,7 @@ async def introspect(request: Request) -> JSONResponse:
         return throttled
 
     try:
-        subject = await _token_param(request)
+        subject, resource = await _body_params(request)
     except _BadRequest:
         return _error(400, "invalid_request")
     header = _header_credential(request)
@@ -184,5 +180,5 @@ async def introspect(request: Request) -> JSONResponse:
         if not allowed:
             return _error(403, "insufficient_scope")
 
-    result = await introspect_credential(subject if subject is not None else header)
+    result = await introspect_credential(subject if subject is not None else header, resource)
     return JSONResponse(result, headers=_NO_STORE)

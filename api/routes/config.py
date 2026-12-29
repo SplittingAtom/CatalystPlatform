@@ -2,10 +2,19 @@
 
 import os
 from typing import Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from api.middleware.permissions import require_contributor, require_reader
+
 router = APIRouter(prefix="/config", tags=["Configuration"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_reader("configurations"))]
+WRITE = [Depends(require_contributor("configurations"))]
+
+# Parts of a variable's name that mean its value is not shown. A URI can carry a password.
+SENSITIVE = ("SECRET", "KEY", "PASSWORD", "PASSWD", "TOKEN", "CREDENTIAL", "URI", "DSN")
 
 
 class S3ConfigRequest(BaseModel):
@@ -58,7 +67,7 @@ def _mask_secret(value: str) -> str:
     return "****" + value[-4:]
 
 
-@router.get("", response_model=ConfigResponse)
+@router.get("", response_model=ConfigResponse, dependencies=READ)
 def get_config():
     """Get current configuration (secrets are masked)."""
     # Read from environment variables (fallback config - primary is in database)
@@ -81,7 +90,7 @@ def get_config():
     return ConfigResponse(s3=s3_config, catalog=catalog_config)
 
 
-@router.put("/s3")
+@router.put("/s3", dependencies=WRITE)
 def update_s3_config(config: S3ConfigRequest):
     """
     Update S3 configuration.
@@ -149,7 +158,7 @@ def update_s3_config(config: S3ConfigRequest):
     }
 
 
-@router.post("/s3/test", response_model=TestConnectionResponse)
+@router.post("/s3/test", response_model=TestConnectionResponse, dependencies=WRITE)
 def test_s3_connection(config: S3ConfigRequest):
     """Test S3 connection with provided credentials."""
     try:
@@ -206,7 +215,7 @@ def test_s3_connection(config: S3ConfigRequest):
         )
 
 
-@router.get("/postgres/status", response_model=TestConnectionResponse)
+@router.get("/postgres/status", response_model=TestConnectionResponse, dependencies=READ)
 def get_postgres_status():
     """Check PostgreSQL connection status."""
     try:
@@ -245,7 +254,7 @@ def get_postgres_status():
         )
 
 
-@router.get("/env")
+@router.get("/env", dependencies=READ)
 def get_environment_variables():
     """Get all Catalyst-related environment variables (for debugging)."""
     env_vars = {}
@@ -255,8 +264,8 @@ def get_environment_variables():
         for prefix in prefixes:
             if key.startswith(prefix):
                 # Mask sensitive values
-                if "SECRET" in key or "KEY" in key:
-                    env_vars[key] = _mask_secret(value)
+                if any(part in key.upper() for part in SENSITIVE):
+                    env_vars[key] = "****" if value else ""
                 else:
                     env_vars[key] = value
                 break

@@ -1,8 +1,8 @@
 {{- if and .Values.observability.enabled .Values.observability.traefik.metrics }}
-# Enable Traefik Prometheus metrics (per-router labels) on the k3s built-in
-# Traefik via a HelmChartConfig the k3s helm-controller merges into the Traefik
-# release. Adds a `metrics` entryPoint (:9100) serving /metrics, scraped by the
-# 'traefik' job in observability/prometheus.yml.
+# The k3s built-in Traefik's HelmChartConfig, merged by the k3s helm-controller
+# into the Traefik release. Values come verbatim from
+# observability.traefik.valuesContent. Traefik's default `metrics` port is
+# scraped by the 'traefik' job in observability/prometheus.yml.
 apiVersion: helm.cattle.io/v1
 kind: HelmChartConfig
 metadata:
@@ -12,8 +12,7 @@ metadata:
     {{- include "catalyst.observability.labels" . | nindent 4 }}
 spec:
   # NOTE: HelmChartConfig valuesContent REPLACES (does not deep-merge) the k3s
-  # Traefik values, so we reproduce the pre-existing cluster settings here and
-  # ADD metrics. Keep providers.* in sync with the cluster's Traefik config.
+  # Traefik values, so the value must carry every cluster setting.
   valuesContent: |-
 {{ .Values.observability.traefik.valuesContent | indent 4 }}
 {{- end }}

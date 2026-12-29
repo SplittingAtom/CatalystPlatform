@@ -468,8 +468,10 @@ class WorkspaceProvisioner:
             # still-present (deactivated) old row on the (user, name) unique
             # constraint.
             suffix = secrets.token_hex(4)
+            from core.user_api_keys_repository import LAKE_KEY_TTL_HOURS
             return self._lake_keys().create_instance_key(
-                owner_id, name=f"workspace-lake-{slug}-{suffix}", expires_in_hours=24 * 7)
+                owner_id, name=f"workspace-lake-{slug}-{suffix}",
+                expires_in_hours=LAKE_KEY_TTL_HOURS)
         except Exception as e:
             logger.warning("lake credential mint failed for %s: %s", slug, e)
             return "", None
@@ -1445,6 +1447,10 @@ class WorkspaceProvisioner:
                 status_message=f"Stop failed: {e}",
             )
             raise
+
+        # Revoke the lake key too (CAT-381). Its id stays on the row: resume
+        # revokes it again, which covers a revoke that failed here.
+        self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
 
         # Revoke the Model Gateway key on hibernate (WS 29c90b93 ac-2): a
         # hibernated instance's key must stop working. Resume mints a fresh

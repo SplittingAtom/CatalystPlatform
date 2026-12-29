@@ -8,8 +8,8 @@ Catalyst tracks its work in **Hadron**, a self-hosted ticket/spec system with a 
 |------|-------|
 | Project | `catalyst` |
 | Ticket IDs | `CAT-1`, `CAT-2`, ... (usable anywhere a UUID is accepted) |
-| Web UI | http://192.168.1.30:18881/projects/catalyst |
-| API base | http://192.168.1.30:18881/api/v1/projects/catalyst |
+| Web UI | https://hadron.atom.splittingatom.io/projects/catalyst |
+| API base | https://hadron.atom.splittingatom.io/api/v1/projects/catalyst |
 | Auth | `X-API-Key` header with the project key (see `CLAUDE.md` — not duplicated here) |
 
 > **Note:** The Catalyst Foundry (Workspaces) product is tracked in a **separate**
@@ -20,7 +20,7 @@ Catalyst tracks its work in **Hadron**, a self-hosted ticket/spec system with a 
 Access is REST-only — plain `curl`, no MCP server or CLI to install:
 
 ```bash
-export HADRON_API_URL=http://192.168.1.30:18881
+export HADRON_API_URL=https://hadron.atom.splittingatom.io
 export HADRON_PROJECT=catalyst
 export HADRON_API_KEY=<project key from CLAUDE.md>
 BASE="$HADRON_API_URL/api/v1/projects/$HADRON_PROJECT"
@@ -33,7 +33,7 @@ curl -s -H "$AUTH" "$BASE/ignite?agent=<your-id>"
 - All responses use a `{"data": ...}` envelope.
 - The compact endpoint reference (~1 page, with exact request bodies) is served by the API itself:
   `curl -s $HADRON_API_URL/api/v1/agent-api`
-- Onboarding guide: http://192.168.1.30:18881/api/v1/onboarding
+- Onboarding guide: https://hadron.atom.splittingatom.io/api/v1/onboarding
 
 ## Agent Workflow
 

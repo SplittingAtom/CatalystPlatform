@@ -5,7 +5,7 @@
 
 import { useCallback, useState } from "react";
 import { AlertOctagon, Bot, Coins, Timer } from "lucide-react";
-import { EmptyState, StatusDot, useToast } from "@catalyst/ui";
+import { Card, EmptyState, StatusDot, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import { getAllWorkloads } from "@/lib/api";
 import { toWorkloads, type Workload } from "@/lib/workload";
@@ -65,7 +65,7 @@ export function FleetPanel() {
     <div className="space-y-6">
       <section className="space-y-2">
         <h2 className="text-sm font-medium text-muted-foreground">Awake agent Runtimes</h2>
-        <div className="rounded-lg border bg-card overflow-hidden">
+        <Card className="py-0 gap-0 overflow-hidden">
           {instances === null ? (
             <p className="text-sm text-muted-foreground p-3">Loading…</p>
           ) : awakeAgents.length === 0 ? (
@@ -88,12 +88,12 @@ export function FleetPanel() {
               ))}
             </ul>
           )}
-        </div>
+        </Card>
       </section>
 
       <section className="space-y-2">
         <h2 className="text-sm font-medium text-muted-foreground">Per-Reaction budget</h2>
-        <div className="rounded-lg border bg-card overflow-hidden">
+        <Card className="py-0 gap-0 overflow-hidden">
           {reactions === null ? (
             <p className="text-sm text-muted-foreground p-3">Loading…</p>
           ) : reactions.length === 0 ? (
@@ -149,7 +149,7 @@ export function FleetPanel() {
               })}
             </ul>
           )}
-        </div>
+        </Card>
       </section>
     </div>
   );

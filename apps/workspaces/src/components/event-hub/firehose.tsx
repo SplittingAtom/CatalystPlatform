@@ -4,7 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Bot, Pause, Play, Radio, Search, X } from "lucide-react";
-import { EmptyState } from "@catalyst/ui";
+import { Card, EmptyState } from "@catalyst/ui";
 import { streamMetric } from "@/lib/metrics-stream";
 import { ageFrom } from "@/lib/age";
 import { KNOWN_STREAMS } from "@/lib/reactions";
@@ -109,7 +109,7 @@ export function Firehose() {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[220px_1fr] gap-4">
       {/* Streams rail */}
-      <div className="rounded-lg border bg-card overflow-hidden">
+      <Card className="py-0 gap-0 overflow-hidden">
         <div className="px-3 py-2 border-b text-xs font-medium text-muted-foreground">Streams</div>
         <ul className="divide-y max-h-[70vh] overflow-y-auto">
           {KNOWN_STREAMS.map((s) => (
@@ -129,10 +129,10 @@ export function Firehose() {
             </li>
           ))}
         </ul>
-      </div>
+      </Card>
 
       {/* Feed */}
-      <div className="rounded-lg border bg-card overflow-hidden flex flex-col">
+      <Card className="py-0 gap-0 overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-b">
           <button
             onClick={() => setPaused((p) => !p)}
@@ -221,7 +221,7 @@ export function Firehose() {
             </ul>
           )}
         </div>
-      </div>
+      </Card>
     </div>
   );
 }

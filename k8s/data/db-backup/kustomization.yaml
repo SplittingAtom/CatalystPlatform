@@ -1,0 +1,12 @@
+# kubectl apply -k k8s/data/db-backup   (docs/operations/database-backups.md)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: catalyst
+resources:
+  - cronjob.yaml
+configMapGenerator:
+  - name: db-backup-script
+    files:
+      - backup.py
+generatorOptions:
+  disableNameSuffixHash: true

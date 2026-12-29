@@ -28,6 +28,38 @@ MCP_PROXY_BASE_URL=http://localhost:8000 go run ./cmd/catalyst-mcp
 | `MCP_ALLOWED_HOSTS` | *(unset)* | comma-separated; when set, `/mcp` rejects other `Host` values with 421 |
 | `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8819` | listen address |
 
+### Sign-in (OAuth 2.1)
+
+Off unless configured; design in [docs/specs/mcp-sign-in.md](../docs/specs/mcp-sign-in.md).
+Both servers take the same settings. `MCP_OAUTH_RESOURCE`, `MCP_OAUTH_ISSUER` and
+`MCP_OAUTH_SERVICE_KEY` go in together, or the server refuses to start.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MCP_OAUTH_RESOURCE` | *(unset: sign-in off)* | this server's public MCP address, ending in `/mcp`, exactly what clients connect to; it is the token audience |
+| `MCP_OAUTH_ISSUER` | *(unset)* | the authorization server: Catalyst's public API origin, no path and no trailing slash |
+| `MCP_OAUTH_SERVICE_KEY` | *(unset)* | this server's own service account key (`sk_live_…`), entered on its resource in Catalyst; secret, never logged |
+| `MCP_OAUTH_TOKEN_URL` | `/oauth/token` beside `MCP_INTROSPECT_URL` | where the server exchanges a sign-in token (in-cluster API address) |
+| `MCP_OAUTH_CHALLENGE_SCOPE` | `read` | scope a 401 asks clients to request: `read` or `read write` |
+
+With sign-in on, the server:
+
+- serves its discovery document (RFC 9728) without a credential at
+  `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource`,
+  naming itself as the resource and `MCP_OAUTH_ISSUER` as its one authorization server;
+- answers a missing or refused credential with
+  `401 WWW-Authenticate: Bearer realm="catalyst", scope="read", resource_metadata="…"`;
+- accepts a sign-in access token (`cmcp_at_…`) only when introspection says it was issued
+  for this server, and reuses that answer for at most 25 s, so a revoked connection stops
+  within 30 s;
+- never sends the sign-in token upstream: it exchanges it at the token endpoint for an
+  internal token of about five minutes and calls the API with that;
+- refuses a tool that is not annotated read-only on a connection without the `write` scope:
+  `403 WWW-Authenticate: Bearer error="insufficient_scope", scope="write", …`. On Catalyst
+  that includes `query_sql`, which runs any statement; `query_sql_readonly` stays available.
+
+Keys and session tokens are checked and forwarded exactly as without sign-in.
+
 ## Limits (spec M16)
 
 | Limit | Default | Env | When exceeded |
@@ -51,7 +83,7 @@ of a `ui://` template → 3600000, `public`; everything else that carries cache 
 ## MCP Apps
 
 Four `ui://` templates are served (`resources/list`), each a single self-contained HTML file built
-from `mcp/app` (≤ 300 KB, nothing loaded at run time; spec M19) and embedded with its SHA-256:
+from `mcp/app` (≤ 3 MB, nothing loaded at run time; spec M19 as amended by CAT-296 — Lake Query bundles ECharts) and embedded with its SHA-256:
 
 | Tool | Resource | Visibility | What it does |
 |---|---|---|---|

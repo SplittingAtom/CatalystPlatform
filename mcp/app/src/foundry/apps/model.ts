@@ -4,12 +4,15 @@
 
 export const PICKER_TOOL = "open_application_picker";
 export const ICONS_TOOL = "get_app_icons";
+export const START_TOOL = "start_runtime";
+export const STOP_TOOL = "stop_runtime";
 
 const MAX_NAME = 200;
 const MAX_TEXT = 300;
 const MAX_ICON_CHARS = 140_000; // 96 KiB of image, base64-encoded, plus its header
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TOKEN = /^[a-z_]{1,32}$/;
+const WORKSPACE_REF = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 // Only https://<host> is opened: no userinfo, path, query or fragment (the
 // server builds exactly that; anything else is not an app URL).
 const APP_URL = /^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
@@ -22,6 +25,8 @@ export interface PickerApp {
   status: string;
   statusMessage?: string;
   project?: string;
+  /** The workspace the app's Runtime belongs to; start/stop need it. */
+  workspaceRef?: string;
   /** Present only when it is a well-formed https://<host> URL. */
   url?: string;
 }
@@ -52,6 +57,7 @@ function app(v: unknown): PickerApp | null {
     status: typeof v.status === "string" && TOKEN.test(v.status) ? v.status : "unknown",
     statusMessage: str(v.status_message, MAX_TEXT),
     project: str(v.project_ref, MAX_NAME),
+    workspaceRef: typeof v.workspace_ref === "string" && WORKSPACE_REF.test(v.workspace_ref) ? v.workspace_ref : undefined,
     url,
   };
 }
@@ -112,4 +118,44 @@ const STATUS_NOTE: Record<string, string> = {
 export function statusNote(a: PickerApp): string {
   if (a.status === "ready") return a.url ? "" : "No URL yet";
   return STATUS_NOTE[a.status] ?? a.status;
+}
+
+// -- start / stop -------------------------------------------------------------
+
+export type Action = "start" | "stop";
+
+const STARTABLE = new Set(["stopped", "paused"]);
+const TRANSITIONAL = new Set(["provisioning", "pending", "starting", "stopping", "terminating"]);
+
+/** The control a row offers: play for a stopped app, stop for a running one. */
+export function actionFor(a: PickerApp): Action | null {
+  if (!a.workspaceRef) return null;
+  if (STARTABLE.has(a.status)) return "start";
+  if (a.status === "ready") return "stop";
+  return null;
+}
+
+/** Whether the app is between states (the list is re-read until it settles). */
+export const isTransitional = (a: PickerApp): boolean => TRANSITIONAL.has(a.status);
+
+/** The status start_runtime / stop_runtime answered for this app, or null when the result is not readable. */
+export function lifecycleOf(value: unknown, id: string): Pick<PickerApp, "status" | "statusMessage"> | null {
+  if (!isObject(value) || !isObject(value.runtime)) return null;
+  const rt = value.runtime;
+  if (rt.id !== id || typeof rt.status !== "string" || !TOKEN.test(rt.status)) return null;
+  return { status: rt.status, statusMessage: str(rt.status_message, MAX_TEXT) };
+}
+
+/** A new app list with one app's status replaced; the input is not modified. */
+export function withStatus(apps: readonly PickerApp[], id: string, next: Pick<PickerApp, "status" | "statusMessage">): PickerApp[] {
+  return apps.map((a) => (a.id === id ? { ...a, status: next.status, statusMessage: next.statusMessage } : a));
+}
+
+/**
+ * Icons are only fetched for running apps, so a newer answer adds to the older
+ * map instead of replacing it: an app that was just stopped keeps its logo,
+ * shown greyed out. Returns a new map.
+ */
+export function mergeIcons(older: ReadonlyMap<string, string>, newer: ReadonlyMap<string, string>): Map<string, string> {
+  return new Map([...older, ...newer]);
 }

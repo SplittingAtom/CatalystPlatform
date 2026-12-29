@@ -9,7 +9,7 @@ import {
   ArrowRight, Bot, Eye, FlaskConical, Plus, Power, PowerOff,
   Radio, Send, Trash2, Workflow, X, Filter,
 } from "lucide-react";
-import { EmptyState, StatusDot, useToast } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, DialogClose, DialogTitle, EmptyState, Modal, StatusDot, useConfirm, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
   armReaction, createReaction, deleteReaction, disarmReaction, dryRunReaction,
@@ -144,6 +144,7 @@ function buildPayload(f: FormState): ReactionCreate {
 
 export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate | null; onSeedConsumed: () => void }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [reactions, setReactions] = useState<Reaction[] | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
@@ -192,6 +193,16 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
     catch (e) { toast.error((e as Error).message); }
   }, [toast, load]);
 
+  const onDelete = async (id: string) => {
+    const name = reactions?.find((r) => r.id === id)?.name;
+    if (!(await confirm({
+      title: name ? `Delete reaction "${name}"?` : "Delete this reaction?",
+      confirmLabel: "Delete reaction",
+      destructive: true,
+    }))) return;
+    act(deleteReaction(id), "Deleted");
+  };
+
   const save = async () => {
     if (!form.name.trim()) { toast.error("Name is required"); return; }
     setSaving(true);
@@ -211,6 +222,7 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
   };
 
   const runDryRun = async () => {
+    if (dryRunning) return;
     if (!editingId) { toast.error("Save the reaction before dry-running it"); return; }
     setDryRunning(true);
     try {
@@ -239,25 +251,33 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
         onNew={startNew}
         onArm={(id) => act(armReaction(id), "Armed")}
         onDisarm={(id) => act(disarmReaction(id), "Disarmed")}
-        onDelete={(id) => { if (window.confirm("Delete this reaction?")) act(deleteReaction(id), "Deleted"); }}
+        onDelete={onDelete}
       />
 
       <div className="space-y-4">
-        <div className="rounded-lg border bg-card p-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <Workflow className="h-4 w-4 text-primary" />
-            <span className="font-semibold">{editingId ? "Edit reaction" : "New reaction"}</span>
-            {editingStatus && <StatusDot status={reactionDot(editingStatus)} label={editingStatus} />}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Name">
-              <input value={form.name} onChange={(e) => set("name", e.target.value)} className={INPUT} placeholder="Auto-Profiler" />
-            </Field>
-            <Field label="Description">
-              <input value={form.description} onChange={(e) => set("description", e.target.value)} className={INPUT} placeholder="what does this reaction do?" />
-            </Field>
-          </div>
-        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Workflow className="h-4 w-4 text-primary" />
+              {editingId ? "Edit reaction" : "New reaction"}
+            </CardTitle>
+            {editingStatus && (
+              <CardAction>
+                <StatusDot status={reactionDot(editingStatus)} label={editingStatus} />
+              </CardAction>
+            )}
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Field label="Name">
+                <input value={form.name} onChange={(e) => set("name", e.target.value)} className={INPUT} placeholder="Auto-Profiler" />
+              </Field>
+              <Field label="Description">
+                <input value={form.description} onChange={(e) => set("description", e.target.value)} className={INPUT} placeholder="what does this reaction do?" />
+              </Field>
+            </div>
+          </CardContent>
+        </Card>
 
         <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
           <NodeCard title="Event source" icon={Radio}>
@@ -352,8 +372,10 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
             className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
             {saving ? "Saving…" : editingId ? "Save changes" : "Create reaction"}
           </button>
-          <button onClick={runDryRun} disabled={dryRunning || !editingId}
-            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
+          {/* aria-disabled while running: a disabled button drops focus, so the
+              panel could not give it back on close. */}
+          <button onClick={runDryRun} disabled={!editingId} aria-disabled={dryRunning}
+            className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50 aria-disabled:opacity-50">
             <FlaskConical className="h-3.5 w-3.5" /> {dryRunning ? "Running…" : "Dry-run"}
           </button>
           {!editingId && <span className="text-xs text-muted-foreground">save first to dry-run or arm</span>}
@@ -367,12 +389,16 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
 
 function NodeCard({ title, icon: Icon, children }: { title: string; icon: typeof Radio; children: ReactNode }) {
   return (
-    <div className="rounded-lg border bg-card p-3 w-64 flex-shrink-0 space-y-2.5">
-      <div className="flex items-center gap-1.5 text-sm font-semibold">
-        <Icon className="h-4 w-4 text-primary" /> {title}
-      </div>
-      {children}
-    </div>
+    <Card className="py-4 gap-3 w-64 flex-shrink-0">
+      <CardHeader className="px-4">
+        <CardTitle className="flex items-center gap-1.5 text-sm">
+          <Icon className="h-4 w-4 text-primary" /> {title}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="px-4 space-y-2.5">
+        {children}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -399,7 +425,7 @@ function ReactionList({ reactions, editingId, onSelect, onNew, onArm, onDisarm, 
   onDelete: (id: string) => void;
 }) {
   return (
-    <div className="rounded-lg border bg-card overflow-hidden flex flex-col">
+    <Card className="py-0 gap-0 overflow-hidden">
       <div className="flex items-center gap-2 px-3 py-2 border-b">
         <span className="text-sm font-medium">Reactions</span>
         <button onClick={onNew} className="ml-auto inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-secondary">
@@ -444,61 +470,58 @@ function ReactionList({ reactions, editingId, onSelect, onNew, onArm, onDisarm, 
           ))}
         </ul>
       )}
-    </div>
+    </Card>
   );
 }
 
 function DryRunDrawer({ result, onClose, onArm }: { result: DryRunResult; onClose: () => void; onArm: () => void }) {
   return (
-    <div className="fixed inset-0 z-50">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="absolute inset-y-0 right-0 w-full max-w-lg bg-card border-l shadow-lg flex flex-col">
-        <div className="flex items-center gap-2 p-3 border-b">
-          <FlaskConical className="h-4 w-4 text-primary" />
-          <span className="font-semibold truncate">Dry run — {result.reaction_name}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <div className="p-4 space-y-3 overflow-y-auto flex-1">
-          <div className="rounded-md border p-3">
-            <div className="text-2xl font-semibold tabular-nums">{result.would_spawn}</div>
-            <div className="text-xs text-muted-foreground">would spawn (of {result.scanned} scanned)</div>
-          </div>
-          <p className="text-xs text-muted-foreground italic">
-            {result.note || "No agents were spawned — this is a preview against historical events."}
-          </p>
-          {result.matches.length === 0 ? (
-            <EmptyState icon={<FlaskConical />} title="No historical matches"
-              description="Nothing in the recent event log matched this reaction's filters." />
-          ) : (
-            <ul className="space-y-2">
-              {result.matches.map((m, i) => (
-                <li key={i} className="rounded-md border p-2.5 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-medium">{m.event_type}</span>
-                    <span className="text-muted-foreground">{m.stream}</span>
-                    <span className="ml-auto text-muted-foreground">{m.timestamp}</span>
-                  </div>
-                  <div className="text-xs text-muted-foreground font-mono truncate">{m.subject}</div>
-                  <div className="flex items-center gap-1 text-xs">
-                    {m.actor?.type === "agent" && <Bot className="h-3 w-3 text-primary" />}
-                    <span>{m.actor?.name}</span>
-                  </div>
-                  <pre className="rounded bg-background/50 border p-2 text-xs whitespace-pre-wrap break-words">{m.rendered_prompt}</pre>
-                  {m.missing_fields.length > 0 && (
-                    <p className="text-xs text-status-warning">missing: {m.missing_fields.join(", ")}</p>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <div className="p-3 border-t">
-          <button onClick={onArm}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-            <Power className="h-3.5 w-3.5" /> Arm this Reaction
-          </button>
-        </div>
+    <Modal onClose={onClose} closeOnOutsideClick side="right" className="max-w-lg">
+      <div className="flex items-center gap-2 p-3 border-b">
+        <FlaskConical className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal truncate">Dry run — {result.reaction_name}</DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
       </div>
-    </div>
+      <div className="p-4 space-y-3 overflow-y-auto flex-1">
+        <div className="rounded-md border p-3">
+          <div className="text-2xl font-semibold tabular-nums">{result.would_spawn}</div>
+          <div className="text-xs text-muted-foreground">would spawn (of {result.scanned} scanned)</div>
+        </div>
+        <p className="text-xs text-muted-foreground italic">
+          {result.note || "No agents were spawned — this is a preview against historical events."}
+        </p>
+        {result.matches.length === 0 ? (
+          <EmptyState icon={<FlaskConical />} title="No historical matches"
+            description="Nothing in the recent event log matched this reaction's filters." />
+        ) : (
+          <ul className="space-y-2">
+            {result.matches.map((m, i) => (
+              <li key={i} className="rounded-md border p-2.5 space-y-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-medium">{m.event_type}</span>
+                  <span className="text-muted-foreground">{m.stream}</span>
+                  <span className="ml-auto text-muted-foreground">{m.timestamp}</span>
+                </div>
+                <div className="text-xs text-muted-foreground font-mono truncate">{m.subject}</div>
+                <div className="flex items-center gap-1 text-xs">
+                  {m.actor?.type === "agent" && <Bot className="h-3 w-3 text-primary" />}
+                  <span>{m.actor?.name}</span>
+                </div>
+                <pre className="rounded bg-background/50 border p-2 text-xs whitespace-pre-wrap break-words">{m.rendered_prompt}</pre>
+                {m.missing_fields.length > 0 && (
+                  <p className="text-xs text-status-warning">missing: {m.missing_fields.join(", ")}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className="p-3 border-t">
+        <button onClick={onArm}
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+          <Power className="h-3.5 w-3.5" /> Arm this Reaction
+        </button>
+      </div>
+    </Modal>
   );
 }

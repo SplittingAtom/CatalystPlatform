@@ -105,8 +105,9 @@ large backlog of `Evicted`/`Failed` pod records accumulates (thousands). Knock-o
 effects: Longhorn control-plane pods on compute1 evicted, Longhorn volume
 deletions stuck terminating.
 
-**Cause:** The deploy workflow builds images **on compute1** (`docker build` in
-`~/catalyst-src`). k3s runs pods via **containerd**, so these Docker images are
+**Cause:** Until 2026-12-27 the deploy workflow built images **on compute1**
+(`docker build` in `~/catalyst-src`); builds now run on compute5, which has a
+455G root disk. k3s runs pods via **containerd**, so these Docker images are
 pure build leftovers that never get cleaned and fill compute1's small root LV
 (`/dev/mapper/ubuntu--vg-ubuntu--lv`, ~57G). `/var/lib/longhorn` is a separate
 458G disk and is unaffected — it's the **root fs** that fills.
@@ -121,8 +122,9 @@ sudo kubectl delete pods -A --field-selector=status.phase=Failed
 sudo systemctl restart k3s        # control-plane node — API blips ~30-60s, running pods survive
 ```
 
-**Prevention:** run `docker image prune -af` on compute1 after each
-`docker push`, or periodically.
+**Prevention:** build on compute5, never on compute1. On compute5, run
+`sudo docker builder prune -af && sudo docker image prune -af` periodically;
+its root disk is large but still shared with the kubelet.
 
 ## Longhorn: volumes stuck "terminating" / orphaned replica data
 

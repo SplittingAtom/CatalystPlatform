@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BrainCircuit, Check, Copy } from "lucide-react";
-import { StatusDot } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, StatusDot } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import {
@@ -133,24 +133,30 @@ function CatalogView({ catalog, error }: { catalog: ModelsCatalog | null; error:
       ) : catalog && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {catalog.aliases.map((a) => (
-            <div key={a.alias} className="glow-hover rounded-lg border bg-card p-4 space-y-2">
-              <div className="flex items-center gap-2">
-                <StatusDot
-                  status={a.available && catalog.gateway.healthy ? "success" : a.available ? "warning" : "neutral"}
-                  label={a.available ? "alias health" : "unavailable"}
-                />
-                <span className="font-mono font-medium">{a.alias}</span>
-                <span className="ml-auto rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
-                  {TIER_LABELS[a.tier] ?? a.tier}
-                </span>
-              </div>
-              <p className="text-sm text-muted-foreground">{a.description}</p>
-              <p className="text-xs font-mono text-muted-foreground">
-                {a.available && a.backing_model
-                  ? <>serving <span className="text-foreground">{a.backing_model}</span></>
-                  : "requires local provider"}
-              </p>
-            </div>
+            <Card key={a.alias}>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <StatusDot
+                    status={a.available && catalog.gateway.healthy ? "success" : a.available ? "warning" : "neutral"}
+                    label={a.available ? "alias health" : "unavailable"}
+                  />
+                  <span className="font-mono">{a.alias}</span>
+                </CardTitle>
+                <CardAction>
+                  <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground">
+                    {TIER_LABELS[a.tier] ?? a.tier}
+                  </span>
+                </CardAction>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                <p className="text-sm text-muted-foreground">{a.description}</p>
+                <p className="text-xs font-mono text-muted-foreground">
+                  {a.available && a.backing_model
+                    ? <>serving <span className="text-foreground">{a.backing_model}</span></>
+                    : "requires local provider"}
+                </p>
+              </CardContent>
+            </Card>
           ))}
         </div>
       )}
@@ -208,7 +214,7 @@ function UsageView() {
         ))}
       </div>
 
-      <div className="rounded-lg border bg-card overflow-x-auto">
+      <Card className="py-0 gap-0 overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-muted-foreground">
@@ -233,7 +239,7 @@ function UsageView() {
             ))}
           </tbody>
         </table>
-      </div>
+      </Card>
       <p className="text-xs text-muted-foreground">
         Attribution is Runtime-level by design — a shared Runtime is one owner.
         Workspace rollups are the authoritative layer.
@@ -245,10 +251,12 @@ function UsageView() {
 function StatTile({ label, value, tone }: { label: string; value: string; tone?: "error" | "warning" }) {
   const color = tone === "error" ? "text-status-error" : tone === "warning" ? "text-status-warning" : "";
   return (
-    <div className="rounded-lg border bg-card px-4 py-3">
-      <div className={`text-2xl font-semibold tabular-nums ${color}`}>{value}</div>
-      <div className="text-xs text-muted-foreground">{label}</div>
-    </div>
+    <Card className="py-3 gap-0">
+      <CardContent className="px-4">
+        <div className={`text-2xl font-semibold tabular-nums ${color}`}>{value}</div>
+        <div className="text-xs text-muted-foreground">{label}</div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -350,20 +358,22 @@ function LiveView() {
 
       {/* top errors — the fastest path to "why are AI features failing?" */}
       {summary && summary.top_errors.length > 0 && (
-        <div className="rounded-lg border bg-card p-3 space-y-1.5">
-          <div className="text-xs font-medium text-muted-foreground">Top errors ({summary.window_minutes}m)</div>
-          {summary.top_errors.map((e, i) => (
-            <div key={i} className="flex items-center gap-2 text-sm">
-              <span className="rounded bg-status-error/10 text-status-error px-1.5 py-0.5 text-xs font-mono">
-                {e.status_code || "ERR"} {e.error_class}
-              </span>
-              <span className="font-mono text-muted-foreground">{e.alias || "—"}
-                {e.resolved_model ? ` → ${e.resolved_model}` : ""}</span>
-              {e.detail && <span className="truncate text-muted-foreground">{e.detail}</span>}
-              <span className="ml-auto tabular-nums text-muted-foreground">×{e.count}</span>
-            </div>
-          ))}
-        </div>
+        <Card className="py-4 gap-3">
+          <CardContent className="px-4 space-y-1.5">
+            <div className="text-xs font-medium text-muted-foreground">Top errors ({summary.window_minutes}m)</div>
+            {summary.top_errors.map((e, i) => (
+              <div key={i} className="flex items-center gap-2 text-sm">
+                <span className="rounded bg-status-error/10 text-status-error px-1.5 py-0.5 text-xs font-mono">
+                  {e.status_code || "ERR"} {e.error_class}
+                </span>
+                <span className="font-mono text-muted-foreground">{e.alias || "—"}
+                  {e.resolved_model ? ` → ${e.resolved_model}` : ""}</span>
+                {e.detail && <span className="truncate text-muted-foreground">{e.detail}</span>}
+                <span className="ml-auto tabular-nums text-muted-foreground">×{e.count}</span>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
       )}
 
       {/* session / request-log filters */}
@@ -389,7 +399,7 @@ function LiveView() {
       </div>
 
       {/* live request log */}
-      <div className="rounded-lg border bg-card overflow-x-auto">
+      <Card className="py-0 gap-0 overflow-x-auto">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b text-left text-muted-foreground">
@@ -440,7 +450,7 @@ function LiveView() {
             ))}
           </tbody>
         </table>
-      </div>
+      </Card>
       <p className="text-xs text-muted-foreground">
         Metadata only — prompts and responses are never shown unless an operator enables body capture
         {summary?.bodies_captured ? " (currently ON)" : ""}. Attribution is Runtime-level; a session is one Runtime id.
@@ -456,7 +466,7 @@ function Snippets() {
   return (
     <div className="space-y-2">
       <h2 className="text-lg font-semibold">Use it from your container</h2>
-      <div className="rounded-lg border bg-card">
+      <Card className="py-0 gap-0 overflow-hidden">
         <div className="flex items-center gap-1 border-b px-2 pt-2 overflow-x-auto">
           {SNIPPETS.map((s) => (
             <button key={s.key} onClick={() => setTab(s.key)}
@@ -471,7 +481,7 @@ function Snippets() {
           <CopyButton text={active.code} />
         </div>
         <pre className="p-4 text-sm font-mono overflow-x-auto whitespace-pre">{active.code}</pre>
-      </div>
+      </Card>
     </div>
   );
 }

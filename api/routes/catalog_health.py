@@ -16,7 +16,10 @@ import logging
 import threading
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 
 from config.settings import get_app_db_uri
 from core.catalog_health import get_catalog_health_checker
@@ -42,6 +45,10 @@ from models.catalog_health import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/catalog/health", tags=["Catalog Health"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_access("catalog", AccessLevel.READER, log_first=True))]
+WRITE = [Depends(require_access("catalog", AccessLevel.CONTRIBUTOR, log_first=True))]
 
 # Repository instance with thread-safe initialization
 _repository: Optional[CatalogHealthRepository] = None
@@ -72,7 +79,7 @@ def get_repository() -> CatalogHealthRepository:
 # ============================================================================
 
 
-@router.get("", response_model=CatalogHealthSummary)
+@router.get("", response_model=CatalogHealthSummary, dependencies=READ)
 def get_health_status():
     """Get overall catalog health status.
 
@@ -94,7 +101,7 @@ def get_health_status():
 # ============================================================================
 
 
-@router.post("/run", response_model=HealthRunDetail)
+@router.post("/run", response_model=HealthRunDetail, dependencies=WRITE)
 def run_health_check(request: HealthRunRequest):
     """Trigger a manual health check.
 
@@ -130,7 +137,7 @@ def run_health_check(request: HealthRunRequest):
         )
 
 
-@router.get("/runs", response_model=HealthRunListResponse)
+@router.get("/runs", response_model=HealthRunListResponse, dependencies=READ)
 def list_health_runs(
     status: Optional[HealthStatus] = Query(None, description="Filter by status"),
     trigger_type: Optional[TriggerType] = Query(None, description="Filter by trigger type"),
@@ -164,7 +171,7 @@ def list_health_runs(
     )
 
 
-@router.get("/runs/{run_id}", response_model=HealthRunDetail)
+@router.get("/runs/{run_id}", response_model=HealthRunDetail, dependencies=READ)
 def get_health_run(run_id: int):
     """Get details of a specific health check run.
 
@@ -191,7 +198,7 @@ def get_health_run(run_id: int):
 # ============================================================================
 
 
-@router.get("/issues", response_model=IssueListResponse)
+@router.get("/issues", response_model=IssueListResponse, dependencies=READ)
 def list_issues(
     include_resolved: bool = Query(False, description="Include resolved issues"),
     severity: Optional[IssueSeverity] = Query(None, description="Filter by severity"),
@@ -230,7 +237,7 @@ def list_issues(
     )
 
 
-@router.get("/issues/{issue_id}", response_model=CatalogIssue)
+@router.get("/issues/{issue_id}", response_model=CatalogIssue, dependencies=READ)
 def get_issue(issue_id: int):
     """Get details of a specific issue.
 
@@ -252,7 +259,7 @@ def get_issue(issue_id: int):
     return issue
 
 
-@router.post("/issues/{issue_id}/resolve")
+@router.post("/issues/{issue_id}/resolve", dependencies=WRITE)
 def resolve_issue(issue_id: int, request: IssueResolveRequest):
     """Manually resolve an issue.
 
@@ -307,7 +314,7 @@ def resolve_issue(issue_id: int, request: IssueResolveRequest):
 # ============================================================================
 
 
-@router.post("/repair", response_model=RepairResponse)
+@router.post("/repair", response_model=RepairResponse, dependencies=WRITE)
 def repair_issues(request: RepairRequest):
     """Attempt to repair catalog issues.
 
@@ -356,7 +363,7 @@ def repair_issues(request: RepairRequest):
         )
 
 
-@router.get("/repair/history", response_model=RepairHistoryResponse)
+@router.get("/repair/history", response_model=RepairHistoryResponse, dependencies=READ)
 def get_repair_history(
     issue_id: Optional[int] = Query(None, description="Filter by issue ID"),
     dry_run: Optional[bool] = Query(None, description="Filter by dry-run status"),
@@ -400,7 +407,7 @@ def get_repair_history(
 # ============================================================================
 
 
-@router.get("/module-health")
+@router.get("/module-health", dependencies=READ)
 def module_health():
     """Check health of the catalog health module itself.
 

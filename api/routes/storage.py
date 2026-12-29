@@ -6,8 +6,11 @@ from datetime import datetime
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 
 from config.settings import get_app_db_uri
 from core.storage_repository import StorageRepository
@@ -42,6 +45,13 @@ from models.storage import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/storage", tags=["Storage"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+# Where tables live is catalog information; the settings of a bucket and the raw
+# objects in it are the platform's configuration.
+CATALOG_READ = [Depends(require_access("catalog", AccessLevel.READER, log_first=True))]
+READ = [Depends(require_access("configurations", AccessLevel.READER, log_first=True))]
+WRITE = [Depends(require_access("configurations", AccessLevel.CONTRIBUTOR, log_first=True))]
 
 # Global repository instance
 _repository: Optional[StorageRepository] = None
@@ -78,7 +88,7 @@ def _get_client_ip(request: Request) -> Optional[str]:
 # ============================================================================
 
 
-@router.get("/status", response_model=StorageStatusResponse)
+@router.get("/status", response_model=StorageStatusResponse, dependencies=CATALOG_READ)
 def get_storage_status():
     """Get storage system status."""
     try:
@@ -105,7 +115,7 @@ def get_storage_status():
 # ============================================================================
 
 
-@router.get("/buckets", response_model=StorageBucketListResponse)
+@router.get("/buckets", response_model=StorageBucketListResponse, dependencies=CATALOG_READ)
 def list_buckets(
     include_disabled: bool = Query(False, description="Include disabled buckets"),
     category: Optional[StorageCategory] = Query(
@@ -124,7 +134,7 @@ def list_buckets(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/buckets", response_model=StorageBucket, status_code=201)
+@router.post("/buckets", response_model=StorageBucket, status_code=201, dependencies=WRITE)
 def create_bucket(bucket: StorageBucketCreate, request: Request):
     """Create a new storage bucket."""
     try:
@@ -143,7 +153,7 @@ def create_bucket(bucket: StorageBucketCreate, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/buckets/{bucket_id}", response_model=StorageBucket)
+@router.get("/buckets/{bucket_id}", response_model=StorageBucket, dependencies=CATALOG_READ)
 def get_bucket(bucket_id: UUID):
     """Get a storage bucket by ID."""
     try:
@@ -159,7 +169,7 @@ def get_bucket(bucket_id: UUID):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/buckets/{bucket_id}", response_model=StorageBucket)
+@router.put("/buckets/{bucket_id}", response_model=StorageBucket, dependencies=WRITE)
 def update_bucket(bucket_id: UUID, update: StorageBucketUpdate, request: Request):
     """Update a storage bucket."""
     try:
@@ -177,7 +187,7 @@ def update_bucket(bucket_id: UUID, update: StorageBucketUpdate, request: Request
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/buckets/{bucket_id}", status_code=204)
+@router.delete("/buckets/{bucket_id}", status_code=204, dependencies=WRITE)
 def delete_bucket(bucket_id: UUID, request: Request):
     """Delete (disable) a storage bucket."""
     try:
@@ -201,7 +211,7 @@ def delete_bucket(bucket_id: UUID, request: Request):
 # ============================================================================
 
 
-@router.get("/buckets/{bucket_id}/browse", response_model=BrowseBucketResponse)
+@router.get("/buckets/{bucket_id}/browse", response_model=BrowseBucketResponse, dependencies=READ)
 def browse_bucket(
     bucket_id: UUID,
     prefix: str = Query(default="", description="S3 prefix (folder path) to list"),
@@ -262,7 +272,7 @@ def browse_bucket(
 # ============================================================================
 
 
-@router.post("/buckets/{bucket_id}/test", response_model=BucketConnectivityTestResult)
+@router.post("/buckets/{bucket_id}/test", response_model=BucketConnectivityTestResult, dependencies=WRITE)
 def test_bucket_connectivity(bucket_id: UUID):
     """Test S3 connectivity for a bucket."""
     try:
@@ -276,7 +286,7 @@ def test_bucket_connectivity(bucket_id: UUID):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/test-connection", response_model=BucketConnectivityTestResult)
+@router.post("/test-connection", response_model=BucketConnectivityTestResult, dependencies=WRITE)
 def test_connection(request: ConnectionTestRequest):
     """Test S3 connectivity without creating a bucket.
 
@@ -475,7 +485,7 @@ def test_connection(request: ConnectionTestRequest):
 # ============================================================================
 
 
-@router.get("/buckets/{bucket_id}/history", response_model=list[StorageBucketHistoryItem])
+@router.get("/buckets/{bucket_id}/history", response_model=list[StorageBucketHistoryItem], dependencies=READ)
 def get_bucket_history(
     bucket_id: UUID,
     limit: int = Query(50, ge=1, le=200, description="Maximum entries to return"),
@@ -503,7 +513,7 @@ def get_bucket_history(
 # ============================================================================
 
 
-@router.get("/resolve", response_model=BucketResolution)
+@router.get("/resolve", response_model=BucketResolution, dependencies=CATALOG_READ)
 def resolve_bucket(
     namespace: str = Query(..., description="Namespace (e.g., 'baseball.bronze')"),
     tier: StorageTier = Query(..., description="Quality tier (sandbox, bronze, silver, gold)"),
@@ -538,7 +548,7 @@ def resolve_bucket(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/tier/{tier}", response_model=BucketResolution)
+@router.get("/tier/{tier}", response_model=BucketResolution, dependencies=CATALOG_READ)
 def get_bucket_for_tier(tier: StorageTier):
     """Get the primary bucket configured for a specific tier."""
     try:
@@ -571,7 +581,7 @@ def get_bucket_for_tier(tier: StorageTier):
 # ============================================================================
 
 
-@router.get("/logs/config", response_model=LogsStorageConfig)
+@router.get("/logs/config", response_model=LogsStorageConfig, dependencies=READ)
 def get_logs_config():
     """Get workload logs storage configuration."""
     try:
@@ -584,7 +594,7 @@ def get_logs_config():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/logs/config", response_model=LogsStorageConfig)
+@router.put("/logs/config", response_model=LogsStorageConfig, dependencies=WRITE)
 def update_logs_config(update: LogsStorageConfigUpdate, request: Request):
     """Update workload logs storage configuration (metadata settings only)."""
     try:
@@ -624,7 +634,7 @@ def update_logs_config(update: LogsStorageConfigUpdate, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/unstructured/config", response_model=UnstructuredStorageConfig)
+@router.get("/unstructured/config", response_model=UnstructuredStorageConfig, dependencies=READ)
 def get_unstructured_config():
     """Get unstructured data storage configuration."""
     try:
@@ -637,7 +647,7 @@ def get_unstructured_config():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.put("/unstructured/config", response_model=UnstructuredStorageConfig)
+@router.put("/unstructured/config", response_model=UnstructuredStorageConfig, dependencies=WRITE)
 def update_unstructured_config(update: UnstructuredStorageConfigUpdate, request: Request):
     """Update unstructured data storage configuration (metadata settings only)."""
     try:
@@ -678,7 +688,7 @@ def update_unstructured_config(update: UnstructuredStorageConfigUpdate, request:
 # ============================================================================
 
 
-@router.get("/overrides", response_model=NamespaceOverrideListResponse)
+@router.get("/overrides", response_model=NamespaceOverrideListResponse, dependencies=READ)
 def list_overrides():
     """List all namespace bucket overrides."""
     try:
@@ -692,7 +702,7 @@ def list_overrides():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/overrides", response_model=NamespaceBucketOverride, status_code=201)
+@router.post("/overrides", response_model=NamespaceBucketOverride, status_code=201, dependencies=WRITE)
 def create_override(override: NamespaceBucketOverrideCreate, request: Request):
     """Create a namespace bucket override.
 
@@ -730,7 +740,7 @@ def create_override(override: NamespaceBucketOverrideCreate, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.delete("/overrides/{override_id}", status_code=204)
+@router.delete("/overrides/{override_id}", status_code=204, dependencies=WRITE)
 def delete_override(override_id: int, request: Request):
     """Delete a namespace bucket override."""
     try:
@@ -755,6 +765,7 @@ def delete_override(override_id: int, request: Request):
 @router.post(
     "/buckets/{bucket_id}/scan-iceberg",
     response_model=ScanIcebergTablesResponse,
+    dependencies=WRITE,
 )
 def scan_bucket_for_iceberg_tables(bucket_id: UUID):
     """Scan a bucket for existing Iceberg tables.
@@ -817,7 +828,7 @@ def scan_bucket_for_iceberg_tables(bucket_id: UUID):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/buckets/{bucket_id}/scan-iceberg/stream")
+@router.post("/buckets/{bucket_id}/scan-iceberg/stream", dependencies=WRITE)
 def scan_bucket_for_iceberg_tables_stream(bucket_id: UUID):
     """Stream bucket scan results as newline-delimited JSON.
 
@@ -915,6 +926,7 @@ def scan_bucket_for_iceberg_tables_stream(bucket_id: UUID):
 @router.post(
     "/buckets/{bucket_id}/adopt-iceberg",
     response_model=AdoptIcebergTablesResponse,
+    dependencies=WRITE,
 )
 def adopt_iceberg_tables(bucket_id: UUID, payload: AdoptIcebergTablesRequest):
     """Register discovered Iceberg tables into the catalog.

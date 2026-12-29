@@ -14,7 +14,10 @@ import logging
 import re
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 
 from core.table_maintenance import get_table_maintenance_service
 from core.table_maintenance_repository import (
@@ -35,6 +38,10 @@ from models.table_maintenance import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/maintenance", tags=["Table Maintenance"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_access("catalog", AccessLevel.READER, log_first=True))]
+WRITE = [Depends(require_access("catalog", AccessLevel.CONTRIBUTOR, log_first=True))]
 
 # Validation patterns for table identifiers
 # Namespace can have dots (e.g., "baseball.bronze"), table names cannot
@@ -84,7 +91,7 @@ def validate_table_identifier(namespace: str, table_name: str) -> str:
 # ============================================================================
 
 
-@router.get("/tables/{namespace}/{table_name}/health", response_model=TableHealthResponse)
+@router.get("/tables/{namespace}/{table_name}/health", response_model=TableHealthResponse, dependencies=READ)
 def get_table_health(
     namespace: str,
     table_name: str,
@@ -123,7 +130,7 @@ def get_table_health(
         )
 
 
-@router.post("/tables/{namespace}/{table_name}/health/refresh", response_model=TableHealthResponse)
+@router.post("/tables/{namespace}/{table_name}/health/refresh", response_model=TableHealthResponse, dependencies=WRITE)
 def refresh_table_health(
     namespace: str,
     table_name: str,
@@ -149,7 +156,7 @@ def refresh_table_health(
 # ============================================================================
 
 
-@router.post("/tables/{namespace}/{table_name}/maintain", response_model=MaintenanceResponse)
+@router.post("/tables/{namespace}/{table_name}/maintain", response_model=MaintenanceResponse, dependencies=WRITE)
 def run_maintenance(
     namespace: str,
     table_name: str,
@@ -217,6 +224,7 @@ def run_maintenance(
 @router.get(
     "/tables/{namespace}/{table_name}/history",
     response_model=MaintenanceHistoryResponse,
+    dependencies=READ,
 )
 def get_table_maintenance_history(
     namespace: str,
@@ -278,7 +286,7 @@ def get_table_maintenance_history(
 # ============================================================================
 
 
-@router.get("/summary", response_model=CatalogHealthResponse)
+@router.get("/summary", response_model=CatalogHealthResponse, dependencies=READ)
 def get_catalog_health_summary(
     namespace: Optional[str] = Query(None, description="Filter by namespace"),
 ):
@@ -311,7 +319,7 @@ def get_catalog_health_summary(
         )
 
 
-@router.get("/history", response_model=MaintenanceHistoryResponse)
+@router.get("/history", response_model=MaintenanceHistoryResponse, dependencies=READ)
 def get_all_maintenance_history(
     namespace: Optional[str] = Query(None, description="Filter by namespace"),
     operation_type: Optional[MaintenanceOperationType] = Query(
@@ -361,7 +369,7 @@ def get_all_maintenance_history(
         )
 
 
-@router.get("/operations/{operation_id}", response_model=MaintenanceHistoryItem)
+@router.get("/operations/{operation_id}", response_model=MaintenanceHistoryItem, dependencies=READ)
 def get_operation_status(operation_id: int):
     """Get status of a specific maintenance operation.
 
@@ -393,7 +401,7 @@ def get_operation_status(operation_id: int):
         )
 
 
-@router.get("/statistics")
+@router.get("/statistics", dependencies=READ)
 def get_maintenance_statistics():
     """Get maintenance statistics.
 

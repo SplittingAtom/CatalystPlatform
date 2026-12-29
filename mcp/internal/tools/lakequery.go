@@ -92,8 +92,16 @@ func runLakeQuery(ctx context.Context, req *mcp.CallToolRequest, d Deps, sql, en
 	if res.IsError {
 		// isError with the output still typed: the app pre-fills the editor
 		// and shows the error; models get the same text block as before.
+		// go-sdk v1.9 no longer copies the typed output into an error
+		// result, so it is set here.
 		text := resultText(res)
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}}}, LakeQueryOutput{SQL: sql, Engine: engine, Error: errorDetail(text)}, nil
+		out := LakeQueryOutput{SQL: sql, Engine: engine, Error: errorDetail(text)}
+		structured, err := json.Marshal(out)
+		if err != nil {
+			return nil, LakeQueryOutput{}, err
+		}
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: text}},
+			StructuredContent: json.RawMessage(structured)}, out, nil
 	}
 	raw, ok := res.StructuredContent.(json.RawMessage)
 	if !ok {

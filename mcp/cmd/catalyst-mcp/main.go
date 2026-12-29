@@ -53,7 +53,6 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout).WithPath(cfg.HealthPath)
 	shutdownTracing, err := observe.SetupTracing(context.Background(), os.Getenv)
 	if err != nil {
 		return err
@@ -61,40 +60,10 @@ func run(logger *slog.Logger) error {
 	defer func() { _ = shutdownTracing(context.Background()) }()
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
-	metrics := observe.NewMetrics(registry)
-	mcpServer := server.NewMCPServer(version, logger, observe.Middleware(metrics, logger))
-	toolNames := tools.Register(mcpServer, tools.Deps{
-		Proxy: proxy.New(proxy.Options{
-			BaseURL:          cfg.ProxyBaseURL,
-			Timeout:          cfg.ProxyTimeout,
-			MaxResponseBytes: cfg.MaxResponseBytes,
-			Logger:           logger,
-			UserAgent:        "catalyst-mcp/" + version,
-		}),
-		Flight:            flightProxy(cfg, logger),
-		CheckSelect:       sqlguard.RequireSingleSelect,
-		QuerySlots:        limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
-		OnNamespacesCache: observe.CacheObserver(metrics.NamespacesCache),
-		PreviewMaxRows:    cfg.Limits.PreviewMaxRows,
-	})
-	metrics.KnowTools(toolNames...)
-	gate := introspect.NewGate(
-		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout).WithEdgeSecret(cfg.EdgeProxySecret),
-		introspect.NewCache(cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries, time.Now),
-		logger,
-	).WithMaxInflight(cfg.IntrospectMaxInflight).WithCacheObserver(observe.CacheObserver(metrics.IntrospectCache))
-	handler := server.NewHandler(server.HandlerOptions{
-		Authenticate:    gate.Wrap,
-		Metrics:         promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
-		CountRejections: observe.CountRejections(metrics),
-		RateLimit:       limits.RateLimit(limits.NewRateLimiter(cfg.Limits.RateRPS, cfg.Limits.RateBurst, cfg.Limits.RatePrincipals, time.Now), logger),
-		MaxBodyBytes:    cfg.Limits.MaxBodyBytes,
-		MCP:             mcpServer,
-		Healthz:         health.Healthz,
-		Readyz:          checker.Readyz,
-		AllowedHosts:    cfg.AllowedHosts,
-		Logger:          logger,
-	})
+	handler, err := buildHandler(cfg, logger, registry)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr(),
 		Handler:           handler,
@@ -145,4 +114,54 @@ func flightProxy(cfg config.Config, logger *slog.Logger) *proxy.Client {
 		// per-request connections spread queries across them (CAT-258).
 		DisableKeepAlives: true,
 	})
+}
+
+// buildHandler wires the process's root handler from cfg: the Catalyst MCP
+// server and its tools behind the gate, rate limit and probes.
+func buildHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.Registry) (http.Handler, error) {
+	checker := health.NewChecker(&http.Client{}, cfg.ProxyBaseURL, cfg.ReadyTimeout).WithPath(cfg.HealthPath)
+	metrics := observe.NewMetrics(registry)
+	mcpServer := server.NewMCPServer(version, logger, observe.Middleware(metrics, logger))
+	toolNames := tools.Register(mcpServer, tools.Deps{
+		Proxy: proxy.New(proxy.Options{
+			BaseURL:          cfg.ProxyBaseURL,
+			Timeout:          cfg.ProxyTimeout,
+			MaxResponseBytes: cfg.MaxResponseBytes,
+			Logger:           logger,
+			UserAgent:        "catalyst-mcp/" + version,
+		}),
+		Flight:            flightProxy(cfg, logger),
+		CheckSelect:       sqlguard.RequireSingleSelect,
+		QuerySlots:        limits.NewQuerySlots(cfg.Limits.QuerySlots, cfg.Limits.QueryWait),
+		OnNamespacesCache: observe.CacheObserver(metrics.NamespacesCache),
+		PreviewMaxRows:    cfg.Limits.PreviewMaxRows,
+	})
+	metrics.KnowTools(toolNames...)
+	gate := introspect.NewGate(
+		introspect.NewClient(&http.Client{}, cfg.IntrospectURL, cfg.IntrospectTimeout).WithEdgeSecret(cfg.EdgeProxySecret),
+		introspect.NewCache(cfg.IntrospectCacheTTL, cfg.IntrospectCacheEntries, time.Now),
+		logger,
+	).WithMaxInflight(cfg.IntrospectMaxInflight).WithCacheObserver(observe.CacheObserver(metrics.IntrospectCache))
+	// Sign-in (CAT-359): off unless MCP_OAUTH_* is set.
+	signIn, err := server.NewSignIn(context.Background(), cfg, mcpServer, "Catalyst", logger)
+	if err != nil {
+		return nil, err
+	}
+	var discovery http.Handler
+	if signIn != nil {
+		gate, discovery = gate.WithSignIn(signIn.Gate), signIn.ProtectedResource
+	}
+	return server.NewHandler(server.HandlerOptions{
+		ProtectedResource: discovery,
+		Authenticate:      gate.Wrap,
+		Metrics:           promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
+		CountRejections:   observe.CountRejections(metrics),
+		RateLimit:         limits.RateLimit(limits.NewRateLimiter(cfg.Limits.RateRPS, cfg.Limits.RateBurst, cfg.Limits.RatePrincipals, time.Now), logger),
+		MaxBodyBytes:      cfg.Limits.MaxBodyBytes,
+		MCP:               mcpServer,
+		Healthz:           health.Healthz,
+		Readyz:            checker.Readyz,
+		AllowedHosts:      cfg.AllowedHosts,
+		Logger:            logger,
+	}), nil
 }

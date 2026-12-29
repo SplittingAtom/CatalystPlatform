@@ -1,5 +1,5 @@
 // Gate on every built MCP App (spec M19): one self-contained file each,
-// at most 300 KB, nothing that loads or connects at run time, and no URL
+// at most 3 MB (raised from 300 KB, CAT-296), nothing that loads or connects at run time, and no URL
 // outside a reviewed allowlist of inert string constants (rules in
 // artifact-rules.mjs). Writes the SHA-256 beside the artifact so CI can diff
 // both against the committed copies.
@@ -17,6 +17,8 @@ const ARTIFACTS = [
   "application-picker.html",
 ];
 const SOURCE = join(here, "../src");
+// Artifacts that bundle ECharts and get the narrow charts allowance (artifact-rules.mjs).
+const CHART_ARTIFACTS = new Set(["lake-query.html"]);
 
 function sourceFiles(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -27,7 +29,7 @@ function sourceFiles(dir) {
 const problems = sourceFiles(SOURCE).flatMap((f) => sourceProblems(f, readFileSync(f, "utf8")));
 const built = ARTIFACTS.map((name) => {
   const bytes = readFileSync(join(DIST, name));
-  problems.push(...artifactProblems(bytes.toString("utf8"), bytes.length).map((p) => `${name}: ${p}`));
+  problems.push(...artifactProblems(bytes.toString("utf8"), bytes.length, { charts: CHART_ARTIFACTS.has(name) }).map((p) => `${name}: ${p}`));
   return { name, bytes };
 });
 

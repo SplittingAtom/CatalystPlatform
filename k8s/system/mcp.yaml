@@ -8,7 +8,9 @@
 #   sudo kubectl port-forward svc/mcp 8819:8819 -n catalyst
 #
 # Deploy like api: build ./mcp, push, then pin the Deployment to the digest
-# (kubectl set image deployment/mcp mcp=localhost:30500/catalyst/mcp@sha256:…).
+# (kubectl set image deployment/mcp mcp=localhost:30500/catalyst/mcp@sha256:…)
+# and update the digest below in the same change, so this file matches the
+# live deployment.
 apiVersion: v1
 kind: Service
 metadata:
@@ -73,7 +75,7 @@ spec:
                     app.kubernetes.io/name: mcp
       containers:
         - name: mcp
-          image: localhost:30500/catalyst/mcp:latest
+          image: localhost:30500/catalyst/mcp@sha256:607456c988db15b979f8fd874b0dda1c963ceb222b75e72058702c62cda4389b
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8819
@@ -91,6 +93,24 @@ spec:
               value: "120"
             - name: MCP_PORT
               value: "8819"
+            # MCP sign-in (CAT-359; docs/specs/mcp-sign-in.md). Without these =
+            # sign-in off: keys and session tokens only, no discovery document,
+            # the 401 as before. The three values go in together or the server
+            # refuses to start. Switched on at the CAT-361 rollout (2026-12-28), after creating
+            # the Secret with this server's service account key and entering
+            # that service account on the server's resource in Catalyst.
+            # MCP_OAUTH_RESOURCE is the public MCP address, character for
+            # character what clients connect to; MCP_OAUTH_ISSUER is the public
+            # API origin (no path, no trailing slash).
+            - name: MCP_OAUTH_RESOURCE
+              value: "https://catalyst-api.atom.splittingatom.io/mcp"
+            - name: MCP_OAUTH_ISSUER
+              value: "https://catalyst-api.atom.splittingatom.io"
+            - name: MCP_OAUTH_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-mcp-sign-in
+                  key: service-key
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -1,0 +1,46 @@
+{{- if and .Values.observability.enabled .Values.observability.shared.enabled .Values.observability.shared.dashboards.enabled }}
+{{- /*
+Dashboards for the shared Grafana, as ConfigMaps its sidecar loads
+(deploy/observability/CONTRACT.md). The five in-cluster dashboards are reused
+with their data source uid switched to the contract's `prometheus`; the sixth,
+the data lake monitor from the Docker Compose era, already uses it.
+*/ -}}
+{{- $folders := .Values.observability.shared.dashboards.folders }}
+{{- $exclude := .Values.observability.shared.dashboards.exclude | default list }}
+{{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
+{{- $name := base $path | trimSuffix ".json" }}
+{{- if not (has $name $exclude) }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared-dashboard-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    grafana_dashboard: "1"
+    {{- include "catalyst.observability.labels" $ | nindent 4 }}
+  annotations:
+    grafana_folder: {{ get $folders $name | default "Foundry" | quote }}
+data:
+  {{ base $path }}: |
+{{ $.Files.Get $path | replace "catalyst-prom" "prometheus" | indent 4 }}
+{{- end }}
+{{- end }}
+{{- range $path, $_ := .Files.Glob "dashboards-shared/*.json" }}
+{{- $name := base $path | trimSuffix ".json" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared-dashboard-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    grafana_dashboard: "1"
+    {{- include "catalyst.observability.labels" $ | nindent 4 }}
+  annotations:
+    grafana_folder: {{ get $folders $name | default "Catalyst" | quote }}
+data:
+  {{ base $path }}: |
+{{ $.Files.Get $path | indent 4 }}
+{{- end }}
+{{- end }}

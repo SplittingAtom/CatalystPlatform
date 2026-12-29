@@ -19,13 +19,15 @@ from typing import Optional
 
 from fastapi import (APIRouter, Depends, File, Form, HTTPException, Request,
                      UploadFile)
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from api.middleware.auth import get_current_user
+from core.compute.forgejo_authz import forgejo_username_for
 from models.auth import CurrentUser
 from services.serving.artifacts import (ArtifactTooLargeError, artifact_key,
                                         stage_upload)
-from services.serving.authz import check_project_access
+from services.serving.authz import (ForgePathError, check_forge_ref,
+                                    check_forge_segment, check_project_access)
 from services.serving.events import publish_serving_event
 from services.serving.mlmodel import (BARE_BOOSTER_EXTENSIONS,
                                       INFER_SIGNATURE_FIX, ArtifactInspection,
@@ -341,6 +343,21 @@ class VersionFromForge(BaseModel):
     package_file: Optional[str] = Field(default=None, max_length=200)
     signature: Optional[str] = None
 
+    # Refused here, so an unsafe value never reaches Forgejo (CAT-382).
+    @field_validator("path", "package", "package_version", "package_file", "ref")
+    @classmethod
+    def _inside_scope(cls, v: Optional[str], info) -> Optional[str]:
+        if not v:
+            return v
+        try:
+            if info.field_name == "ref":
+                return check_forge_ref(v)
+            for segment in (v.split("/") if info.field_name == "path" else [v]):
+                check_forge_segment(segment)
+        except ForgePathError as e:
+            raise ValueError(str(e)) from e
+        return v
+
 
 @router.post("/{slug}/versions/from-forge", status_code=201)
 async def version_from_forge(
@@ -350,20 +367,23 @@ async def version_from_forge(
 ):
     """Register a version from the project repo (raw path, LFS-resolved by
     Forgejo) or a Forgejo generic package — both through the same validation
-    funnel (D6)."""
+    funnel (D6). The file is read with the CALLER's Forgejo rights, super-admins
+    included, never the admin token's (CAT-382)."""
     import io
-    from urllib.parse import quote
 
     await _require_access(request, user, workspace, project, write=True)
     state = _state(request)
     model = _model_or_404(request, workspace, project, slug)
     cfg = state.config
 
+    username = forgejo_username_for(user.email or "")
+    limit = cfg.artifact_max_bytes
     if body.kind == "repo":
         if not body.path:
             raise HTTPException(status_code=400, detail="repo source requires path")
-        url = (f"/api/v1/repos/{workspace}/{project}/raw/{quote(body.path)}"
-               + (f"?ref={quote(body.ref)}" if body.ref else ""))
+        fetch = state.authz.fetch_repo_file(
+            workspace, project, body.path, ref=body.ref or "",
+            username=username, max_bytes=limit)
         filename = body.path.rsplit("/", 1)[-1]
         detail = {"path": body.path, "ref": body.ref or ""}
         source = "repo"
@@ -372,21 +392,24 @@ async def version_from_forge(
             raise HTTPException(
                 status_code=400,
                 detail="package source requires package, package_version, package_file")
-        url = (f"/api/packages/{workspace}/generic/{quote(body.package)}/"
-               f"{quote(body.package_version)}/{quote(body.package_file)}")
+        fetch = state.authz.fetch_package_file(
+            workspace, body.package, body.package_version, body.package_file,
+            username=username, max_bytes=limit)
         filename = body.package_file
         detail = {"package": body.package, "package_version": body.package_version,
                   "package_file": body.package_file}
         source = "forgejo_package"
 
     try:
-        payload = await state.authz.fetch_raw(url, max_bytes=cfg.artifact_max_bytes)
+        payload = await fetch
+    except ForgePathError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=413, detail=str(e))
     except Exception as e:
-        logger.error("forge fetch failed (%s): %s", url, e)
+        logger.error("forge fetch failed (%s %s/%s): %s", source, workspace, project, e)
         raise HTTPException(status_code=502, detail="could not fetch from Forgejo")
 
     staged = stage_upload(io.BytesIO(payload), max_bytes=cfg.artifact_max_bytes)

@@ -33,6 +33,10 @@ logger = logging.getLogger(__name__)
 # Tags instance-bound lake credentials minted for Foundry workspaces; these
 # share user_api_keys with personal keys but never count toward the cap.
 INSTANCE_KEY_DESCRIPTION = "instance-bound lake credential"
+# A lake key outlives its Runtime's last renewal by at most this long. The compute
+# reconciler renews it about once a day while the Runtime runs (CAT-381).
+LAKE_KEY_TTL_HOURS = 24 * 7
+LAKE_KEY_RENEW_EVERY_HOURS = 24
 
 
 def _rows_to_permissions(rows: list[dict]) -> list[Permission]:
@@ -548,6 +552,16 @@ class UserApiKeysRepository(BaseRepository):
         # Update last used
         self.update_last_used(key.id)
 
+        return self.restricted_user_context(owner_user_id)
+
+    def restricted_user_context(self, owner_user_id: UUID | str) -> Optional[CurrentUser]:
+        """The principal a credential of this person's gets when it must not
+        carry their full rights: never super admin, never ``user_management``.
+
+        The rule for personal keys, and for MCP sign-in tokens (CAT-357), which
+        narrow the result further by scope. None when the person does not exist
+        or is deactivated.
+        """
         # Get user details for permissions
         with self._get_cursor() as cursor:
             cursor.execute(

@@ -50,6 +50,7 @@ from core.ingestion import (
     UpsertKeyError,
     arrow_to_iceberg_type,
     normalize_column_name,
+    replace_dataframe,
     write_dataframe,
 )
 from core.ingestion_rejects import (
@@ -74,6 +75,10 @@ from models.storage import BucketResolution, StorageTier
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
+
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_access("ingestion", AccessLevel.READER, log_first=True))]
+WRITE = [Depends(require_access("ingestion", AccessLevel.CONTRIBUTOR, log_first=True))]
 
 
 def _read_arrow_ipc(content: bytes) -> pa.Table:
@@ -431,7 +436,7 @@ def _flatten_nested_values(records: list) -> list:
     return normalized
 
 
-@router.post("/preview")
+@router.post("/preview", dependencies=READ)
 async def preview_file(
     request: Request,
     file: UploadFile = File(...),
@@ -472,7 +477,7 @@ async def preview_file(
     }
 
 
-@router.post("/{namespace:path}/{table_name}/csv")
+@router.post("/{namespace:path}/{table_name}/csv", dependencies=WRITE)
 async def ingest_csv(
     request: Request,
     namespace: str,
@@ -520,7 +525,7 @@ async def ingest_csv(
         raise
 
 
-@router.post("/{namespace:path}/{table_name}/json")
+@router.post("/{namespace:path}/{table_name}/json", dependencies=WRITE)
 async def ingest_json(
     request: Request,
     namespace: str,
@@ -567,7 +572,7 @@ async def ingest_json(
         raise
 
 
-@router.post("/{namespace:path}/{table_name}/parquet")
+@router.post("/{namespace:path}/{table_name}/parquet", dependencies=WRITE)
 async def ingest_parquet(
     request: Request,
     namespace: str,
@@ -614,7 +619,7 @@ async def ingest_parquet(
         raise
 
 
-@router.post("/{namespace:path}/{table_name}/excel")
+@router.post("/{namespace:path}/{table_name}/excel", dependencies=WRITE)
 async def ingest_excel(
     request: Request,
     namespace: str,
@@ -666,7 +671,7 @@ async def ingest_excel(
         raise
 
 
-@router.post("/bulk")
+@router.post("/bulk", dependencies=WRITE)
 async def bulk_import(
     files: list[UploadFile] = File(...),
     domain: str = Query(..., description="Domain name"),
@@ -797,7 +802,7 @@ async def bulk_import(
     return response
 
 
-@router.post("/bulk/merge")
+@router.post("/bulk/merge", dependencies=WRITE)
 async def bulk_merge_import(
     files: list[UploadFile] = File(...),
     domain: str = Query(..., description="Domain name"),
@@ -946,49 +951,47 @@ async def bulk_merge_import(
     table_identifier = f"{domain}.{database}.{table_name}"
     table_exists = catalog.table_exists(table_identifier)
 
-    if mode == "overwrite" and table_exists:
-        # Drop existing table to allow schema changes
-        catalog.drop_table(table_identifier)
-        # Use create_table_from_arrow with force=True to skip stale cache check
+    table_properties = {
+        "description": "",
+        "domain": domain,
+        "database": database,
+        "quality": quality,
+    }
+    replacing = mode == "overwrite" and table_exists
+    if not table_exists:
         table_identifier = catalog.create_table_from_arrow(
-            namespace=f"{domain}.{database}",
+            namespace=namespace,
             table_name=table_name,
             arrow_schema=combined.schema,
-            properties={
-                "description": "",
-                "domain": domain,
-                "database": database,
-                "quality": quality,
-            },
-            force=True,
-            partition_by=partition_fields if partition_fields else None,
-        )
-    elif not table_exists:
-        table_identifier = catalog.create_table_from_arrow(
-            namespace=f"{domain}.{database}",
-            table_name=table_name,
-            arrow_schema=combined.schema,
-            properties={
-                "description": "",
-                "domain": domain,
-                "database": database,
-                "quality": quality,
-            },
+            properties=table_properties,
             partition_by=partition_fields if partition_fields else None,
         )
 
-    # Ingest the combined data (use append since we just created/recreated the table)
     try:
-        result = write_dataframe(
-            catalog,
-            table_identifier,
-            combined,
-            "append" if mode == "overwrite" else mode,
-            source_type="bulk_merge",
-            key_columns=_parse_key_columns(key_columns),
-            evolve_schema=evolve_schema,
-            files=len(file_info),
-        )
+        if replacing:
+            # Allows schema changes; on failure the existing table is kept.
+            result = replace_dataframe(
+                catalog,
+                namespace,
+                table_name,
+                combined,
+                properties=table_properties,
+                partition_by=partition_fields if partition_fields else None,
+                source_type="bulk_merge",
+                files=len(file_info),
+            )
+        else:
+            # An overwrite of a table created just above is an append.
+            result = write_dataframe(
+                catalog,
+                table_identifier,
+                combined,
+                "append" if mode == "overwrite" else mode,
+                source_type="bulk_merge",
+                key_columns=_parse_key_columns(key_columns),
+                evolve_schema=evolve_schema,
+                files=len(file_info),
+            )
     except SchemaDriftError as e:
         _record_ingestion_failure(e, table_identifier, "bulk_merge")
         raise HTTPException(status_code=422, detail=e.to_detail())
@@ -1019,7 +1022,7 @@ async def bulk_merge_import(
     return response
 
 
-@router.post("/bulk/preview")
+@router.post("/bulk/preview", dependencies=READ)
 async def bulk_preview(files: list[UploadFile] = File(...)):
     """Preview multiple files before bulk import."""
     previews = []
@@ -1057,7 +1060,7 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
     return {"previews": previews}
 
 
-@router.post("/api/preview")
+@router.post("/api/preview", dependencies=READ)
 async def preview_api_endpoint(request: APIIngestPreviewRequest):
     """Preview data from an external API endpoint before ingesting."""
     try:
@@ -1118,7 +1121,7 @@ async def preview_api_endpoint(request: APIIngestPreviewRequest):
     }
 
 
-@router.post("/{namespace:path}/{table_name}/api")
+@router.post("/{namespace:path}/{table_name}/api", dependencies=WRITE)
 async def ingest_from_api(
     namespace: str,
     table_name: str,
@@ -1234,7 +1237,7 @@ async def _ingest_from_api_impl(
 # =============================================================================
 
 
-@router.get("/server/allowed-paths")
+@router.get("/server/allowed-paths", dependencies=READ)
 async def get_allowed_paths():
     """Get list of allowed paths for server-side file ingestion.
 
@@ -1247,7 +1250,7 @@ async def get_allowed_paths():
     }
 
 
-@router.post("/server/preview")
+@router.post("/server/preview", dependencies=WRITE)
 async def preview_server_source(request: ServerSourcePreviewRequest):
     """Preview data from a server-side source (file, directory, or API).
 
@@ -1335,7 +1338,7 @@ async def preview_server_source(request: ServerSourcePreviewRequest):
         raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
 
 
-@router.post("/server/{namespace:path}/{table_name}")
+@router.post("/server/{namespace:path}/{table_name}", dependencies=WRITE)
 async def ingest_from_server(
     namespace: str,
     table_name: str,

@@ -17,6 +17,9 @@ from enum import Enum
 from typing import Any, Optional
 
 from core.api_keys import PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX
+from core.oauth.tokens import ACCESS_PREFIX as MCP_ACCESS_TOKEN_PREFIX
+from core.oauth.tokens import FAMILY_PREFIX as MCP_TOKEN_FAMILY_PREFIX
+from core.oauth.tokens import INTERNAL_PREFIX as MCP_INTERNAL_TOKEN_PREFIX
 from core.permissions import PERMISSION_SEPARATOR, authorize
 from models.auth import CurrentUser
 
@@ -33,6 +36,10 @@ class TokenType(str, Enum):
     JWT = "jwt"
     SERVICE_KEY = "service_key"
     PERSONAL_KEY = "personal_key"
+    # An access token from MCP sign-in (CAT-357). Additive under version 1.
+    MCP_OAUTH = "mcp_oauth"
+    # The internal token an MCP server exchanges a sign-in token for (CAT-358).
+    MCP_INTERNAL = "mcp_internal"
 
 
 class PrincipalType(str, Enum):
@@ -48,7 +55,21 @@ def classify_credential(credential: str) -> TokenType:
         return TokenType.SERVICE_KEY
     if credential.startswith(PERSONAL_KEY_PREFIX):
         return TokenType.PERSONAL_KEY
+    if credential.startswith(MCP_ACCESS_TOKEN_PREFIX):
+        return TokenType.MCP_OAUTH
+    if credential.startswith(MCP_INTERNAL_TOKEN_PREFIX):
+        return TokenType.MCP_INTERNAL
     return TokenType.JWT
+
+
+def is_unintrospectable_oauth_value(credential: str) -> bool:
+    """A refresh token or authorization code of MCP sign-in (or anything else
+    in the ``cmcp_`` family that is not a token to call a server with).
+
+    Never active here: introspection answers for access and internal tokens.
+    """
+    return credential.startswith(MCP_TOKEN_FAMILY_PREFIX) and not credential.startswith(
+        (MCP_ACCESS_TOKEN_PREFIX, MCP_INTERNAL_TOKEN_PREFIX))
 
 
 def is_plausible_credential(credential: Optional[str]) -> bool:
@@ -93,7 +114,8 @@ def active_response(
         user: The principal the credential resolved to.
         token_type: What kind of credential was presented.
         module_actions: Registered modules and their declared actions.
-        exp: Credential expiry (Unix seconds), when known (JWTs only in v1).
+        exp: Credential expiry (Unix seconds), when known (JWTs and MCP
+            sign-in tokens).
     """
     principal_type = (
         PrincipalType.SERVICE_ACCOUNT if user.is_service_account else PrincipalType.USER
@@ -113,4 +135,30 @@ def active_response(
     }
     if exp is not None:
         response["exp"] = int(exp)
+    return response
+
+
+def mcp_oauth_response(
+    user: CurrentUser,
+    module_actions: dict[str, tuple[str, ...]],
+    *,
+    exp: int,
+    aud: str,
+    client_id: str,
+    oauth_scope: tuple[str, ...],
+    token_type: TokenType = TokenType.MCP_OAUTH,
+) -> dict[str, Any]:
+    """The response for an active MCP sign-in access token.
+
+    ``user`` is already narrowed (``core.oauth.principal``). On top of the
+    common fields: ``aud`` (the one MCP server the token is for), ``client_id``
+    (the application it was issued to) and ``oauth_scope`` (what the person
+    consented to). ``scope`` keeps its meaning: the ``module:action``
+    permissions this credential holds.
+    """
+    response = active_response(user, token_type, module_actions, exp=exp)
+    response["is_super_admin"] = False
+    response["aud"] = aud
+    response["client_id"] = client_id
+    response["oauth_scope"] = " ".join(sorted(oauth_scope))
     return response

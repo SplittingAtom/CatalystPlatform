@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from "react";
 import { ExternalLink, FolderGit2, Play, Star } from "lucide-react";
-import { StatusDot, useToast } from "@catalyst/ui";
+import { Card, CardContent, CardFooter, StatusDot, useToast } from "@catalyst/ui";
 import { usePolling } from "@/lib/use-polling";
 import {
   getFavorites, unpauseWorkload, wlResume,
@@ -66,10 +66,10 @@ function StarredWorkloadCard({ dto, onAct }:
   const project = dto.project_ref ?? null;
 
   return (
-    <div className="relative flex flex-col rounded-lg border bg-card overflow-hidden">
+    <Card className="relative overflow-hidden py-4 gap-3">
       <span aria-hidden
         className={`absolute left-0 top-0 bottom-0 w-[3px] ${style.rail} ${style.pulse ? "animate-pulse" : ""}`} />
-      <div className="flex-1 p-3 pl-4 space-y-1">
+      <CardContent className="flex-1 px-4 pl-5 space-y-1">
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1.5 text-xs shrink-0">
             <StatusDot status={style.tone} pulse={style.pulse} label={style.label} />
@@ -86,11 +86,11 @@ function StarredWorkloadCard({ dto, onAct }:
             <> · <a href={`/projects/${project}`} className="hover:underline">{project}</a></>
           )}
         </div>
-      </div>
-      <div className="border-t px-3 pl-4 py-2">
+      </CardContent>
+      <CardFooter className="border-t px-4 pl-5 pt-3">
         <PrimaryAction workload={w} onAct={onAct} />
-      </div>
-    </div>
+      </CardFooter>
+    </Card>
   );
 }
 
@@ -128,30 +128,32 @@ function PrimaryAction({ workload: w, onAct }:
 
 function StarredProjectCard({ project: p }: { project: FavoriteProject }) {
   return (
-    <div className="flex flex-col rounded-lg border bg-card p-3">
-      <div className="flex items-center gap-2">
-        <FolderGit2 className="h-4 w-4 text-primary shrink-0" />
-        <a href={`/projects/${p.ref}`} className="font-medium truncate hover:underline" title={p.ref}>
-          {p.project}
-        </a>
-        <span className="ml-auto shrink-0">
-          <StarToggle type="project" id={p.ref} name={p.project} size="sm" />
-        </span>
-      </div>
-      <div className="text-xs text-muted-foreground mt-1">
-        {p.workspace} · {p.workload_count} workload{p.workload_count === 1 ? "" : "s"}
-        {p.running_count > 0 && (
-          <span className="ml-1 inline-flex items-center gap-1">
-            <span className="inline-block h-2 w-2 rounded-full bg-status-success" />
-            {p.running_count} running
+    <Card className="py-3 gap-0">
+      <CardContent className="px-4">
+        <div className="flex items-center gap-2">
+          <FolderGit2 className="h-4 w-4 text-primary shrink-0" />
+          <a href={`/projects/${p.ref}`} className="font-medium truncate hover:underline" title={p.ref}>
+            {p.project}
+          </a>
+          <span className="ml-auto shrink-0">
+            <StarToggle type="project" id={p.ref} name={p.project} size="sm" />
           </span>
+        </div>
+        <div className="text-xs text-muted-foreground mt-1">
+          {p.workspace} · {p.workload_count} workload{p.workload_count === 1 ? "" : "s"}
+          {p.running_count > 0 && (
+            <span className="ml-1 inline-flex items-center gap-1">
+              <span className="inline-block h-2 w-2 rounded-full bg-status-success" />
+              {p.running_count} running
+            </span>
+          )}
+        </div>
+        {p.last_commit && (
+          <p className="text-xs text-muted-foreground mt-1 truncate" title={p.last_commit}>
+            {p.last_commit}
+          </p>
         )}
-      </div>
-      {p.last_commit && (
-        <p className="text-xs text-muted-foreground mt-1 truncate" title={p.last_commit}>
-          {p.last_commit}
-        </p>
-      )}
-    </div>
+      </CardContent>
+    </Card>
   );
 }

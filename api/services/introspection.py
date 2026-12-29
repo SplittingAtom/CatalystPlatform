@@ -8,14 +8,18 @@ middleware's resolution caches: a credential introspected here and then used
 on an ordinary request is resolved once, and both expire on the same TTL
 (``AUTH_RESOLVED_CACHE_TTL``).
 
+MCP sign-in access tokens (CAT-357) take their own path and are never cached
+here; see ``_introspect_mcp_oauth``.
+
 Fails closed: any error resolves to the inactive response.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from api.middleware.auth import _verify_identity_token, get_credential_resolver
 from core.introspection import (
@@ -24,7 +28,11 @@ from core.introspection import (
     classify_credential,
     inactive_response,
     is_plausible_credential,
+    is_unintrospectable_oauth_value,
+    mcp_oauth_response,
 )
+from api.services import oauth_principal
+from core.oauth import tokens as oauth_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +43,13 @@ def _registered_module_actions() -> dict[str, tuple[str, ...]]:
     return {m.key: tuple(m.actions) for m in get_module_registry().list_modules()}
 
 
-async def introspect_credential(credential: str) -> dict[str, Any]:
-    """Introspect one credential (JWT, ``sk_live_`` or ``pk_live_``).
+async def introspect_credential(credential: str, resource: Optional[str] = None) -> dict[str, Any]:
+    """Introspect one credential (JWT, ``sk_live_``, ``pk_live_`` or an MCP
+    sign-in access token).
+
+    ``resource`` is the address of the server asking, as it is registered. It
+    matters only for sign-in tokens, which are active for the one server they
+    were issued for and for nobody else (see ``_introspect_mcp_oauth``).
 
     Returns the contract response: the active shape, or exactly
     ``{"active": false}`` for anything inactive, whatever the reason.
@@ -44,14 +57,20 @@ async def introspect_credential(credential: str) -> dict[str, Any]:
     if not is_plausible_credential(credential):
         return inactive_response()
     try:
-        return await _introspect(credential)
+        return await _introspect(credential, resource)
     except Exception as e:  # fail closed; never echo error text (may hold DSNs)
         logger.error("Introspection failed closed: %s", type(e).__name__)
         return inactive_response()
 
 
-async def _introspect(credential: str) -> dict[str, Any]:
+async def _introspect(credential: str, resource: Optional[str] = None) -> dict[str, Any]:
+    if is_unintrospectable_oauth_value(credential):
+        return inactive_response()
     token_type = classify_credential(credential)
+    if token_type is TokenType.MCP_OAUTH:
+        return await asyncio.to_thread(_introspect_mcp_oauth, credential, resource)
+    if token_type is TokenType.MCP_INTERNAL:
+        return await asyncio.to_thread(_introspect_mcp_internal, credential)
     exp = None
     if token_type is TokenType.JWT:
         # Signature + expiry first (cheap, local); also gives us `exp`.
@@ -65,6 +84,42 @@ async def _introspect(credential: str) -> dict[str, Any]:
     if user is None:
         return inactive_response()
     return active_response(user, token_type, _registered_module_actions(), exp=exp)
+
+
+def _introspect_mcp_oauth(token: str, resource: Optional[str]) -> dict[str, Any]:
+    """An MCP sign-in access token (CAT-357). Blocking; runs in a thread.
+
+    Active only when the caller names, exactly, the server the token was
+    issued for. A service that does not say which server it is (the REST API,
+    compute, Flight, an MCP server built before sign-in) therefore sees every
+    sign-in token as inactive, whatever version it runs: a token cannot be
+    presented anywhere but at its own audience (decision D2).
+
+    Nothing is cached here. The token, its grant, the client and the person
+    are read on every call, so a revocation is seen on the next introspection;
+    the only delay left is the caller's own cache.
+    """
+    if not resource:
+        return inactive_response()
+    found = oauth_principal.resolve(token, oauth_tokens.ACCESS)
+    if found is None or not hmac.compare_digest(found.token.resource.encode(), resource.encode()):
+        return inactive_response()
+    return _sign_in_response(found, TokenType.MCP_OAUTH)
+
+
+def _introspect_mcp_internal(token: str) -> dict[str, Any]:
+    """An internal token (CAT-358): what an MCP server calls Catalyst with
+    after exchanging a sign-in token. Catalyst's own services accept it, so no
+    ``resource`` is asked for. Flight validates it here."""
+    found = oauth_principal.resolve_internal(token)
+    return inactive_response() if found is None else _sign_in_response(found, TokenType.MCP_INTERNAL)
+
+
+def _sign_in_response(found: "oauth_principal.SignInPrincipal", token_type: TokenType) -> dict[str, Any]:
+    info = found.token
+    return mcp_oauth_response(
+        found.user, _registered_module_actions(), exp=int(info.expires_at.timestamp()), aud=info.resource,
+        client_id=info.client_id, oauth_scope=info.scope, token_type=token_type)
 
 
 def introspect_credential_sync(credential: str) -> dict[str, Any]:

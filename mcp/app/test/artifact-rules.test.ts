@@ -12,6 +12,8 @@ describe("artifact rules", () => {
   });
 
   it("enforces size and doctype", () => {
+    expect(MAX_BYTES).toBe(3 * 1024 * 1024);
+    expect(artifactProblems(ok, MAX_BYTES)).toEqual([]);
     expect(artifactProblems(ok, MAX_BYTES + 1)).toHaveLength(1);
     expect(artifactProblems("<html></html>", 10)).toHaveLength(1);
   });
@@ -45,5 +47,34 @@ describe("artifact rules", () => {
     expect(sourceProblems("src/foundry/WorkspacePicker.tsx", "bridge.openLink(u)")).toEqual([]);
     expect(sourceProblems("src/explorer/Explorer.tsx", "bridge.openLink(u)")).toHaveLength(1);
     expect(sourceProblems("x.ts", "render(<p>{name}</p>)")).toEqual([]);
+  });
+
+  describe("charts allowance (Lake Query bundles ECharts, CAT-296)", () => {
+    const charts = { charts: true };
+    const withCharts = (body: string): string[] => artifactProblems(ok.replace("let x=1", body), 100, charts);
+    const loadImage = "loadImage:function(r,e,t){var i=new Image;return i.onload=e,i.onerror=t,i.src=r,i}";
+
+    it("tolerates ECharts' canvas/div creation, its loadImage helper and the zrender licence link", () => {
+      expect(withCharts('document.createElement("canvas");document.createElement("div")')).toEqual([]);
+      expect(withCharts("document.createElement(`canvas`);document.createElement('div')")).toEqual([]); // the minifier's quoting
+      expect(withCharts("document.createElement(`script`)").length).toBeGreaterThan(0);
+      expect(withCharts("document.createElement(`canvas')").length).toBeGreaterThan(0); // mismatched quotes are not the pattern
+      expect(withCharts(loadImage)).toEqual([]);
+      expect(withCharts('const l="https://github.com/ecomfe/zrender/blob/master/LICENSE"')).toEqual([]);
+    });
+
+    it("still refuses every other element, image load and URL", () => {
+      expect(withCharts('document.createElement("script")').length).toBeGreaterThan(0);
+      expect(withCharts('document.createElement("canvas");document.createElement("iframe")').length).toBeGreaterThan(0);
+      expect(withCharts("var i=new Image;i.src=u").length).toBeGreaterThan(0);
+      expect(withCharts(loadImage + ";var j=new Image").length).toBeGreaterThan(0);
+      expect(withCharts('const u="https://evil.example/x"').length).toBeGreaterThan(0);
+    });
+
+    it("is off unless asked for: other apps keep the strict rules", () => {
+      expect(problemsOf('document.createElement("canvas")').length).toBeGreaterThan(0);
+      expect(problemsOf(loadImage).length).toBeGreaterThan(0);
+      expect(problemsOf('const l="https://github.com/ecomfe/zrender/blob/master/LICENSE"').length).toBeGreaterThan(0);
+    });
   });
 });

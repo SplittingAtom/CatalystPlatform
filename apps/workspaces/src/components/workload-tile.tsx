@@ -6,7 +6,7 @@ import {
   Rocket, Share2, Square, SquareTerminal, Trash2, UploadCloud,
   User as UserIcon,
 } from "lucide-react";
-import { StatusDot, Tooltip } from "@catalyst/ui";
+import { Card, CardContent, CardFooter, StatusDot, Tooltip } from "@catalyst/ui";
 import { GitBadge } from "@/components/git-badge";
 import { WorkloadBand } from "@/components/workload-bands";
 import { ageFrom } from "@/lib/age";
@@ -67,12 +67,12 @@ export function WorkloadTile({ workload, metrics, actions, star, pause }: {
   const canStop = isRunning(w) && w.state !== "provisioning";
 
   return (
-    <div className="relative flex flex-col min-h-[240px] rounded-lg border bg-card overflow-hidden">
+    <Card className="relative min-h-[240px] overflow-hidden py-4 gap-3">
       {/* Status rail: state readable from peripheral vision, never colour alone. */}
       <span aria-hidden
         className={`absolute left-0 top-0 bottom-0 w-[3px] ${style.rail} ${style.pulse ? "animate-pulse" : ""}`} />
 
-      <div className="flex-1 p-3 pl-4 space-y-2">
+      <CardContent className="flex-1 px-4 pl-5 space-y-2">
         <div className="flex items-start gap-2">
           <Tooltip label={style.label} align="left" side="bottom">
             <span className="flex items-center text-xs shrink-0 py-1">
@@ -91,9 +91,9 @@ export function WorkloadTile({ workload, metrics, actions, star, pause }: {
 
         <WorkloadBand workload={w} metrics={sampleFor(metrics, w.id)}
           pauseMaxMinutes={pause?.maxMinutes ?? 0} onLogs={() => actions.logs(w)} />
-      </div>
+      </CardContent>
 
-      <div className="px-3 pl-4 pb-2 flex items-center gap-2 text-xs text-muted-foreground">
+      <CardContent className="px-4 pl-5 flex items-center gap-2 text-xs text-muted-foreground">
         {w.createdAt && <span title={w.createdAt}>up {ageFrom(w.createdAt)}</span>}
         <span>·</span>
         {shared ? (
@@ -102,10 +102,10 @@ export function WorkloadTile({ workload, metrics, actions, star, pause }: {
           </span>
         ) : <span>you</span>}
         {w.state === "running" && w.mine && <GitBadge id={w.id} />}
-      </div>
+      </CardContent>
 
       {/* Footer: identical geometry on every tile and in every state. */}
-      <div className="border-t px-3 pl-4 py-2 flex items-center gap-2">
+      <CardFooter className="border-t px-4 pl-5 pt-3 gap-2">
         <Tooltip label={shared && primary.mutates ? sharedNote : primary.label} align="left">
           <button onClick={primary.onClick} disabled={primary.disabled || (shared && primary.mutates)}
             aria-label={primary.label}
@@ -122,8 +122,8 @@ export function WorkloadTile({ workload, metrics, actions, star, pause }: {
             onClick={() => actions.stop(w)} />
           <TileActionIcons workload={w} actions={actions} shared={shared} sharedNote={sharedNote} />
         </div>
-      </div>
-    </div>
+      </CardFooter>
+    </Card>
   );
 }
 

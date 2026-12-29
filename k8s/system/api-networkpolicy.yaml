@@ -64,6 +64,13 @@ spec:
     - podSelector:
         matchLabels:
           app.kubernetes.io/name: prometheus
+    # Shared Prometheus (deploy/observability, spec "Shared observability")
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: prometheus
     - podSelector:
         matchLabels:
           app.kubernetes.io/name: flight-rust

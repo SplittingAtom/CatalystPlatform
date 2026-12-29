@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft, Check, ExternalLink, Loader2, Rocket, TriangleAlert, X,
 } from "lucide-react";
-import { StatusDot, useToast } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, UNSAVED_CHANGES, type ConfirmOptions, StatusDot, useToast } from "@catalyst/ui";
 import {
   createDeployment, createServedModel, createServingKey, createVersionFromForge,
   createVersionFromRuntime, getDeployment, promoteDeployment, uploadServingVersion,
@@ -42,6 +42,21 @@ const initialSteps = (): Record<DeployStepKey, DeployStepState> => ({
   model: { status: "pending" }, version: { status: "pending" },
   deployment: { status: "pending" }, key: { status: "pending" }, wait: { status: "pending" },
 });
+
+const CLOSE_WITH_KEY: ConfirmOptions = {
+  title: "Have you copied the API key?",
+  description: "It is shown only once and cannot be read again after you close this window.",
+  confirmLabel: "Close",
+  cancelLabel: "Go back",
+  destructive: true,
+};
+const CLOSE_BEFORE_KEY: ConfirmOptions = {
+  title: "Close while the model is deploying?",
+  description: "The deployment continues, but you will not see its first API key.",
+  confirmLabel: "Close anyway",
+  cancelLabel: "Keep watching",
+  destructive: true,
+};
 
 /**
  * Deploy Model wizard: source → artifact → configure → deploy
@@ -284,6 +299,13 @@ export function DeployModelDialog({ owner, repo, runtimes, onClose, onDeployed }
     }
   };
 
+  // Closing must not lose the key, which is shown once, or typed input.
+  const dirty = step !== "deploy" && Boolean(
+    file || pvSelected || [signature, repoPath, repoRef, pkg, name, description].some((v) => v.trim()));
+  const keyPending = running && !minted && authMode === "api_key" &&
+    (steps.key.status === "pending" || steps.key.status === "active");
+  const guard = minted ? CLOSE_WITH_KEY : keyPending ? CLOSE_BEFORE_KEY : dirty ? UNSAVED_CHANGES : null;
+
   const succeeded = finalStatus?.status === "healthy";
   const externalUrl = servingExternalBase(owner, repo, slug);
   const back = () =>
@@ -296,180 +318,178 @@ export function DeployModelDialog({ owner, repo, runtimes, onClose, onDeployed }
       : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-      <div className="bg-card border rounded-lg w-full max-w-2xl max-h-[88vh] flex flex-col">
-        <div className="flex items-center gap-2 p-3 border-b">
-          {step !== "source" && !(step === "deploy" && running) && !succeeded && (
-            <button onClick={back} title="Back" className="p-1 rounded hover:bg-secondary">
-              <ArrowLeft className="h-4 w-4" />
-            </button>
-          )}
-          <Rocket className="h-4 w-4 text-primary" />
-          <span className="font-semibold">Deploy Model</span>
-          <span className="text-xs text-muted-foreground">{owner}/{repo}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary">
-            <X className="h-4 w-4" />
+    <Modal onClose={onClose} guard={guard} className="max-w-2xl max-h-[88vh] flex flex-col">
+      <div className="flex items-center gap-2 p-3 border-b">
+        {step !== "source" && !(step === "deploy" && running) && !succeeded && (
+          <button onClick={back} title="Back" className="p-1 rounded hover:bg-secondary">
+            <ArrowLeft className="h-4 w-4" />
           </button>
-        </div>
+        )}
+        <Rocket className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">Deploy Model</DialogTitle>
+        <span className="text-xs text-muted-foreground">{owner}/{repo}</span>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close">
+          <X className="h-4 w-4" />
+        </DialogClose>
+      </div>
 
-        <div className="flex-1 overflow-auto p-4">
-          {step === "source" && (
-            <SourceStep selected={source}
-              onSelect={(s) => { setSource(s); setStep("artifact"); }} />
-          )}
+      <div className="flex-1 overflow-auto p-4">
+        {step === "source" && (
+          <SourceStep selected={source}
+            onSelect={(s) => { setSource(s); setStep("artifact"); }} />
+        )}
 
-          {step === "artifact" && source === "upload" && (
-            <UploadArtifact file={file} setFile={setFile}
-              signature={signature} setSignature={setSignature} />
-          )}
-          {step === "artifact" && source === "runtime" && (
-            <RuntimeArtifact runtimes={runtimes}
-              runtimeId={runtimeId} setRuntimeId={setRuntimeId}
-              selected={pvSelected} onSelect={setPvSelected}
-              signature={signature} setSignature={setSignature} />
-          )}
-          {step === "artifact" && source === "repo" && (
-            <RepoArtifact path={repoPath} setPath={setRepoPath}
-              gitRef={repoRef} setGitRef={setRepoRef}
-              signature={signature} setSignature={setSignature} />
-          )}
-          {step === "artifact" && source === "package" && (
-            <PackageArtifact pkg={pkg} setPkg={setPkg}
-              version={pkgVersion} setVersion={setPkgVersion}
-              file={pkgFile} setFile={setPkgFile}
-              signature={signature} setSignature={setSignature} />
-          )}
+        {step === "artifact" && source === "upload" && (
+          <UploadArtifact file={file} setFile={setFile}
+            signature={signature} setSignature={setSignature} />
+        )}
+        {step === "artifact" && source === "runtime" && (
+          <RuntimeArtifact runtimes={runtimes}
+            runtimeId={runtimeId} setRuntimeId={setRuntimeId}
+            selected={pvSelected} onSelect={setPvSelected}
+            signature={signature} setSignature={setSignature} />
+        )}
+        {step === "artifact" && source === "repo" && (
+          <RepoArtifact path={repoPath} setPath={setRepoPath}
+            gitRef={repoRef} setGitRef={setRepoRef}
+            signature={signature} setSignature={setSignature} />
+        )}
+        {step === "artifact" && source === "package" && (
+          <PackageArtifact pkg={pkg} setPkg={setPkg}
+            version={pkgVersion} setVersion={setPkgVersion}
+            file={pkgFile} setFile={setPkgFile}
+            signature={signature} setSignature={setSignature} />
+        )}
 
-          {step === "configure" && (
-            <ConfigureStep name={name} setName={setName}
-              slug={slug}
-              // Light live sanitize only — full-strength slugify would eat the
-              // dash mid-keystroke. MODEL_SLUG_RE still gates Deploy.
-              setSlug={(v) => {
-                setSlugDirty(true);
-                setSlug(v.toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 63));
-              }}
-              description={description} setDescription={setDescription}
-              profile={profile} setProfile={setProfile}
-              authMode={authMode} setAuthMode={setAuthMode} />
-          )}
+        {step === "configure" && (
+          <ConfigureStep name={name} setName={setName}
+            slug={slug}
+            // Light live sanitize only — full-strength slugify would eat the
+            // dash mid-keystroke. MODEL_SLUG_RE still gates Deploy.
+            setSlug={(v) => {
+              setSlugDirty(true);
+              setSlug(v.toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 63));
+            }}
+            description={description} setDescription={setDescription}
+            profile={profile} setProfile={setProfile}
+            authMode={authMode} setAuthMode={setAuthMode} />
+        )}
 
-          {step === "deploy" && (
-            <div className="space-y-4">
-              <ol className="space-y-2">
-                {DEPLOY_STEPS.map((s) => {
-                  const st = steps[s.key];
-                  return (
-                    <li key={s.key} className="flex items-start gap-2 text-sm">
-                      <span className="mt-0.5 shrink-0">
-                        {st.status === "done" ? <Check className="h-4 w-4 text-status-success" />
-                          : st.status === "failed" ? <TriangleAlert className="h-4 w-4 text-status-error" />
-                          : st.status === "active" ? <Loader2 className="h-4 w-4 text-primary animate-spin" />
-                          : <span className="inline-block h-4 w-4 rounded-full border" />}
-                      </span>
-                      <span className={st.status === "pending" || st.status === "skipped"
-                        ? "text-muted-foreground" : ""}>
-                        {s.label}
-                        {st.detail && (
-                          <span className="block text-xs text-muted-foreground">{st.detail}</span>
-                        )}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ol>
+        {step === "deploy" && (
+          <div className="space-y-4">
+            <ol className="space-y-2">
+              {DEPLOY_STEPS.map((s) => {
+                const st = steps[s.key];
+                return (
+                  <li key={s.key} className="flex items-start gap-2 text-sm">
+                    <span className="mt-0.5 shrink-0">
+                      {st.status === "done" ? <Check className="h-4 w-4 text-status-success" />
+                        : st.status === "failed" ? <TriangleAlert className="h-4 w-4 text-status-error" />
+                        : st.status === "active" ? <Loader2 className="h-4 w-4 text-primary animate-spin" />
+                        : <span className="inline-block h-4 w-4 rounded-full border" />}
+                    </span>
+                    <span className={st.status === "pending" || st.status === "skipped"
+                      ? "text-muted-foreground" : ""}>
+                      {s.label}
+                      {st.detail && (
+                        <span className="block text-xs text-muted-foreground">{st.detail}</span>
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
 
-              {rejection && (
-                <div className="space-y-2">
-                  <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error">
-                    <p className="font-medium mb-1">The artifact was rejected by validation:</p>
-                    <pre className="whitespace-pre-wrap font-mono text-xs">{rejection}</pre>
-                  </div>
-                  <button onClick={() => setStep("artifact")}
-                    className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary">
-                    <ArrowLeft className="h-4 w-4" /> Back to artifact
-                  </button>
+            {rejection && (
+              <div className="space-y-2">
+                <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error">
+                  <p className="font-medium mb-1">The artifact was rejected by validation:</p>
+                  <pre className="whitespace-pre-wrap font-mono text-xs">{rejection}</pre>
                 </div>
-              )}
-
-              {retryable && (
-                <div className="space-y-2">
-                  <div className="rounded-md border border-status-warning/50 bg-status-warning/5 px-3 py-2 text-sm text-status-warning">
-                    The validation service had an internal failure — this is not a problem with your
-                    artifact. Retrying usually works.
-                  </div>
-                  <button onClick={runDeploy}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
-                    Retry
-                  </button>
-                </div>
-              )}
-
-              {fatal && !rejection && !retryable && (
-                <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error whitespace-pre-wrap">
-                  {fatal}
-                </div>
-              )}
-
-              {minted && <RevealOnceKey minted={minted} />}
-
-              {succeeded && (
-                <div className="rounded-md border border-status-success/40 bg-status-success/5 p-3 space-y-2 text-sm">
-                  <p className="flex items-center gap-1.5 font-medium">
-                    <StatusDot status="success" /> {name.trim() || slug} is serving.
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <code className="flex-1 rounded border bg-background/60 px-2 py-1.5 font-mono text-xs break-all">
-                      {externalUrl}
-                    </code>
-                    <CopyButton text={externalUrl} title="Copy the endpoint URL" />
-                  </div>
-                  <a href={`/projects/${owner}/${repo}/models/${slug}`}
-                    className="inline-flex items-center gap-1.5 text-primary hover:underline">
-                    Open model page <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Review strip — pinned, NewWorkloadDialog conventions. */}
-        {step !== "deploy" && (
-          <div className="border-t p-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-            <span className="text-muted-foreground">
-              {source ? { upload: "Upload", runtime: "From Runtime", repo: "From repo", package: "Package" }[source]
-                : "Choose a source"}
-            </span>
-            <span className="text-muted-foreground">·</span>
-            <span className="font-mono text-xs">{slug || "unnamed"}</span>
-            <span className="text-muted-foreground">·</span>
-            <span className="text-muted-foreground">
-              {RESOURCE_PROFILES.find((p) => p.id === profile)?.detail} · {authMode === "api_key" ? "API key" : "Public"}
-            </span>
-            <div className="ml-auto flex items-center gap-2">
-              {footerBlocked && step !== "source" && (
-                <span className="text-xs text-muted-foreground max-w-xs text-right">{footerBlocked}</span>
-              )}
-              {step === "configure" ? (
-                <button onClick={runDeploy} disabled={!!footerBlocked || running}
-                  title={footerBlocked ?? "Register, validate, and deploy"}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-                  <Rocket className="h-4 w-4" /> Deploy
+                <button onClick={() => setStep("artifact")}
+                  className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm hover:bg-secondary">
+                  <ArrowLeft className="h-4 w-4" /> Back to artifact
                 </button>
-              ) : (
-                <button
-                  onClick={() => setStep(step === "source" ? "artifact" : "configure")}
-                  disabled={!!footerBlocked}
-                  className="rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
-                  Next
+              </div>
+            )}
+
+            {retryable && (
+              <div className="space-y-2">
+                <div className="rounded-md border border-status-warning/50 bg-status-warning/5 px-3 py-2 text-sm text-status-warning">
+                  The validation service had an internal failure — this is not a problem with your
+                  artifact. Retrying usually works.
+                </div>
+                <button onClick={runDeploy}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90">
+                  Retry
                 </button>
-              )}
-            </div>
+              </div>
+            )}
+
+            {fatal && !rejection && !retryable && (
+              <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error whitespace-pre-wrap">
+                {fatal}
+              </div>
+            )}
+
+            {minted && <RevealOnceKey minted={minted} />}
+
+            {succeeded && (
+              <div className="rounded-md border border-status-success/40 bg-status-success/5 p-3 space-y-2 text-sm">
+                <p className="flex items-center gap-1.5 font-medium">
+                  <StatusDot status="success" /> {name.trim() || slug} is serving.
+                </p>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 rounded border bg-background/60 px-2 py-1.5 font-mono text-xs break-all">
+                    {externalUrl}
+                  </code>
+                  <CopyButton text={externalUrl} title="Copy the endpoint URL" />
+                </div>
+                <a href={`/projects/${owner}/${repo}/models/${slug}`}
+                  className="inline-flex items-center gap-1.5 text-primary hover:underline">
+                  Open model page <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            )}
           </div>
         )}
       </div>
-    </div>
+
+      {/* Review strip — pinned, NewWorkloadDialog conventions. */}
+      {step !== "deploy" && (
+        <div className="border-t p-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <span className="text-muted-foreground">
+            {source ? { upload: "Upload", runtime: "From Runtime", repo: "From repo", package: "Package" }[source]
+              : "Choose a source"}
+          </span>
+          <span className="text-muted-foreground">·</span>
+          <span className="font-mono text-xs">{slug || "unnamed"}</span>
+          <span className="text-muted-foreground">·</span>
+          <span className="text-muted-foreground">
+            {RESOURCE_PROFILES.find((p) => p.id === profile)?.detail} · {authMode === "api_key" ? "API key" : "Public"}
+          </span>
+          <div className="ml-auto flex items-center gap-2">
+            {footerBlocked && step !== "source" && (
+              <span className="text-xs text-muted-foreground max-w-xs text-right">{footerBlocked}</span>
+            )}
+            {step === "configure" ? (
+              <button onClick={runDeploy} disabled={!!footerBlocked || running}
+                title={footerBlocked ?? "Register, validate, and deploy"}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
+                <Rocket className="h-4 w-4" /> Deploy
+              </button>
+            ) : (
+              <button
+                onClick={() => setStep(step === "source" ? "artifact" : "configure")}
+                disabled={!!footerBlocked}
+                className="rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
+                Next
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }
 

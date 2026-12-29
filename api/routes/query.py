@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from core.catalog import Catalog
 from core import event_types
-from core.ingestion import ingest_dataframe
+from core.ingestion import ingest_dataframe, replace_dataframe
 from core.metrics import QUERY_EXECUTION_TOTAL
 from api.query_routing import (
     AUTO_FLAG,
@@ -31,6 +31,7 @@ from api.query_routing import (
     table_size,
 )
 from core.query import (
+    WriteRowLimitExceeded,
     _extract_table_references,
     count_rows,
     query_column_stats,
@@ -665,6 +666,11 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
 
     sql = _validate_sql_input(body.sql)
     _enforce_ddl_block(sql, request)
+    # A read-only MCP connection (CAT-358) may reach this endpoint because a
+    # query is a read sent by POST; it is held to a single SELECT whatever the
+    # body asks for.
+    if getattr(request.state, "oauth_read_only", False) and not body.read_only:
+        body = body.model_copy(update={"read_only": True})
     if body.read_only:
         _require_read_only(body.sql)
 
@@ -1148,9 +1154,14 @@ def _execute_ctas_sync(
             )
 
     # Execute the SQL query to get result data
+    from config.settings import get_duckdb_config
+
     try:
-        result_table = query_sql(catalog, sql, policy_resolver=policy_resolver)
-    except PermissionError:
+        result_table = query_sql(
+            catalog, sql, policy_resolver=policy_resolver,
+            write_row_limit=get_duckdb_config().ctas_max_rows,
+        )
+    except (PermissionError, WriteRowLimitExceeded):
         raise
     except Exception as e:
         logger.error(f"CTAS source query failed: {e}")
@@ -1193,30 +1204,21 @@ def _execute_ctas_sync(
         rows = ingest_dataframe(catalog, target_table, result_table, "append")
 
     elif mode == "replace":
-        # Always try to drop in replace mode (handles stale cache)
-        try:
-            catalog.drop_table(target_table)
-            logger.info(f"CTAS: Dropped existing table {target_table}")
-        except Exception as e:
-            # Table might not exist, which is fine for replace mode
-            logger.debug(f"CTAS: Table {target_table} not found for drop: {e}")
-
-        # Create new table with force=True to skip stale cache check
-        catalog.create_table_from_arrow(
-            namespace=namespace,
-            table_name=table_name,
-            arrow_schema=result_table.schema,
+        # Written in full before it is swapped in: a failure keeps the old table.
+        rows = replace_dataframe(
+            catalog,
+            namespace,
+            table_name,
+            result_table,
             properties={
                 "description": description or "",
                 "domain": catalog_name,
                 "database": namespace_name,
                 "created_by": "ctas",
             },
-            force=True,
             partition_by=partition_fields if partition_fields else None,
-        )
-        # Ingest the data
-        rows = ingest_dataframe(catalog, target_table, result_table, "append")
+            emit_events=False,
+        ).rows
 
     elif mode == "append":
         if not table_exists_in_namespace:
@@ -1258,7 +1260,7 @@ async def create_table_from_query(request: CTASRequest, http_request: Request):
 
     **Modes:**
     - `create`: Creates a new table (fails if table exists)
-    - `replace`: Drops existing table and creates new one with query results
+    - `replace`: Replaces the table with the query results; on failure the existing table is kept
     - `append`: Adds query results to an existing table (fails if table doesn't exist)
 
     **Target Table Format:**

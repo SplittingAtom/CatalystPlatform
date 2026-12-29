@@ -15,6 +15,11 @@ variables:
 | `CATALYST_API_KEY` | Per-instance lake key, acting as **you** |
 | `CATALYST_ICEBERG_URI` | Iceberg REST catalog (`.../v1/catalyst`) |
 
+The lake key keeps working for as long as the container runs, and stops working
+when it is stopped or deleted; starting it again gives it a new one. If you
+revoke the key yourself (it is listed with your API keys as `workspace-lake-…`),
+it stays revoked until you stop and start the container.
+
 The **Lake access** button on any instance row shows these names, starter
 snippets, and a live table/column browser.
 
@@ -47,7 +52,7 @@ Errors raise `catalyst_lake.CatalystError` carrying the API's detail.
 - Reserved words need quoting (`"double"`).
 - Queries are limited to about **120 s** (`/query/sql`; 110 s on the Flight
   server). A timeout returns JSON with `error_code: "TIMEOUT"`, not an empty
-  body. For very large tables (e.g. `nyc.taxi.*`) pass `"engine": "datafusion"`
+  body. For very large tables (e.g. `nyc.tlc_raw.yellow_trips`, 201M rows) pass `"engine": "datafusion"`
   (or `"auto"`), or call the DataFusion HTTP endpoint directly with your
   `X-API-Key`. Aggregate/filter server-side and keep result sets small. Details
   and a Python example: [Time limits and long-running queries](../query.md#time-limits-and-long-running-queries-notebooks-workspaces-n8n).
