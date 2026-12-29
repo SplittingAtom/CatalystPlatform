@@ -168,8 +168,12 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 ### Configurations Module (configurations)
 | Access | Endpoints |
 |--------|-----------|
-| `reader` | `GET /config/*`, `GET /feature-flags/*` |
-| `contributor` | `POST /config/*`, `PUT /config/*`, `PUT /feature-flags/*` |
+| any signed-in caller | `GET /config/v2/flags/{key}` (one flag by name; pages use it to decide what to show) |
+| `reader` | every other `GET /config/*` |
+| `contributor` | `POST`, `PUT` and `DELETE /config/*`, feature flags included |
+| super admin | creating, changing, toggling or deleting a flag that switches a security control: `auth_enabled`, `dev_super_admin_bypass`, `data_policies`, `query_engine_gbac_enforced`, `mcp_sign_in_enabled`, `mcp_dynamic_registration_enabled` |
+
+Stored secrets are never returned: the value of an item marked secret is masked in the item, its history, its versions and the audit log, and `GET /config/env` masks passwords, keys, tokens and connection URIs.
 
 ### Single Sign-On (Microsoft Entra ID)
 

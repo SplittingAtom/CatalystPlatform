@@ -3036,6 +3036,8 @@ The `GET .../tables/{table}` endpoint is critical for Rust Flight integration. I
 
 Database-backed configuration with version history and feature flags. See [Configuration Guide](./configuration.md) for full details.
 
+**Permission:** `configurations:reader` to read, `configurations:contributor` to change, super admin for flags that switch a security control. One flag by key is readable by anyone signed in.
+
 ### Configuration CRUD
 
 | Method | Endpoint | Description |
