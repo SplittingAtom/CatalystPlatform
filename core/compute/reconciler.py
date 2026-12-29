@@ -1,6 +1,6 @@
 """Background reconciliation for the Compute module.
 
-Runs inside the API process as an ``asyncio`` task. Two responsibilities:
+Runs inside the compute process as an ``asyncio`` task. Responsibilities:
 
 1. **Status reconciliation** — for every non-terminated workspace, refresh
    the DB status against the actual k8s deployment. Catches cases where a
@@ -11,6 +11,9 @@ Runs inside the API process as an ``asyncio`` task. Two responsibilities:
    that no longer have a (non-terminated) DB row and delete them.
    Defensive: catches namespaces that survived a failed create path or
    were created out-of-band.
+
+3. **Lake key renewal** — a running Runtime's lake key is kept from
+   expiring; stop and delete revoke it (CAT-381).
 
 The loop is cheap: ``list namespaces`` + ``count(*)`` on a tiny table +
 one GET per live workspace. Default interval is 60s; set
@@ -30,6 +33,7 @@ from core.compute.config import get_compute_settings
 from core.compute.k8s_client import K8sClient, get_k8s_client
 from core.compute.metrics import (
     observe_cluster_snapshot,
+    observe_lake_keys,
     observe_workspace_counts,
 )
 from core.compute.provisioner import WorkspaceProvisioner
@@ -100,6 +104,16 @@ async def reconcile_once(
     except Exception as e:
         logger.debug("reconcile: reaper config read failed: %s", e)
         reaper = dict(ComputeRepository.REAPER_DEFAULTS)
+
+    # --- 0. Lake keys of running Runtimes (needs only the database) -----
+    try:
+        renewed = await asyncio.to_thread(repository.renew_lake_keys)
+        stats["lake_keys_renewed"] = renewed
+        if renewed:
+            logger.info("reconcile: renewed %d lake key(s)", renewed)
+    except Exception as e:
+        logger.warning("reconcile: lake key renewal failed: %s", e)
+        stats["errors"] += 1
 
     # --- 1. Refresh per-workspace status --------------------------------
     try:
@@ -558,6 +572,9 @@ async def _loop(repository: ComputeRepository, interval_seconds: int) -> None:
                     logger.info("compute reconcile: %s", stats)
                 else:
                     logger.debug("compute reconcile: %s", stats)
+            # On every replica, so one that stops being leader does not keep
+            # reporting an old value.
+            await asyncio.to_thread(observe_lake_keys, repository)
         except asyncio.CancelledError:
             raise
         except Exception as e:

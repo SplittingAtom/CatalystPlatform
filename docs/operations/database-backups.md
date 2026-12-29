@@ -18,6 +18,8 @@ a table changed since then goes back to its older version, and cannot be read if
 deleted that version's files.
 
 **Alerts:** `DatabaseBackupStale` (no success for 26 hours) and `DatabaseBackupMissing`.
+The shared Prometheus evaluates them (chart value `observability.shared.ruleGroups`). On 2026-12-29 its
+Alertmanager had no receiver, so they show in the Alertmanager and Prometheus UIs and notify nobody.
 
 ## Set up
 

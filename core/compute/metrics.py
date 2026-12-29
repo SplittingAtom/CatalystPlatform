@@ -36,6 +36,13 @@ WORKSPACES_BY_STATUS = Gauge(
     multiprocess_mode="mostrecent",
 )
 
+LAKE_KEY_UNUSABLE = Gauge(
+    "catalyst_compute_lake_key_unusable",
+    "Running Runtimes whose lake key does not work, by reason",
+    ["reason"],  # expired|revoked|missing
+    multiprocess_mode="mostrecent",
+)
+
 WORKSPACE_PROVISIONING_SECONDS = Histogram(
     "catalyst_compute_workspace_provisioning_seconds",
     "Time from workspace create to ready (successful transitions only)",
@@ -195,12 +202,25 @@ def observe_workspace_counts(repository: "ComputeRepository") -> None:
         WORKSPACES_BY_STATUS.labels(status=bucket).set(n)
 
 
+def observe_lake_keys(repository: "ComputeRepository") -> None:
+    """Refresh the gauge of running Runtimes without a working lake key."""
+    try:
+        counts = repository.count_unusable_lake_keys()
+    except Exception as e:
+        logger.warning("observe_lake_keys skipped: %s", e)
+        return
+    for reason, n in counts.items():
+        LAKE_KEY_UNUSABLE.labels(reason=reason).set(n)
+
+
 def observe_cluster_snapshot(workspace_pods: int) -> None:
     """Update the cluster-side workspace pod gauge."""
     WORKSPACE_PODS_GAUGE.set(max(workspace_pods, 0))
 
 
 __all__ = [
+    "LAKE_KEY_UNUSABLE",
+    "observe_lake_keys",
     "BUILDS_TOTAL",
     "BUILD_DURATION_SECONDS",
     "QUOTA_REJECTIONS_TOTAL",

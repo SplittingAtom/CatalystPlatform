@@ -45,6 +45,7 @@ jobs:
       # The last file (CAT-359) builds the two Go MCP servers and sends MCP
       # requests through them to this API, so it needs the Go toolchain.
       # test_directory_pg.py: the service directory (CAT-367) on the real app.
+      # test_lake_key_renewal_pg.py: lake keys of running Runtimes (CAT-381).
       - uses: actions/setup-go@v5
         with:
           go-version-file: mcp/go.mod
@@ -56,7 +57,7 @@ jobs:
           MCP_WIRE_TEST_REQUIRED: "1"
         run: |
           set -o pipefail
-          python -m pytest tests/integration/test_oauth_repository_pg.py tests/integration/test_oauth_flow_pg.py tests/integration/test_oauth_introspect_pg.py tests/integration/test_oauth_exchange_pg.py tests/integration/test_oauth_admin_pg.py tests/integration/test_mcp_gate_wire_pg.py tests/integration/test_directory_pg.py -q -rs | tee "$RUNNER_TEMP/oauth-pg.txt"
+          python -m pytest tests/integration/test_oauth_repository_pg.py tests/integration/test_oauth_flow_pg.py tests/integration/test_oauth_introspect_pg.py tests/integration/test_oauth_exchange_pg.py tests/integration/test_oauth_admin_pg.py tests/integration/test_mcp_gate_wire_pg.py tests/integration/test_directory_pg.py tests/integration/test_lake_key_renewal_pg.py -q -rs | tee "$RUNNER_TEMP/oauth-pg.txt"
           ! grep -q "skipped" "$RUNNER_TEMP/oauth-pg.txt"
 
       # Permanent regression guard for the Iceberg REST surface: a real

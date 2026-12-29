@@ -195,3 +195,17 @@ groups:
         annotations:
           summary: "No successful database backup is known"
           description: "CronJob catalyst/db-backup does not exist or has never succeeded. See docs/operations/database-backups.md."
+
+  - name: catalyst-foundry
+    rules:
+      # The compute reconciler renews these keys daily (CAT-381), so an expired
+      # one means renewal is failing. Revoked and missing keys are in the same
+      # metric and do not alert: a person may have revoked one on purpose.
+      - alert: RuntimeLakeKeyExpired
+        expr: max(catalyst_compute_lake_key_unusable{reason="expired"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} running Foundry Runtime(s) cannot read the lake"
+          description: "Their lake key has expired. Look for 'lake key renewal failed' in the compute logs."
