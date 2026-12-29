@@ -41,10 +41,6 @@ EXCEPTIONS = {
         GET /terminal/status
         GET /v1/config
     """,
-    "public by decision (PUBLIC_ENDPOINTS): storage sizes for the page header": """
-        GET /storage
-        GET /storage/breakdown
-    """,
     "signing in: the caller has no session yet, or presents the credential in the request": """
         GET /auth/status
         POST /auth/login
@@ -181,6 +177,18 @@ def test_every_route_has_a_guard_or_a_reason():
     unguarded = {(m, r.path) for m, r in ROUTES if not any(map(_is_guard, _calls(r.dependant)))}
     assert len(excepted) == len(set(excepted))
     assert unguarded == set(excepted)
+
+
+@pytest.mark.parametrize("path", ["/storage", "/storage/breakdown"])
+def test_storage_sizes_need_a_signed_in_caller(monkeypatch, path):
+    """The middleware used to list both as public."""
+    from api.middleware import auth
+
+    monkeypatch.setattr(permissions, "is_auth_enabled", lambda: True)
+    assert not auth.is_public_endpoint(path)
+    bare = FastAPI()
+    bare.router.routes.extend(app.router.routes)
+    assert TestClient(bare).get(path).status_code == 401
 
 
 def _needs(method, path):

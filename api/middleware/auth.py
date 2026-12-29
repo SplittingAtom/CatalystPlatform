@@ -258,8 +258,6 @@ PUBLIC_ENDPOINTS = {
     "/health",
     "/health/simple",
     "/healthz",  # catalyst-compute / k8s probes
-    "/storage",
-    "/storage/breakdown",
     "/docs",
     "/openapi.json",
     "/redoc",

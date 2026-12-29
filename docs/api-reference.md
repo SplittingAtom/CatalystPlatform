@@ -140,7 +140,7 @@ Get workload audit logs (admin only).
 ```
 
 ### GET /storage
-Get S3 storage size and object count for the default bucket.
+Get S3 storage size and object count for the default bucket. Needs a signed-in caller.
 
 **Response:**
 ```json
@@ -157,7 +157,7 @@ Get S3 storage size and object count for the default bucket.
 ```
 
 ### GET /storage/breakdown
-Get storage breakdown by bucket.
+Get storage breakdown by bucket. Needs a signed-in caller.
 
 **Response:**
 ```json

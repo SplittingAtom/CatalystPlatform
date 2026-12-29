@@ -157,7 +157,7 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 ### Logs Module (logs)
 | Access | Endpoints |
 |--------|-----------|
-| any signed-in caller | `POST /logs/workload` (pages report what their user does) |
+| any signed-in caller | `POST /logs/workload` (pages report what their user does), `GET /storage` and `GET /storage/breakdown` (sizes, for the page header) |
 | `reader` | `GET /logs`, `GET /logs/workload`, `GET /audit/*` |
 
 ### Scheduler Module (scheduler)

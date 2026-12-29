@@ -502,7 +502,7 @@ def _get_bucket_size(
         }
 
 
-@router.get("/storage")
+@router.get("/storage", dependencies=[Depends(require_auth)])
 def get_storage_size():
     """Get S3 bucket storage size and object count."""
     settings = get_settings()
@@ -677,7 +677,7 @@ def _compute_storage_breakdown() -> dict:
         }
 
 
-@router.get("/storage/breakdown")
+@router.get("/storage/breakdown", dependencies=[Depends(require_auth)])
 def get_storage_breakdown(refresh: bool = False):
     """Return storage usage per configured bucket.
 
