@@ -178,6 +178,10 @@ spec:
               value: "110"
             - name: FLIGHT_METRICS_PORT
               value: "9817"
+            # CAT-165: Arrow Flight uploads (DoPut). Off until turned on here; the
+            # limits and what they protect are in docs/ingestion/flight-put.md.
+            - name: FLIGHT_PUT_ENABLED
+              value: "false"
             # CAT-256: per-principal query rate limit, same defaults and format
             # as the API (20/min, 200/h; override = benchmark principal).
             - name: QUERY_RATE_LIMIT_PER_MINUTE

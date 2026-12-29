@@ -266,6 +266,20 @@ class TestCommitTableErrors:
         with pytest.raises(ValueError, match="Commit conflict"):
             adapter.commit_table(["baseball", "mlb"], "batting", request_body)
 
+    def test_commit_conflict_drops_the_cached_table(self, adapter):
+        """A retry must reload the current version, not the one that just lost."""
+        fake_table = _setup_adapter_for_commit(adapter)
+        fake_table.catalog.commit_table.side_effect = CommitFailedException("changed")
+        body = {
+            "requirements": [],
+            "updates": [{"action": "set-properties", "updates": {"k": "v"}}],
+        }
+
+        with pytest.raises(ValueError, match="Commit conflict"):
+            adapter.commit_table(["baseball", "mlb"], "batting", body)
+
+        adapter.catalog.invalidate_table_cache.assert_called_once_with("baseball.mlb.batting")
+
     def test_invalid_update_action_raises(self, adapter):
         _setup_adapter_for_commit(adapter)
         request_body = {

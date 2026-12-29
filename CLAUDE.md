@@ -520,6 +520,7 @@ All data endpoints return JSON with columnar data:
 | [docs/query.md](docs/query.md) | SQL query execution |
 | [docs/lake-sql/](docs/lake-sql/README.md) | **Writing lake SQL** — benchmarked best practices for DuckDB + DataFusion (routing, pushdown literal rules, BI recipes, bronze→silver→gold CTAS chunking, dialect portability); source for agent skills |
 | [docs/ingestion.md](docs/ingestion.md) | Data ingestion (file and API) |
+| [docs/ingestion/flight-put.md](docs/ingestion/flight-put.md) | Arrow Flight uploads (DoPut) into Iceberg tables: descriptor, permissions, limits, errors; off by default |
 | [docs/workspaces/](docs/workspaces/README.md) | Catalyst Foundry (standalone product): overview, getting started, developer guide for lake access |
 | [docs/workspaces/model-serving.md](docs/workspaces/model-serving.md) | Model Serving: deploy models as versioned REST endpoints (`model` Runtime type, serving router, inference log) |
 | [docs/workspaces/automl.md](docs/workspaces/automl.md) | AutoML: per-project no-code model building (automl-studio workload) — CSV/Feature Store in, in-container training, artifacts to repo `/models`, one-click deploy to Model Serving |

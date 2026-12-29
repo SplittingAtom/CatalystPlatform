@@ -28,6 +28,8 @@ use crate::flight::authenticator::{
 use crate::flight::introspection::Credential;
 use crate::query::executor::QueryExecutor;
 use crate::flight::visibility;
+use crate::ingest::upload_end::TrackUploadEnd;
+use crate::ingest::{PutConfig, PutService};
 use crate::lake_gate::{self, LakeReadGate, ReadScope};
 use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
@@ -40,6 +42,7 @@ pub struct FlightServer {
     limiter: Arc<QueryRateLimiter>,
     lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
+    put: PutService,
 }
 
 impl FlightServer {
@@ -68,10 +71,12 @@ impl FlightServer {
             limiter: Arc::new(QueryRateLimiter::from_env()),
             lake_gate: lake_gate::default_gate(),
             authenticator,
+            put: PutService::new(PutConfig::default()),
         })
     }
 
     /// Create a Flight server with pre-created shared resources.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_shared(
         config: Config,
         catalog_client: Arc<RestCatalogClient>,
@@ -80,6 +85,7 @@ impl FlightServer {
         limiter: Arc<QueryRateLimiter>,
         lake_gate: Arc<dyn LakeReadGate>,
         authenticator: Option<Arc<Authenticator>>,
+        put: PutService,
     ) -> Self {
         Self {
             config,
@@ -89,6 +95,7 @@ impl FlightServer {
             limiter,
             lake_gate,
             authenticator,
+            put,
         }
     }
 
@@ -110,11 +117,18 @@ impl FlightServer {
             limiter: self.limiter,
             lake_gate: self.lake_gate,
             authenticator: self.authenticator,
+            put: self.put,
             config: self.config,
         };
+        // tonic's default limit for a received message is 4 MB; record batches
+        // are larger. TrackUploadEnd lets do_put refuse a dropped upload.
+        let max_message_size = service.config.flight.max_message_size;
+        let service = TrackUploadEnd(
+            FlightServiceServer::new(service).max_decoding_message_size(max_message_size),
+        );
 
         Server::builder()
-            .add_service(FlightServiceServer::new(service))
+            .add_service(service)
             .serve_with_shutdown(addr, shutdown)
             .await
             .context("Flight server failed")?;
@@ -154,6 +168,7 @@ struct FlightServiceImpl {
     limiter: Arc<QueryRateLimiter>,
     lake_gate: Arc<dyn LakeReadGate>,
     authenticator: Option<Arc<Authenticator>>,
+    put: PutService,
     config: Config,
 }
 
@@ -398,12 +413,30 @@ impl FlightService for FlightServiceImpl {
         Ok(Response::new(Box::pin(stream)))
     }
 
-    /// Put (upload) data - not implemented for read-only server.
+    /// Append uploaded record batches to an Iceberg table (CAT-165).
     async fn do_put(
         &self,
-        _request: Request<Streaming<FlightData>>,
+        request: Request<Streaming<FlightData>>,
     ) -> Result<Response<Self::DoPutStream>, Status> {
-        Err(Status::unimplemented("DoPut not supported - server is read-only"))
+        if !self.put.config.enabled {
+            return Err(Status::unimplemented("DoPut is turned off on this server"));
+        }
+        let caller = self.authenticate(&request).await?;
+        crate::ingest::may_write(self.authenticator.is_some(), caller.principal.as_ref())
+            .map_err(Status::permission_denied)?;
+        self.enforce_rate_limit(&request, caller.principal.as_ref()).await?;
+        super::put::start(
+            super::put::PutContext {
+                service: &self.put,
+                catalog_client: &self.catalog_client,
+                executor: &self.query_executor,
+                lake_gate: self.lake_gate.as_ref(),
+                api_url: &self.config.groups.python_api_url,
+            },
+            caller,
+            request,
+        )
+        .await
     }
 
     /// Exchange (bidirectional) - not implemented.
