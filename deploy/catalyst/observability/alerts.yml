@@ -209,3 +209,15 @@ groups:
         annotations:
           summary: "{{ $value }} running Foundry Runtime(s) cannot read the lake"
           description: "Their lake key has expired. Look for 'lake key renewal failed' in the compute logs."
+
+      # cert-manager renews 30 days before expiry and the compute reconciler
+      # copies the result within a minute (CAT-407), so 14 days left means one of
+      # the two is failing.
+      - alert: RuntimeCertificateExpiring
+        expr: min by (secret) (catalyst_compute_tls_copy_expiry_timestamp_seconds) - time() < 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Foundry Runtimes serve a certificate that expires soon or has expired ({{ $labels.secret }})"
+          description: "Check the cert-manager Certificate of the same name in namespace catalyst, then look for 'certificate copies' in the compute logs."

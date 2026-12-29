@@ -180,6 +180,11 @@ sudo kubectl get secret wildcard-atom-splittingatom-io-tls -n kube-system -o yam
   | sudo kubectl apply -f -
 ```
 
+Foundry Runtimes hold copies of `wildcard-atom-tls` and `app-foundry-wildcard-tls` in their own
+namespaces. The compute reconciler updates them within about a minute when the original in `catalyst`
+changes; no restart is needed (CAT-407). The metric `catalyst_compute_tls_copy_expiry_timestamp_seconds`
+shows the first copy to expire, and `RuntimeCertificateExpiring` fires at 14 days.
+
 ## Ingress Client IP (Traefik)
 
 Traefik is customized through a `HelmChartConfig`
