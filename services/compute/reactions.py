@@ -19,6 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from config.settings import get_app_db_uri
+from core.compute.agent_freeze import refuse_new_agent_work
 from core.reactions.matcher import matches
 from core.reactions.renderer import render
 from models.auth import CurrentUser
@@ -82,7 +83,7 @@ async def _require_definition_target_membership(dispatch, user: CurrentUser) -> 
     await _require_member(rt.workspace_ref, user)
 
 
-@router.post("", response_model=Reaction, status_code=201)
+@router.post("", response_model=Reaction, status_code=201, dependencies=[Depends(refuse_new_agent_work)])
 async def create_reaction(body: ReactionCreate,
                           user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
@@ -116,7 +117,7 @@ async def update_reaction(reaction_id: UUID, body: ReactionUpdate,
     return await run_in_threadpool(get_reaction_repo().update, reaction_id, body)
 
 
-@router.post("/{reaction_id}/arm", response_model=Reaction)
+@router.post("/{reaction_id}/arm", response_model=Reaction, dependencies=[Depends(refuse_new_agent_work)])
 async def arm_reaction(reaction_id: UUID,
                        user: CurrentUser = Depends(get_current_user),
                        _: None = Depends(require_workspaces_enabled)):

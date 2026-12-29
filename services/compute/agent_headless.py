@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import require_workspaces_enabled
+from core.compute.agent_freeze import refuse_if_frozen
 from core.compute import agent_approvals as approvals
 from core.compute import agent_headless as hl
 from core.compute import env_crypto
@@ -203,6 +204,7 @@ async def invoke_definition_headless(*, definition_id: UUID, workspace_ref: str,
     """The whole headless run; shared by the route and the Reactions dispatcher."""
     from services.compute.agents import get_approval_config
     from services.compute.agent_settings_routes import effective_settings_for
+    refuse_if_frozen()
     record, repo = _record(), _compute_repo()
     scope_ws = _scope(workspace_ref, user).workspace_ref
     # tenancy: every caller (the route AND the Reactions dispatcher acting for a Reaction's owner)
