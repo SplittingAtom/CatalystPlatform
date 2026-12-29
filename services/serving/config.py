@@ -34,6 +34,7 @@ class ServingConfig:
     compute_url: str
     max_model_deployments: int
     promote_deadline_seconds: int
+    reconcile_interval_seconds: int  # 0 turns the status check off (CAT-383)
 
     # Public-endpoint double gate, half 1 (Helm). Half 2 is the per-deployment
     # workspace-admin confirmation (D11).
@@ -72,6 +73,9 @@ def config_from_env() -> ServingConfig:
         max_model_deployments=int(os.getenv("SERVING_MAX_MODEL_DEPLOYMENTS", "5")),
         promote_deadline_seconds=int(
             os.getenv("SERVING_PROMOTE_DEADLINE_SECONDS", "300")
+        ),
+        reconcile_interval_seconds=int(
+            os.getenv("SERVING_RECONCILE_INTERVAL_SECONDS", "30")
         ),
         allow_public=os.getenv("SERVING_ALLOW_PUBLIC", "false").lower() == "true",
         external_base=os.getenv(

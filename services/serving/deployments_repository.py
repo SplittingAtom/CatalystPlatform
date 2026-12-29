@@ -105,7 +105,7 @@ class DeploymentsRepository(BaseRepository):
             cursor.execute(
                 """UPDATE serving.deployments
                    SET status = %s, status_message = %s, updated_at = now()
-                   WHERE id = %s RETURNING *""",
+                   WHERE id = %s AND deleted_at IS NULL RETURNING *""",
                 (status, status_message, deployment_id),
             )
             row = cursor.fetchone()
@@ -116,7 +116,8 @@ class DeploymentsRepository(BaseRepository):
         runtime_url: str, status: str = "healthy",
     ) -> Optional[dict[str, Any]]:
         """Atomically flip the served version + runtime (the promote 'traffic
-        flip' — the router picks this up via its config cache)."""
+        flip' — the router picks this up via its config cache). None when the
+        deployment was deleted meanwhile."""
         if status not in DEPLOYMENT_STATUSES:
             raise ValueError(f"invalid deployment status: {status}")
         with self._get_cursor() as cursor:
@@ -124,11 +125,109 @@ class DeploymentsRepository(BaseRepository):
                 """UPDATE serving.deployments
                    SET active_version_id = %s, runtime_id = %s, runtime_url = %s,
                        status = %s, status_message = '', updated_at = now()
-                   WHERE id = %s RETURNING *""",
+                   WHERE id = %s AND deleted_at IS NULL RETURNING *""",
                 (version_id, runtime_id, runtime_url, status, deployment_id),
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    # -- status check (services/serving/reconciler.py, CAT-383) ------------
+
+    def settle_deleted(self) -> int:
+        """Deleted deployments are stopped. Before CAT-383 a deploy still
+        running at the delete could write another status over that."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE serving.deployments SET status = 'stopped', updated_at = now()
+                   WHERE deleted_at IS NOT NULL AND status <> 'stopped'""")
+            return cursor.rowcount
+
+    def list_settled_with_runtime(self) -> list[dict[str, Any]]:
+        """Deployments with no deploy in flight, and their container's state
+        (``runtime_status`` is NULL when compute has no such Runtime)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT d.id, d.status, d.runtime_id,
+                          m.workspace, m.project, m.slug,
+                          w.status::text AS runtime_status,
+                          w.status_message AS runtime_message
+                   FROM serving.deployments d
+                   JOIN serving.models m ON m.id = d.model_id
+                   LEFT JOIN compute.compute_workspaces w ON w.id::text = d.runtime_id
+                   WHERE d.deleted_at IS NULL AND d.runtime_id IS NOT NULL
+                     AND d.status IN ('healthy', 'stopped', 'failed')"""
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def list_interrupted(self, older_than_seconds: int) -> list[dict[str, Any]]:
+        """Deploys in flight for longer than any watcher lives, with the state
+        of the container being replaced and of the new one."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT d.id, d.status, d.runtime_id,
+                          m.workspace, m.project, m.slug,
+                          w.status::text AS runtime_status,
+                          w.status_message AS runtime_message,
+                          h.id AS history_id, h.action, h.version, h.version_id,
+                          h.runtime_id AS new_runtime_id,
+                          n.status::text AS new_runtime_status,
+                          n.slug AS new_runtime_slug,
+                          n.namespace AS new_runtime_namespace
+                   FROM serving.deployments d
+                   JOIN serving.models m ON m.id = d.model_id
+                   LEFT JOIN LATERAL (
+                       SELECT * FROM serving.deploy_history
+                       WHERE deployment_id = d.id AND status = 'started'
+                       ORDER BY started_at DESC LIMIT 1) h ON TRUE
+                   LEFT JOIN compute.compute_workspaces w ON w.id::text = d.runtime_id
+                   LEFT JOIN compute.compute_workspaces n ON n.id::text = h.runtime_id
+                   WHERE d.deleted_at IS NULL
+                     AND d.status IN ('deploying', 'promoting')
+                     AND COALESCE(h.started_at, d.updated_at)
+                         < now() - make_interval(secs => %s)""",
+                (older_than_seconds,),
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+    def transition(
+        self, row: dict[str, Any], *, status: str, status_message: str,
+        version_id: Optional[str] = None, runtime_id: Optional[str] = None,
+        runtime_url: Optional[str] = None,
+    ) -> bool:
+        """Change a deployment only if its status and container are still the
+        ones in ``row``. False when something else changed it first."""
+        if status not in DEPLOYMENT_STATUSES:
+            raise ValueError(f"invalid deployment status: {status}")
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE serving.deployments
+                   SET status = %s, status_message = %s,
+                       active_version_id = COALESCE(%s, active_version_id),
+                       runtime_id = COALESCE(%s, runtime_id),
+                       runtime_url = COALESCE(%s, runtime_url),
+                       updated_at = now()
+                   WHERE id = %s AND deleted_at IS NULL AND status = %s
+                     AND runtime_id IS NOT DISTINCT FROM %s""",
+                (status, status_message, version_id, runtime_id, runtime_url,
+                 str(row["id"]), row["status"], row["runtime_id"]),
+            )
+            return cursor.rowcount == 1
+
+    def leftover_runtime_ids(self, deployment_id: str) -> list[str]:
+        """Containers this deployment's deploys created that still exist and
+        do not serve it: what an interrupted deploy leaves behind."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT DISTINCT h.runtime_id
+                   FROM serving.deploy_history h
+                   JOIN serving.deployments d ON d.id = h.deployment_id
+                   JOIN compute.compute_workspaces w ON w.id::text = h.runtime_id
+                   WHERE h.deployment_id = %s
+                     AND h.runtime_id IS DISTINCT FROM d.runtime_id
+                     AND w.status::text NOT IN ('terminating', 'terminated')""",
+                (deployment_id,),
+            )
+            return [r["runtime_id"] for r in cursor.fetchall()]
 
     def update_settings(
         self, deployment_id: str, *, auth_mode: Optional[str] = None,

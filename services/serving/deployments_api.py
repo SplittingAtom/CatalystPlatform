@@ -268,7 +268,8 @@ async def delete_deployment(
     # The active pod plus any pod provisioned by a still-in-flight deploy —
     # deleting mid-deploy must not orphan the surge pod.
     runtime_ids = {deployment.get("runtime_id"),
-                   *state.deployments.inflight_runtime_ids(str(deployment["id"]))}
+                   *state.deployments.inflight_runtime_ids(str(deployment["id"])),
+                   *state.deployments.leftover_runtime_ids(str(deployment["id"]))}
     for runtime_id in filter(None, runtime_ids):
         await state.orchestrator._delete_runtime(runtime_id, jwt)
     state.deployments.soft_delete(str(deployment["id"]))
