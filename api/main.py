@@ -66,6 +66,7 @@ from api.routes import (
     data,
     data_policies,
     databases,
+    directory,
     endpoint_security,
     event_hub,
     feature_datasets,
@@ -204,6 +205,7 @@ app.include_router(health.router)
 app.include_router(metrics.router)
 app.include_router(auth.router)
 app.include_router(auth_introspect.router)  # POST /auth/introspect (CAT-197)
+app.include_router(directory.router)  # GET /auth/directory/* for services (CAT-367)
 app.include_router(sso.router)  # Entra SSO sign-in (CAT-299)
 app.include_router(sso_admin.router)  # Entra SSO admin + self (CAT-298/300/301)
 app.include_router(oauth.router)  # MCP sign-in: OAuth 2.1 authorization server (CAT-355)

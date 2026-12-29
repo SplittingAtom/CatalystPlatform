@@ -447,6 +447,8 @@ class TestHasAccessParity:
     @pytest.mark.parametrize("required", list(CANONICAL_ACTION))
     def test_matches_authorize_for_every_seed_module(self, registry, granted, required):
         for module in SEED_MODULES:
+            if CANONICAL_ACTION[required] not in module.actions:
+                continue  # parity holds for the default action set (ADR 0001 §5)
             user = _user({module.key: granted})
             expected = authorize(user, f"{module.key}:{CANONICAL_ACTION[required]}")
             assert has_access(user, module.key, required) is expected

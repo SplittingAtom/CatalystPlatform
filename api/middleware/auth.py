@@ -397,6 +397,17 @@ def _mcp_scope_error(request: Request, error: str, description: str, scope: Opti
     return response
 
 
+# The service directory (CAT-367) promises its callers a 5xx for a fault. A
+# service key that could not be CHECKED is one: still refused, but with 503, so
+# a database outage does not read as "your key was revoked".
+FAULT_REPORTING_PREFIX = "/auth/directory/"
+
+
+def _note_service_key_fault(request: Optional[Request]) -> None:
+    if request is not None:  # None: resolve_credential, which has no response to shape
+        request.state.service_key_fault = True
+
+
 def extract_token(request: Request) -> Optional[str]:
     """
     Extract JWT token from request.
@@ -705,6 +716,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 request.state.authenticated_via = "api_key"
                 return await call_next(request)
             else:
+                if (getattr(request.state, "service_key_fault", False)
+                        and request.url.path.startswith(FAULT_REPORTING_PREFIX)):
+                    return cors_error_response(503, "Credential check unavailable", request)
                 return cors_error_response(401, "Invalid API key", request)
 
         # Try JWT authentication
@@ -788,6 +802,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         auth_repo = self._get_auth_repository()
         if not auth_repo:
             logger.warning("Auth repository not available for API key validation")
+            _note_service_key_fault(request)
             return None
 
         try:
@@ -796,6 +811,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             )
         except Exception as e:
             logger.error(f"Error validating API key: {e}")
+            _note_service_key_fault(request)
             return None
         if user is not None and self._positive_cache_enabled:  # never a failure
             self._resolved_auth_cache.set(cache_key, user)

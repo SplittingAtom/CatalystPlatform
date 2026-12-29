@@ -90,6 +90,7 @@ The user's effective permissions are the maximum of all sources, so they get:
 | `scheduler` | Scheduled job management |
 | `configurations` | System configuration |
 | `user_management` | User and group administration |
+| `directory` | Read-only lookup of people and groups, for service accounts only ([contract](external-integration/service-directory.md)) |
 
 ## Roles
 
@@ -192,6 +193,13 @@ Setup: [sso-entra-setup.md](sso-entra-setup.md). Design: [specs/entra-sso-oidc.m
 | Access | Endpoints |
 |--------|-----------|
 | `contributor` | `GET /users/*`, `POST /users/*`, `PUT /users/*`, `DELETE /users/*`, `GET /groups/*`, `POST /groups/*`, `PUT /groups/*`, `DELETE /groups/*`, `GET /roles/*`, `POST /roles/*`, `PUT /roles/*`, `DELETE /roles/*`, `GET /service-accounts/*`, `POST /service-accounts/*` |
+
+### Service Directory Module (directory)
+| Access | Endpoints |
+|--------|-----------|
+| `reader` | `GET /auth/directory/*`, for service accounts only |
+
+The module has no other action, and no seeded role or group holds it. See [the contract](external-integration/service-directory.md).
 
 **Note:** Super admins have `contributor` access to all modules.
 

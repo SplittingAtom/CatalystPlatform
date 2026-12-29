@@ -420,6 +420,10 @@ Get current user info.
 }
 ```
 
+### GET /auth/directory/people/{id}, /auth/directory/people, /auth/directory/groups
+Read-only directory for service accounts holding `directory:read`: a person's status and groups, and search by name.
+See [the contract](external-integration/service-directory.md).
+
 ### GET /auth/users
 List all users (admin only).
 

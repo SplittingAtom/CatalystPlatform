@@ -62,6 +62,7 @@ the api's `POST /auth/introspect`. Contract and full table:
 | `INTROSPECTION_CACHE_MAX_ENTRIES` | flight-rust | `10000` | |
 | `INTROSPECTION_TIMEOUT_MS` | flight-rust | `3000` | timeout denies the request |
 | `INTROSPECT_RATE_LIMIT_PER_MINUTE` / `_PER_HOUR` | api | `600` / `20000` | per client IP |
+| `DIRECTORY_RATE_LIMIT_PER_MINUTE` / `_PER_HOUR` | api | `300` / `6000` | service directory (`GET /auth/directory/*`), per caller |
 
 Deploy the api image serving `/auth/introspect` before a flight-rust image in
 `introspection` mode, or Flight denies every request (fail closed).

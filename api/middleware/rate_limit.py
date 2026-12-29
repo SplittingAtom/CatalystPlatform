@@ -320,6 +320,23 @@ class ValkeyRateLimiter:
             return self._fallback.get_remaining(key)
 
 
+def create_rate_limiter(requests_per_minute: int, requests_per_hour: int) -> RateLimiterProtocol:
+    """A limiter with its own budget for one route: Valkey when available,
+    in-memory otherwise."""
+    try:
+        from config.settings import get_valkey_config
+
+        cfg = get_valkey_config()
+        if cfg.enabled and cfg.rate_limit_enabled:
+            from core.valkey_client import get_valkey_client
+
+            if get_valkey_client().is_available():
+                return ValkeyRateLimiter(requests_per_minute, requests_per_hour)
+    except Exception as e:
+        logger.warning("Route rate limiter falling back to memory: %s", type(e).__name__)
+    return SlidingWindowRateLimiter(requests_per_minute, requests_per_hour)
+
+
 # Global rate limiter instance (can be in-memory or Valkey-backed)
 _rate_limiter: Optional[RateLimiterProtocol] = None
 
