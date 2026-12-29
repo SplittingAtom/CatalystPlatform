@@ -46,7 +46,7 @@ spec:
       serviceAccountName: catalyst-compute-controller
       containers:
       - name: compute
-        image: localhost:30500/catalyst/api@sha256:47c87dd589981fdf4e4e14d66e0b98be174ccafba2536ace2114a8594e4215c4
+        image: localhost:30500/catalyst/api@sha256:04612e5da560976d10b7df0e0345c0b1b0364dd59a07486958b1fcfec1a332de
         imagePullPolicy: Always
         command:
         - python3
