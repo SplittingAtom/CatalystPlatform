@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle, Camera, ArrowUpCircle, TerminalSquare } from "lucide-react";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, StatusDot, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, StatusDot, useConfirm, useToast } from "@catalyst/ui";
 import {
   createSnapshot, deployRuntime, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
   rollbackRuntime, upgradeRuntime,
@@ -31,6 +31,7 @@ export function AppManageModal({ workload, onClose, onError }:
   const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const load = useCallback(() => {
     getRuntimeHealth(workload.id).then(setHealth).catch(() => {});
@@ -45,7 +46,11 @@ export function AppManageModal({ workload, onClose, onError }:
     finally { setBusy(false); }
   };
   const doUpgrade = async () => {
-    if (!window.confirm("Upgrade to the Container's latest version? The PV (app state) is retained.")) return;
+    if (!(await confirm({
+      title: "Upgrade to the Container's latest version?",
+      description: "The PV (app state) is retained.",
+      confirmLabel: "Upgrade",
+    }))) return;
     setBusy(true);
     try { const r = await upgradeRuntime(workload.id); toast.success(`Upgraded${r.version_number ? ` to v${r.version_number}` : ""} (PV retained)`); load(); }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }

@@ -4,7 +4,7 @@ import { use, useCallback, useMemo, useState } from "react";
 import {
   ArrowUpCircle, ChevronRight, Globe, History, KeyRound, Rocket, RotateCcw, Trash2,
 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, StatusDot, useToast } from "@catalyst/ui";
+import { Card, CardContent, CardHeader, CardTitle, StatusDot, useConfirm, useToast } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import {
   createDeployment, deleteDeployment, getDeploymentHistory, getServedModel,
@@ -39,6 +39,7 @@ export default function ModelPage({ params }:
   { params: Promise<{ owner: string; repo: string; slug: string }> }) {
   const { owner, repo, slug } = use(params);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const [detail, setDetail] = useState<ServedModelDetail | null>(null);
   const [history, setHistory] = useState<DeployHistoryEntry[]>([]);
@@ -85,9 +86,13 @@ export default function ModelPage({ params }:
     act(`Promoting to v${version}…`, () => promoteDeployment(owner, repo, slug, version));
   const rollback = () =>
     act("Rolling back to the previous version…", () => rollbackDeployment(owner, repo, slug));
-  const removeDeployment = () => {
-    if (!window.confirm(
-      `Delete the deployment of "${detail?.name ?? slug}"?\n\nThe endpoint stops serving immediately. Registered versions are kept.`)) return;
+  const removeDeployment = async () => {
+    if (!(await confirm({
+      title: `Delete the deployment of "${detail?.name ?? slug}"?`,
+      description: "The endpoint stops serving immediately. Registered versions are kept.",
+      confirmLabel: "Delete deployment",
+      destructive: true,
+    }))) return;
     void act("Deployment deletion started", () => deleteDeployment(owner, repo, slug));
   };
 

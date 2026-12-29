@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Shield } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, useToast } from "@catalyst/ui";
+import { Card, CardContent, CardHeader, CardTitle, useConfirm, useToast } from "@catalyst/ui";
 import {
   getReaper, getReaperPreview, wlDelete, wlHibernate, putReaper,
   type ReaperConfig, type ReaperPreview,
@@ -14,6 +14,7 @@ export function AdminReaperPanel({ onActed }: { onActed: () => void }) {
   const [preview, setPreview] = useState<ReaperPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
 
   useEffect(() => { getReaper().then(setCfg).catch(() => {}); }, []);
   if (!cfg) return null;
@@ -30,7 +31,10 @@ export function AdminReaperPanel({ onActed }: { onActed: () => void }) {
   };
   const bulk = async (ids: string[], action: "hibernate" | "delete") => {
     if (!ids.length) return;
-    if (!window.confirm(`${action === "hibernate" ? "Hibernate" : "DELETE"} ${ids.length} Runtime(s) now?`)) return;
+    const count = `${ids.length} Runtime${ids.length === 1 ? "" : "s"}`;
+    if (!(await confirm(action === "hibernate"
+      ? { title: `Hibernate ${count} now?`, confirmLabel: `Hibernate ${count}` }
+      : { title: `Delete ${count} now?`, confirmLabel: `Delete ${count}`, destructive: true }))) return;
     setBusy(true);
     let ok = 0;
     for (const id of ids) {

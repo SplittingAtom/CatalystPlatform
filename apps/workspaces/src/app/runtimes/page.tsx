@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Boxes, Plug, FileText, FolderGit2, Moon, Sun, Trash2, RefreshCw, Cpu } from "lucide-react";
-import { Card, CardContent, StatusDot, Sparkline, useToast } from "@catalyst/ui";
+import { Card, CardContent, StatusDot, Sparkline, useConfirm, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
@@ -35,6 +35,7 @@ export default function RuntimesPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [tab, setTab] = useState<TypeTab>("all");
   const toast = useToast();
+  const confirm = useConfirm();
 
   useEffect(() => {
     getMe().then((m) => setIsAdmin(m.is_admin)).catch(() => {});
@@ -49,6 +50,14 @@ export default function RuntimesPage() {
   const act = async (p: Promise<unknown>, ok: string) => {
     try { await p; toast.success(ok); load(); }
     catch (e) { toast.error((e as Error).message); }
+  };
+  const onDelete = async (id: string, name: string) => {
+    if (!(await confirm({
+      title: `Delete Runtime "${name}"?`,
+      confirmLabel: "Delete Runtime",
+      destructive: true,
+    }))) return;
+    act(wlDelete(id), "Deleted");
   };
   const connect = (id: string) => { window.open(`/runtimes/${id}/open`, "_blank"); };
 
@@ -135,7 +144,7 @@ export default function RuntimesPage() {
                             ) : (
                               <button onClick={() => act(wlResume(i.id), "Resuming")} title="Start" className="p-1.5 rounded hover:bg-secondary"><Sun className="h-4 w-4" /></button>
                             )}
-                            <button onClick={() => { if (window.confirm(`Delete Runtime "${i.name}"?`)) act(wlDelete(i.id), "Deleted"); }}
+                            <button onClick={() => onDelete(i.id, i.name)}
                               title="Delete" className="p-1.5 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
                           </>
                         )}

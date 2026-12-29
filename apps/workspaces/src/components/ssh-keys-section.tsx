@@ -5,6 +5,7 @@ import { Plus, Trash2 } from "lucide-react";
 import {
   addWorkspaceSshKey, deleteWorkspaceSshKey, type WorkspaceSshKey,
 } from "@/lib/api";
+import { useConfirm } from "@catalyst/ui";
 
 /**
  * List + add + delete for the caller's workspace SSH keys. Shared by the
@@ -16,6 +17,7 @@ export function SshKeysSection({ keys, onChanged, toastError }: {
   onChanged: () => void;
   toastError: (m: string) => void;
 }) {
+  const confirm = useConfirm();
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [publicKey, setPublicKey] = useState("");
@@ -38,7 +40,12 @@ export function SshKeysSection({ keys, onChanged, toastError }: {
   };
 
   const remove = async (k: WorkspaceSshKey) => {
-    if (!window.confirm(`Remove key "${k.name}"? Running Workloads lose access within seconds.`)) return;
+    if (!(await confirm({
+      title: `Remove key "${k.name}"?`,
+      description: "Running Workloads lose access within seconds.",
+      confirmLabel: "Remove key",
+      destructive: true,
+    }))) return;
     try {
       await deleteWorkspaceSshKey(k.id);
       onChanged();

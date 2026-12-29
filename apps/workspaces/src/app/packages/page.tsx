@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Package as PackageIcon, Plus, Trash2, Upload, X } from "lucide-react";
-import { Card, CardContent, DIALOG_OVERLAY, DIALOG_SURFACE, cn, useToast } from "@catalyst/ui";
+import { Card, CardContent, DIALOG_OVERLAY, DIALOG_SURFACE, cn, useConfirm, useToast } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
 import { parseRequirements, ReqEditor } from "@/components/package-req-editor";
@@ -16,14 +16,19 @@ export default function PackagesPage() {
   const [creating, setCreating] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const load = useCallback(() => {
     getPackages().then(setRows).catch((e) => toast.error((e as Error).message));
   }, [toast]);
   useEffect(load, [load]);
 
-  const onDelete = async (id: string) => {
-    if (!window.confirm("Delete this package bundle?")) return;
+  const onDelete = async (id: string, bundle: string) => {
+    if (!(await confirm({
+      title: `Delete package bundle "${bundle}"?`,
+      confirmLabel: "Delete bundle",
+      destructive: true,
+    }))) return;
     try { await deletePackage(id); toast.success("Bundle deleted"); load(); }
     catch (e) { toast.error((e as Error).message); }
   };
@@ -64,7 +69,7 @@ export default function PackagesPage() {
                         {p.requirements?.length ?? 0} package{(p.requirements?.length ?? 0) === 1 ? "" : "s"}
                       </span>
                     </button>
-                    <button onClick={() => onDelete(p.id)} title="Delete bundle"
+                    <button onClick={() => onDelete(p.id, p.name)} title="Delete bundle"
                       className="p-1 rounded hover:bg-secondary text-status-error"><Trash2 className="h-4 w-4" /></button>
                   </div>
                   {openId === p.id && (

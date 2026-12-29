@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Globe, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, useToast } from "@catalyst/ui";
+import { Card, CardContent, CardHeader, CardTitle, useConfirm, useToast } from "@catalyst/ui";
 import {
   createServingKey, getServingKeys, revokeServingKey, rotateServingKey,
   setServingAuthMode,
@@ -26,6 +26,7 @@ export function KeysSection({ owner, repo, slug, deployment, onChanged }: {
   onChanged: () => void;
 }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [keys, setKeys] = useState<ServingKey[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<MintedServingKey | null>(null);
@@ -80,7 +81,12 @@ export function KeysSection({ owner, repo, slug, deployment, onChanged }: {
   };
 
   const rotate = async (k: ServingKey) => {
-    if (!window.confirm(`Rotate key "${k.name}"?\n\nThe old value stops working immediately; the new value is shown exactly once.`)) return;
+    if (!(await confirm({
+      title: `Rotate key "${k.name}"?`,
+      description: "The old value stops working immediately; the new value is shown exactly once.",
+      confirmLabel: "Rotate key",
+      destructive: true,
+    }))) return;
     setBusy(true);
     try {
       setMinted(await rotateServingKey(owner, repo, slug, k.id));
@@ -91,7 +97,12 @@ export function KeysSection({ owner, repo, slug, deployment, onChanged }: {
   };
 
   const revoke = async (k: ServingKey) => {
-    if (!window.confirm(`Revoke key "${k.name}" (${k.prefix}…)?\n\nRevocation takes effect immediately — callers using it start failing now.`)) return;
+    if (!(await confirm({
+      title: `Revoke key "${k.name}" (${k.prefix}…)?`,
+      description: "Revocation takes effect immediately. Callers using it start failing now.",
+      confirmLabel: "Revoke key",
+      destructive: true,
+    }))) return;
     setBusy(true);
     try {
       await revokeServingKey(owner, repo, slug, k.id);
