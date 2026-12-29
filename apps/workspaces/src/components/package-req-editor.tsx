@@ -123,7 +123,7 @@ export function ReqEditor({ reqs, onChange }: { reqs: PackageReq[]; onChange: (r
           </li>
         ))}
       </ul>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="package name"
           onKeyDown={(e) => e.key === "Enter" && add()}
           className="flex-1 rounded-md border bg-background px-2 py-1.5 text-sm font-mono" />

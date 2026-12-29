@@ -35,6 +35,7 @@ export {
   DialogTitle,
   DialogTrigger,
 } from "./dialog";
+export { Modal, UNSAVED_CHANGES, type ModalProps } from "./modal";
 export {
   ConfirmProvider,
   useConfirm,

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Boxes, Check, Plus, X } from "lucide-react";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, StatusDot, useToast } from "@catalyst/ui";
+import { DialogClose, DialogTitle, Modal, UNSAVED_CHANGES, StatusDot, useToast } from "@catalyst/ui";
 import {
   getAdminContainers, getContainers, getPackages, getWorkloadQuota, provisionWorkload,
   type AccessTier, type Container, type Package, type WorkloadQuota,
@@ -74,7 +74,8 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   const [packages, setPackages] = useState<Package[]>([]);
   const [quota, setQuota] = useState<WorkloadQuota | null>(null);
 
-  const [label, setLabel] = useState(() => suggestLabel(existingNames));
+  const [suggested] = useState(() => suggestLabel(existingNames));
+  const [label, setLabel] = useState(suggested);
   const [cpus, setCpus] = useState(1);
   const [memoryMb, setMemoryMb] = useState(2048);
   const [packageId, setPackageId] = useState("");
@@ -198,127 +199,129 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
     setStep("configure");
   };
 
+  // Only what the user typed: picks and defaults are quick to redo.
+  const dirty = !createdId && (label !== suggested || subdomain !== (prefill?.subdomain ?? "") ||
+    tokenQuota !== "" || appCommandDirty);
+
   const title = createdId ? `Provisioning ${label}` : "New Workload";
 
   return (
-    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
-      <div className={cn(DIALOG_SURFACE, "w-full max-w-2xl max-h-[88vh] flex flex-col")}>
-        <div className="flex items-center gap-2 p-3 border-b">
-          {!createdId && step !== "type" && (
-            <button onClick={() => setStep(step === "configure" ? "container" : "type")}
-              title="Back" className="p-1 rounded hover:bg-secondary">
-              <ArrowLeft className="h-4 w-4" />
-            </button>
-          )}
-          <Boxes className="h-4 w-4 text-primary" />
-          <span className="font-semibold">{title}</span>
-          <span className="text-xs text-muted-foreground">{owner}/{repo}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary">
-            <X className="h-4 w-4" />
+    <Modal onClose={onClose} guard={dirty ? UNSAVED_CHANGES : null} className="max-w-2xl max-h-[88vh] flex flex-col">
+      <div className="flex items-center gap-2 p-3 border-b">
+        {!createdId && step !== "type" && (
+          <button onClick={() => setStep(step === "configure" ? "container" : "type")}
+            title="Back" className="p-1 rounded hover:bg-secondary">
+            <ArrowLeft className="h-4 w-4" />
           </button>
-        </div>
-
-        {createdId ? (
-          <ProvisionProgress owner={owner} repo={repo} workloadId={createdId}
-            onBackground={onClose}
-            onDone={() => { onProvisioned(); onClose(); }} />
-        ) : (
-          <>
-            <div className="flex-1 overflow-auto p-4">
-              {error && (
-                <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error mb-3">
-                  {error}
-                </div>
-              )}
-
-              {step === "type" && (
-                <TypeStep selected={type} onSelect={(t) => {
-                  if (t === "model") { onModelType?.(); return; }
-                  setType(t); setStep("container");
-                }} />
-              )}
-
-              {step === "container" && type && (
-                <>
-                  {isApp && (
-                    <SourceStep source={appSource}
-                      onImage={() => setAppSource("image")}
-                      onRepo={chooseRepoSource} />
-                  )}
-                  {(!isApp || appSource === "image") && (
-                    <ContainerStep type={type} containers={forType} loading={containers === null}
-                      status={containerStatus} selected={containerId}
-                      onSelect={(id) => { setContainerId(id); setStep("configure"); }} />
-                  )}
-                </>
-              )}
-
-              {step === "configure" && type && (
-                <div className="space-y-4">
-                  {isRepoApp && (
-                    <RepoAppConfig owner={owner} repo={repo}
-                      preset={preset} setPreset={setPreset}
-                      customRuntime={customRuntime} setCustomRuntime={setCustomRuntime}
-                      entryFile={entryFile} setEntryFile={setEntryFile}
-                      appPort={appPort} setAppPort={setAppPort}
-                      command={appCommand} setCommand={setAppCommand}
-                      commandDirty={appCommandDirty} setCommandDirty={setAppCommandDirty}
-                      healthPath={appHealthPath} setHealthPath={setAppHealthPath} />
-                  )}
-                  <ConfigureStep
-                    type={type} label={label} setLabel={setLabel}
-                    cpus={cpus} setCpus={setCpus} memoryMb={memoryMb} setMemoryMb={setMemoryMb}
-                    packages={packages} packageId={packageId} setPackageId={setPackageId}
-                    storageGb={storageGb} setStorageGb={setStorageGb}
-                    subdomain={subdomain} setSubdomain={setSubdomain}
-                    accessTier={accessTier} setAccessTier={setAccessTier}
-                    alwaysOn={alwaysOn} setAlwaysOn={setAlwaysOn}
-                    tokenQuota={tokenQuota} setTokenQuota={setTokenQuota} />
-                </div>
-              )}
-            </div>
-
-            {/* Review strip — pinned, always visible, with the quota preflight. */}
-            <div className="border-t p-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-              <span className="text-muted-foreground">
-                {type ? WORKLOAD_TYPE_LABEL[type] : "Choose a type"}
-              </span>
-              <span className="text-muted-foreground">·</span>
-              <span>
-                {isRepoApp
-                  ? `${findPreset(preset).label}${entryFile ? ` · ${entryFile}` : ""}`
-                  : container?.name ?? "no Container"}
-              </span>
-              <span className="text-muted-foreground">·</span>
-              <span className="text-muted-foreground">{cpus} vCPU · {Math.round(memoryMb / 1024)} GiB · {storageGb} GiB volume</span>
-              {quota && limit > 0 && (
-                <span className={`text-xs ${atLimit ? "text-status-error" : "text-muted-foreground"}`}>
-                  · {running} of {limit} running slots used
-                </span>
-              )}
-              <div className="ml-auto flex items-center gap-2">
-                {blocked && step === "configure" && (
-                  <span className="text-xs text-muted-foreground max-w-xs text-right">{blocked}</span>
-                )}
-                {step === "configure" ? (
-                  <button onClick={create} disabled={busy || !!blocked}
-                    title={blocked ?? "Provision this Workload"}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-                    <Plus className="h-4 w-4" /> {busy ? "Creating…" : "Create"}
-                  </button>
-                ) : (
-                  <button onClick={() => setStep(step === "type" ? "container" : "configure")}
-                    disabled={(step === "type" && !type) || (step === "container" && !containerId)}
-                    className="rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
-                    Next
-                  </button>
-                )}
-              </div>
-            </div>
-          </>
         )}
+        <Boxes className="h-4 w-4 text-primary" />
+        <DialogTitle className="text-base leading-normal">{title}</DialogTitle>
+        <span className="text-xs text-muted-foreground">{owner}/{repo}</span>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close">
+          <X className="h-4 w-4" />
+        </DialogClose>
       </div>
-    </div>
+
+      {createdId ? (
+        <ProvisionProgress owner={owner} repo={repo} workloadId={createdId}
+          onBackground={onClose}
+          onDone={() => { onProvisioned(); onClose(); }} />
+      ) : (
+        <>
+          <div className="flex-1 overflow-auto p-4">
+            {error && (
+              <div className="rounded-md border border-status-error/40 bg-status-error/5 px-3 py-2 text-sm text-status-error mb-3">
+                {error}
+              </div>
+            )}
+
+            {step === "type" && (
+              <TypeStep selected={type} onSelect={(t) => {
+                if (t === "model") { onModelType?.(); return; }
+                setType(t); setStep("container");
+              }} />
+            )}
+
+            {step === "container" && type && (
+              <>
+                {isApp && (
+                  <SourceStep source={appSource}
+                    onImage={() => setAppSource("image")}
+                    onRepo={chooseRepoSource} />
+                )}
+                {(!isApp || appSource === "image") && (
+                  <ContainerStep type={type} containers={forType} loading={containers === null}
+                    status={containerStatus} selected={containerId}
+                    onSelect={(id) => { setContainerId(id); setStep("configure"); }} />
+                )}
+              </>
+            )}
+
+            {step === "configure" && type && (
+              <div className="space-y-4">
+                {isRepoApp && (
+                  <RepoAppConfig owner={owner} repo={repo}
+                    preset={preset} setPreset={setPreset}
+                    customRuntime={customRuntime} setCustomRuntime={setCustomRuntime}
+                    entryFile={entryFile} setEntryFile={setEntryFile}
+                    appPort={appPort} setAppPort={setAppPort}
+                    command={appCommand} setCommand={setAppCommand}
+                    commandDirty={appCommandDirty} setCommandDirty={setAppCommandDirty}
+                    healthPath={appHealthPath} setHealthPath={setAppHealthPath} />
+                )}
+                <ConfigureStep
+                  type={type} label={label} setLabel={setLabel}
+                  cpus={cpus} setCpus={setCpus} memoryMb={memoryMb} setMemoryMb={setMemoryMb}
+                  packages={packages} packageId={packageId} setPackageId={setPackageId}
+                  storageGb={storageGb} setStorageGb={setStorageGb}
+                  subdomain={subdomain} setSubdomain={setSubdomain}
+                  accessTier={accessTier} setAccessTier={setAccessTier}
+                  alwaysOn={alwaysOn} setAlwaysOn={setAlwaysOn}
+                  tokenQuota={tokenQuota} setTokenQuota={setTokenQuota} />
+              </div>
+            )}
+          </div>
+
+          {/* Review strip — pinned, always visible, with the quota preflight. */}
+          <div className="border-t p-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <span className="text-muted-foreground">
+              {type ? WORKLOAD_TYPE_LABEL[type] : "Choose a type"}
+            </span>
+            <span className="text-muted-foreground">·</span>
+            <span>
+              {isRepoApp
+                ? `${findPreset(preset).label}${entryFile ? ` · ${entryFile}` : ""}`
+                : container?.name ?? "no Container"}
+            </span>
+            <span className="text-muted-foreground">·</span>
+            <span className="text-muted-foreground">{cpus} vCPU · {Math.round(memoryMb / 1024)} GiB · {storageGb} GiB volume</span>
+            {quota && limit > 0 && (
+              <span className={`text-xs ${atLimit ? "text-status-error" : "text-muted-foreground"}`}>
+                · {running} of {limit} running slots used
+              </span>
+            )}
+            <div className="ml-auto flex items-center gap-2">
+              {blocked && step === "configure" && (
+                <span className="text-xs text-muted-foreground max-w-xs text-right">{blocked}</span>
+              )}
+              {step === "configure" ? (
+                <button onClick={create} disabled={busy || !!blocked}
+                  title={blocked ?? "Provision this Workload"}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
+                  <Plus className="h-4 w-4" /> {busy ? "Creating…" : "Create"}
+                </button>
+              ) : (
+                <button onClick={() => setStep(step === "type" ? "container" : "configure")}
+                  disabled={(step === "type" && !type) || (step === "container" && !containerId)}
+                  className="rounded-md border px-3 py-1.5 text-sm hover:bg-secondary disabled:opacity-50">
+                  Next
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
 

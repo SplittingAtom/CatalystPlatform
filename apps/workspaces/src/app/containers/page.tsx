@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Boxes, Download, Hammer, Pencil, X, RefreshCw } from "lucide-react";
 import {
-  Card, CardContent, CodeEditor, DIALOG_OVERLAY, DIALOG_SURFACE, StatusDot, cn,
+  Card, CardContent, CodeEditor, DialogClose, DialogTitle, Modal, UNSAVED_CHANGES, StatusDot,
 } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
@@ -142,6 +142,9 @@ function ContainerDialog({ mode, onClose, onDone }:
   const [buildId, setBuildId] = useState<string | null>(null);
   const [status, setStatus] = useState<string>("");
 
+  const dirty = !buildId &&
+    (name !== "" || sourceImage !== "" || dockerfile !== DEFAULT_DOCKERFILE);
+
   // Poll build status once a build starts.
   useEffect(() => {
     if (!buildId) return;
@@ -175,54 +178,52 @@ function ContainerDialog({ mode, onClose, onDone }:
   };
 
   return (
-    <div className={cn(DIALOG_OVERLAY, "flex items-center justify-center p-4")}>
-      <div className={cn(DIALOG_SURFACE, "w-full max-w-2xl max-h-[90vh] flex flex-col")}>
-        <div className="flex items-center gap-2 p-3 border-b">
-          {mode === "import" ? <Download className="h-4 w-4 text-primary" /> : <Hammer className="h-4 w-4 text-primary" />}
-          <span className="font-semibold">{mode === "import" ? "Import a container image" : "Build a container from a Dockerfile"}</span>
-          <button onClick={onClose} className="ml-auto p-1 rounded hover:bg-secondary"><X className="h-4 w-4" /></button>
-        </div>
-        <div className="flex-1 overflow-auto p-3 space-y-3">
-          <div className="flex gap-3">
-            <label className="flex-1 text-sm">
-              <span className="block text-muted-foreground mb-1">Name</span>
-              <input value={name} onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
-            </label>
-            <label className="text-sm">
-              <span className="block text-muted-foreground mb-1">App port</span>
-              <input type="number" value={appPort} onChange={(e) => setAppPort(Number(e.target.value))}
-                className="w-28 rounded-md border bg-background px-2 py-1.5 text-sm" />
-            </label>
-          </div>
-          {mode === "import" ? (
-            <label className="text-sm block">
-              <span className="block text-muted-foreground mb-1">Source image (registry reference)</span>
-              <input value={sourceImage} onChange={(e) => setSourceImage(e.target.value)}
-                placeholder="git.atom.splittingatom.io/catalyst-containers/… or docker.io/…"
-                className="w-full rounded-md border bg-background px-2 py-1.5 text-sm font-mono" />
-            </label>
-          ) : (
-            <div className="text-sm">
-              <span className="block text-muted-foreground mb-1">Dockerfile</span>
-              <CodeEditor value={dockerfile} onChange={setDockerfile} language="dockerfile"
-                height="16rem" aria-label="Dockerfile" />
-            </div>
-          )}
-          {status && (
-            <p className="text-sm inline-flex items-center gap-2">
-              <RefreshCw className="h-4 w-4 animate-spin" /> Build status: {status}
-            </p>
-          )}
-          {error && <p className="text-sm text-status-error">{error}</p>}
-        </div>
-        <div className="flex justify-end p-3 border-t">
-          <button onClick={submit} disabled={busy || !!buildId}
-            className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
-            {mode === "import" ? "Import" : buildId ? "Building…" : "Build"}
-          </button>
-        </div>
+    <Modal onClose={onClose} guard={dirty ? UNSAVED_CHANGES : null} className="max-w-2xl max-h-[90vh] flex flex-col">
+      <div className="flex items-center gap-2 p-3 border-b">
+        {mode === "import" ? <Download className="h-4 w-4 text-primary" /> : <Hammer className="h-4 w-4 text-primary" />}
+        <DialogTitle className="text-base leading-normal">{mode === "import" ? "Import a container image" : "Build a container from a Dockerfile"}</DialogTitle>
+        <DialogClose className="ml-auto p-1 rounded hover:bg-secondary" aria-label="Close"><X className="h-4 w-4" /></DialogClose>
       </div>
-    </div>
+      <div className="flex-1 overflow-auto p-3 space-y-3">
+        <div className="flex gap-3">
+          <label className="flex-1 text-sm">
+            <span className="block text-muted-foreground mb-1">Name</span>
+            <input data-initial-focus value={name} onChange={(e) => setName(e.target.value)}
+              className="w-full rounded-md border bg-background px-2 py-1.5 text-sm" />
+          </label>
+          <label className="text-sm">
+            <span className="block text-muted-foreground mb-1">App port</span>
+            <input type="number" value={appPort} onChange={(e) => setAppPort(Number(e.target.value))}
+              className="w-28 rounded-md border bg-background px-2 py-1.5 text-sm" />
+          </label>
+        </div>
+        {mode === "import" ? (
+          <label className="text-sm block">
+            <span className="block text-muted-foreground mb-1">Source image (registry reference)</span>
+            <input value={sourceImage} onChange={(e) => setSourceImage(e.target.value)}
+              placeholder="git.atom.splittingatom.io/catalyst-containers/… or docker.io/…"
+              className="w-full rounded-md border bg-background px-2 py-1.5 text-sm font-mono" />
+          </label>
+        ) : (
+          <div className="text-sm">
+            <span className="block text-muted-foreground mb-1">Dockerfile</span>
+            <CodeEditor value={dockerfile} onChange={setDockerfile} language="dockerfile"
+              height="16rem" aria-label="Dockerfile" />
+          </div>
+        )}
+        {status && (
+          <p className="text-sm inline-flex items-center gap-2">
+            <RefreshCw className="h-4 w-4 animate-spin" /> Build status: {status}
+          </p>
+        )}
+        {error && <p className="text-sm text-status-error">{error}</p>}
+      </div>
+      <div className="flex justify-end p-3 border-t">
+        <button onClick={submit} disabled={busy || !!buildId}
+          className="inline-flex items-center gap-1.5 rounded-md bg-primary text-primary-foreground px-3 py-1.5 text-sm font-medium hover:opacity-90 disabled:opacity-50">
+          {mode === "import" ? "Import" : buildId ? "Building…" : "Build"}
+        </button>
+      </div>
+    </Modal>
   );
 }
