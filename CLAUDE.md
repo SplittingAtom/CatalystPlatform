@@ -495,6 +495,7 @@ All data endpoints return JSON with columnar data:
 | [k3sdocs/architecture.md](k3sdocs/architecture.md) | Service topology, resource allocation, networking, secrets |
 | [k3sdocs/deployment-guide.md](k3sdocs/deployment-guide.md) | Step-by-step deploy from scratch |
 | [k3sdocs/operations.md](k3sdocs/operations.md) | Day-to-day runbook (logs, restarts, backups, secret rotation) |
+| [k3sdocs/k3s-1.35-upgrade.md](k3sdocs/k3s-1.35-upgrade.md) | Upgrade to k3s 1.35 (CAT-328): live versions, compatibility of each component, what must be upgraded first, runbook and rollback. Not before 2027-03-01 |
 | [k3sdocs/troubleshooting.md](k3sdocs/troubleshooting.md) | Known issues and fixes encountered during the migration |
 | [k3sdocs/dockerfiles.md](k3sdocs/dockerfiles.md) | API + UI Dockerfile details and required build args |
 | [k3sdocs/environment-variables.md](k3sdocs/environment-variables.md) | Env var mapping from Docker Compose to k8s |
