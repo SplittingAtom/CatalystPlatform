@@ -1,8 +1,9 @@
-"""The S3 drop-zone (CAT-167) on a real Postgres, and end to end on a real MinIO.
+"""The S3 drop-zone (CAT-167, CAT-168) on a real Postgres, and end to end on a real MinIO.
 
 The Postgres tests need ``AUTH_TEST_DATABASE_URL`` (see oauth_support.py). The end
 to end ones also need a MinIO server binary in ``DROPZONE_TEST_MINIO``: they start
 it, point its webhook at the real app and run the real worker and Iceberg catalog.
+The setup script's test also needs the ``mc`` client in ``DROPZONE_TEST_MC``.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import pytest
+from pyiceberg.types import StringType
 
 import config.settings as settings
 import core.db_pool as db_pool
@@ -31,6 +33,9 @@ MIGRATION = ROOT / "docker/supabase/migrations/add_dropzone.sql"
 TARGET = dz.Target("sales", "raw", "orders")
 BUCKET = "catalyst-landing"
 SECRET = "dropzone-test-secret"
+NOTIFICATION = {"QueueConfigurations": [{
+    "QueueArn": "arn:minio:sqs::CATALYST:webhook", "Events": ["s3:ObjectCreated:*"],
+    "Filter": {"Key": {"FilterRules": [{"Name": "prefix", "Value": "landing/"}]}}}]}
 SCHEMA = """
     SELECT indexdef FROM pg_indexes WHERE indexname LIKE '%dropzone%'
     UNION ALL SELECT pg_get_constraintdef(oid) FROM pg_constraint
@@ -188,10 +193,7 @@ def lake(database, sql, monkeypatch, tmp_path):
         _eventually(up)
         client.create_bucket(Bucket="data")
         client.create_bucket(Bucket=BUCKET)
-        client.put_bucket_notification_configuration(Bucket=BUCKET, NotificationConfiguration={
-            "QueueConfigurations": [{
-                "QueueArn": "arn:minio:sqs::CATALYST:webhook", "Events": ["s3:ObjectCreated:*"],
-                "Filter": {"Key": {"FilterRules": [{"Name": "prefix", "Value": "landing/"}]}}}]})
+        client.put_bucket_notification_configuration(Bucket=BUCKET, NotificationConfiguration=NOTIFICATION)
         catalog = Catalog()
         catalog.create_namespace("sales")
         catalog.create_namespace("sales.raw")
@@ -214,6 +216,10 @@ def work():
     return once
 
 
+def _keys(client, prefix=""):
+    return sorted(o["Key"] for o in client.list_objects_v2(Bucket=BUCKET, Prefix=prefix).get("Contents", []))
+
+
 def _rows(catalog, table="sales.raw.orders"):
     return sorted(catalog.catalog.load_table(table).scan().to_arrow().to_pylist(), key=str)
 
@@ -225,11 +231,18 @@ def test_drop_a_file_and_it_becomes_a_table(lake, work, sql):
     assert output["rows_ingested"] == 2 and output["failed_files"] == []
     assert _rows(catalog) == [{"order_id": 1, "item": "pen"}, {"order_id": 2, "item": "ink"}]
 
+    name = "sales/raw/orders/jan (1)+é.csv"
+    receipt = client.head_object(Bucket=BUCKET, Key=f"processed/{name}")["Metadata"]
+    snapshot = catalog.catalog.load_table("sales.raw.orders").current_snapshot().snapshot_id
+    assert receipt == {"catalyst-rows": "2", "catalyst-snapshot": str(snapshot)}
+    assert _keys(client) == [f"processed/{name}"]
+
     # The same content again: MinIO notifies, nothing is queued, nothing is loaded.
     client.put_object(Bucket=BUCKET, Key="landing/sales/raw/orders/jan (1)+é.csv", Body=b"Order ID,Item\n1,pen\n2,ink\n")
     # A marker proves the notification before it has been handled.
     client.put_object(Bucket=BUCKET, Key="landing/sales/raw/orders/feb.csv", Body=b"Order ID,Item\n3,cap\n")
     assert [f["path"] for f in work()["files"]] == ["landing/sales/raw/orders/feb.csv"]
+    assert _keys(client, "landing/") == []
     assert len(_rows(catalog)) == 3
     assert sql("SELECT count(*) FROM scheduled_jobs") == [(1,)]
 
@@ -250,5 +263,66 @@ def test_unknown_catalog_and_oversize_leave_the_object_in_place(lake, work, sql,
     assert "1 MB limit" in work()["failed_files"][0]["reason"]
     assert not catalog.table_exists("sales.raw.orders")
 
-    keys = {o["Key"] for o in client.list_objects_v2(Bucket=BUCKET)["Contents"]}
-    assert keys == {"landing/slaes/raw/orders/a.csv", "landing/sales/raw/orders/big.csv"}
+    assert _keys(client) == ["failed/sales/raw/orders/big.csv", "landing/slaes/raw/orders/a.csv"]
+
+
+def test_failed_file_moves_with_its_reason_and_moving_it_back_retries(lake, work):
+    client, catalog = lake
+    landing, failed = "landing/sales/raw/orders/b.csv", "failed/sales/raw/orders/b.csv"
+    client.put_object(Bucket=BUCKET, Key="landing/sales/raw/orders/a.csv", Body=b"id\n1\n")
+    work()
+    client.put_object(Bucket=BUCKET, Key=landing, Body=b"id,extra\n2,x\n", Metadata={"source": "till"})
+    assert len(work()["failed_files"]) == 1
+    receipt = client.head_object(Bucket=BUCKET, Key=failed)["Metadata"]
+    assert receipt["source"] == "till" and "extra" in receipt["catalyst-reason"]
+
+    catalog.catalog.load_table("sales.raw.orders").update_schema().add_column("extra", StringType()).commit()
+    client.copy_object(Bucket=BUCKET, Key=landing, CopySource={"Bucket": BUCKET, "Key": failed})
+    client.delete_object(Bucket=BUCKET, Key=failed)
+    assert work()["rows_ingested"] == 1
+    receipt = client.head_object(Bucket=BUCKET, Key="processed/sales/raw/orders/b.csv")["Metadata"]
+    assert "catalyst-reason" not in receipt and receipt["catalyst-rows"] == "1"
+    assert _rows(catalog) == [{"id": 1, "extra": None}, {"id": 2, "extra": "x"}]
+
+
+def test_sweep_picks_up_a_lost_notification(lake, work, sql, monkeypatch):
+    client, catalog = lake
+    client.put_bucket_notification_configuration(Bucket=BUCKET, NotificationConfiguration={})
+    client.put_object(Bucket=BUCKET, Key="landing/sales/raw/orders/a.csv", Body=b"id\n1\n")
+    monkeypatch.setattr(dz, "SWEEP_GRACE_SECONDS", 0)
+    assert sql("SELECT count(*) FROM scheduled_jobs") == [(0,)]
+    assert dz.sweep()["queued"] == ["sales.raw.orders"]
+    assert dz.sweep()["waiting"] == ["sales.raw.orders"]
+    assert work()["rows_ingested"] == 1
+    assert dz.sweep() == {}
+
+
+@pytest.mark.skipif(not os.environ.get("DROPZONE_TEST_MC"), reason="DROPZONE_TEST_MC not set")
+def test_setup_script_repeats_and_keeps_the_rest_of_the_configuration(lake, tmp_path):
+    client, _ = lake
+    mc = os.environ["DROPZONE_TEST_MC"]
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "MC": mc, "INGESTION_DROPZONE_SECRET": SECRET,
+           "INGESTION_DROPZONE_BUCKET": "second-landing",
+           "MC_HOST_t": client.meta.endpoint_url.replace("//", "//testaccess:testsecret1@")}
+
+    def call(*args):
+        return subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
+
+    # The webhook's own URL comes from the server's environment here, so any live one will do.
+    script = [str(ROOT / "scripts/ops/setup-dropzone.sh"), "t", client.meta.endpoint_url]
+    assert call(mc, "admin", "config", "set", "t", "scanner", "speed=slowest").returncode == 0
+
+    def state():
+        rules = client.get_bucket_lifecycle_configuration(Bucket="second-landing")["Rules"]
+        events = client.get_bucket_notification_configuration(Bucket="second-landing")["QueueConfigurations"]
+        return ([(r["Filter"], r["Expiration"]) for r in rules], [(e["Events"], e["Filter"]) for e in events])
+
+    first = call("bash", *script, "--restart")
+    assert first.returncode == 0, first.stderr
+    before = state()
+    assert before == ([({"Prefix": "processed/"}, {"Days": 30})],
+                      [(["s3:ObjectCreated:*"], NOTIFICATION["QueueConfigurations"][0]["Filter"])])
+    assert call("bash", *script, "--restart").returncode == 0
+    assert state() == before
+    assert "speed=slowest" in call(mc, "admin", "config", "get", "t", "scanner").stdout
+    assert SECRET not in first.stdout + first.stderr

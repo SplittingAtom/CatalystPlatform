@@ -229,6 +229,16 @@ spec:
                   key: S3_SECRET_KEY
             - name: S3_BUCKET
               value: data
+            - name: INGESTION_DROPZONE_BUCKET
+              value: catalyst-landing
+            # Shared with MinIO's webhook target (scripts/ops/setup-dropzone.sh).
+            # Without it every bucket notification is refused.
+            - name: INGESTION_DROPZONE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-dropzone
+                  key: secret
+                  optional: true
 
             # Valkey
             - name: VALKEY_HOST

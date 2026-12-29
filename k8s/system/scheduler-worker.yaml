@@ -101,6 +101,8 @@ spec:
                   key: S3_SECRET_KEY
             - name: S3_BUCKET
               value: data
+            - name: INGESTION_DROPZONE_BUCKET
+              value: catalyst-landing
 
             # Valkey (Event Hub publishing from job executors)
             - name: VALKEY_HOST
