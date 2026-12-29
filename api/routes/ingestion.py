@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import secrets
 from typing import Literal, Optional
 
 import httpx
@@ -13,6 +14,7 @@ import pyarrow.csv as pcsv
 import pyarrow.json as pjson
 import pyarrow.parquet as pq
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from api.middleware.permissions import require_access
@@ -1835,3 +1837,59 @@ async def schedule_from_config(
 
     # Create the job
     return create_job_checked(repo, scheduled_request.to_job_create(), user)
+
+
+# ============================================================================
+# S3 drop-zone (spec Phase 5)
+# ============================================================================
+
+_MAX_NOTIFICATION_BYTES = 1024 * 1024
+
+
+def _dropzone_secret_ok(request: Request) -> bool:
+    """MinIO can only send its webhook token as ``Authorization``; other senders
+    may use ``X-Dropzone-Secret``. An unset secret refuses everything."""
+    expected = get_ingestion_config().dropzone_secret
+    if not expected:
+        logger.warning("Drop-zone notification refused: INGESTION_DROPZONE_SECRET is not set")
+        return False
+    given = request.headers.get("x-dropzone-secret")
+    if given is None:
+        given = request.headers.get("authorization", "").removeprefix("Bearer ")
+    return secrets.compare_digest(given.encode("latin-1"), expected.encode())
+
+
+@router.post("/events/s3")
+async def s3_event_notification(request: Request):
+    """MinIO bucket notification: queue the ingest of newly landed files.
+
+    Never ingests inline. Anything understood gets a 200, including duplicates
+    and refused keys, because MinIO redelivers on every other status.
+    """
+    from config.settings import is_feature_enabled
+    from core import ingestion_dropzone as dropzone
+
+    if not _dropzone_secret_ok(request):
+        raise HTTPException(status_code=401, detail="Invalid drop-zone secret")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > _MAX_NOTIFICATION_BYTES:
+            raise HTTPException(status_code=413, detail="Notification is too large")
+
+    if not await run_in_threadpool(is_feature_enabled, dropzone.FEATURE_FLAG):
+        return {"status": "disabled"}
+    try:
+        objects = dropzone.parse_notification(
+            json.loads(bytes(body)), get_ingestion_config().dropzone_bucket
+        )
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid notification: {exc}")
+    try:
+        result = await run_in_threadpool(dropzone.plan_notification, objects)
+    except Exception:
+        # MinIO keeps the event and delivers it again
+        logger.exception("Drop-zone notification could not be queued")
+        raise HTTPException(status_code=503, detail="Could not queue the ingest")
+    return {"status": "ok", **result}
