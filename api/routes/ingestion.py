@@ -76,6 +76,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ingest", tags=["Ingestion"])
 
+# The auth middleware only establishes who is calling: every route names its guard.
+READ = [Depends(require_access("ingestion", AccessLevel.READER, log_first=True))]
+WRITE = [Depends(require_access("ingestion", AccessLevel.CONTRIBUTOR, log_first=True))]
+
 
 def _read_arrow_ipc(content: bytes) -> pa.Table:
     """Read Arrow IPC data, supporting both file and stream formats."""
@@ -432,7 +436,7 @@ def _flatten_nested_values(records: list) -> list:
     return normalized
 
 
-@router.post("/preview")
+@router.post("/preview", dependencies=READ)
 async def preview_file(
     request: Request,
     file: UploadFile = File(...),
@@ -473,7 +477,7 @@ async def preview_file(
     }
 
 
-@router.post("/{namespace:path}/{table_name}/csv")
+@router.post("/{namespace:path}/{table_name}/csv", dependencies=WRITE)
 async def ingest_csv(
     request: Request,
     namespace: str,
@@ -521,7 +525,7 @@ async def ingest_csv(
         raise
 
 
-@router.post("/{namespace:path}/{table_name}/json")
+@router.post("/{namespace:path}/{table_name}/json", dependencies=WRITE)
 async def ingest_json(
     request: Request,
     namespace: str,
@@ -568,7 +572,7 @@ async def ingest_json(
         raise
 
 
-@router.post("/{namespace:path}/{table_name}/parquet")
+@router.post("/{namespace:path}/{table_name}/parquet", dependencies=WRITE)
 async def ingest_parquet(
     request: Request,
     namespace: str,
@@ -615,7 +619,7 @@ async def ingest_parquet(
         raise
 
 
-@router.post("/{namespace:path}/{table_name}/excel")
+@router.post("/{namespace:path}/{table_name}/excel", dependencies=WRITE)
 async def ingest_excel(
     request: Request,
     namespace: str,
@@ -667,7 +671,7 @@ async def ingest_excel(
         raise
 
 
-@router.post("/bulk")
+@router.post("/bulk", dependencies=WRITE)
 async def bulk_import(
     files: list[UploadFile] = File(...),
     domain: str = Query(..., description="Domain name"),
@@ -798,7 +802,7 @@ async def bulk_import(
     return response
 
 
-@router.post("/bulk/merge")
+@router.post("/bulk/merge", dependencies=WRITE)
 async def bulk_merge_import(
     files: list[UploadFile] = File(...),
     domain: str = Query(..., description="Domain name"),
@@ -1018,7 +1022,7 @@ async def bulk_merge_import(
     return response
 
 
-@router.post("/bulk/preview")
+@router.post("/bulk/preview", dependencies=READ)
 async def bulk_preview(files: list[UploadFile] = File(...)):
     """Preview multiple files before bulk import."""
     previews = []
@@ -1056,7 +1060,7 @@ async def bulk_preview(files: list[UploadFile] = File(...)):
     return {"previews": previews}
 
 
-@router.post("/api/preview")
+@router.post("/api/preview", dependencies=READ)
 async def preview_api_endpoint(request: APIIngestPreviewRequest):
     """Preview data from an external API endpoint before ingesting."""
     try:
@@ -1117,7 +1121,7 @@ async def preview_api_endpoint(request: APIIngestPreviewRequest):
     }
 
 
-@router.post("/{namespace:path}/{table_name}/api")
+@router.post("/{namespace:path}/{table_name}/api", dependencies=WRITE)
 async def ingest_from_api(
     namespace: str,
     table_name: str,
@@ -1233,7 +1237,7 @@ async def _ingest_from_api_impl(
 # =============================================================================
 
 
-@router.get("/server/allowed-paths")
+@router.get("/server/allowed-paths", dependencies=READ)
 async def get_allowed_paths():
     """Get list of allowed paths for server-side file ingestion.
 
@@ -1246,7 +1250,7 @@ async def get_allowed_paths():
     }
 
 
-@router.post("/server/preview")
+@router.post("/server/preview", dependencies=WRITE)
 async def preview_server_source(request: ServerSourcePreviewRequest):
     """Preview data from a server-side source (file, directory, or API).
 
@@ -1334,7 +1338,7 @@ async def preview_server_source(request: ServerSourcePreviewRequest):
         raise HTTPException(status_code=500, detail=f"Preview failed: {str(e)}")
 
 
-@router.post("/server/{namespace:path}/{table_name}")
+@router.post("/server/{namespace:path}/{table_name}", dependencies=WRITE)
 async def ingest_from_server(
     namespace: str,
     table_name: str,

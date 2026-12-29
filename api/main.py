@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 
@@ -104,6 +104,8 @@ from api.routes import (
 from api.error_handlers import register_error_handlers
 from api.middleware.metrics import PrometheusMiddleware
 from api.middleware.auth import AuthMiddleware
+from api.middleware.permissions import require_access
+from models.auth import AccessLevel
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.timeout import TimeoutMiddleware
 from api.middleware.security_headers import SecurityHeadersMiddleware
@@ -267,14 +269,17 @@ app.mount("/mcp", FlagGatedMCPApp())
 
 
 # Catalog endpoints at root level (for UI compatibility)
-@app.get("/catalog/tree", tags=["Catalog"])
+CATALOG_READ = [Depends(require_access("catalog", AccessLevel.READER, log_first=True))]
+
+
+@app.get("/catalog/tree", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_catalog_tree():
     """Get full catalog hierarchy as a tree."""
     catalog = get_catalog()
     return {"tree": catalog.get_catalog_tree()}
 
 
-@app.get("/catalog/domain/{domain}", tags=["Catalog"])
+@app.get("/catalog/domain/{domain}", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_domain_info(domain: str):
     """Get information about a domain."""
     from fastapi import HTTPException
@@ -292,7 +297,7 @@ def get_domain_info(domain: str):
         raise HTTPException(status_code=500, detail="Failed to retrieve domain information")
 
 
-@app.get("/catalog/database/{domain}/{database}", tags=["Catalog"])
+@app.get("/catalog/database/{domain}/{database}", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_database_info(domain: str, database: str, include_snapshots: bool = False):
     """Get information about a database namespace.
 
@@ -313,7 +318,7 @@ def get_database_info(domain: str, database: str, include_snapshots: bool = Fals
         raise HTTPException(status_code=404, detail=f"Database not found: {domain}.{database}")
 
 
-@app.get("/catalog/table/{domain}/{database}/{table_name}", tags=["Catalog"])
+@app.get("/catalog/table/{domain}/{database}/{table_name}", tags=["Catalog"], dependencies=CATALOG_READ)
 def get_full_table_info(domain: str, database: str, table_name: str):
     """Get comprehensive table metadata."""
     from fastapi import HTTPException
