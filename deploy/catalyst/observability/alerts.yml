@@ -205,6 +205,8 @@ groups:
         expr: max(catalyst_compute_lake_key_unusable{reason="expired"}) > 0
         for: 15m
         labels:
+          # The aggregation drops it, and the shared Alertmanager routes on it.
+          namespace: catalyst
           severity: warning
         annotations:
           summary: "{{ $value }} running Foundry Runtime(s) cannot read the lake"
@@ -217,6 +219,7 @@ groups:
         expr: min by (secret) (catalyst_compute_tls_copy_expiry_timestamp_seconds) - time() < 14 * 86400
         for: 1h
         labels:
+          namespace: catalyst
           severity: warning
         annotations:
           summary: "Foundry Runtimes serve a certificate that expires soon or has expired ({{ $labels.secret }})"
