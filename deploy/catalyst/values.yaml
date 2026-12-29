@@ -314,6 +314,16 @@ observability:
     ruleGroups:
       - catalyst-db-backup
       - catalyst-foundry
+    # Email the warning and critical alerts labelled with this namespace, from
+    # the shared Alertmanager. Give the addresses at install time, not here. The
+    # password is read from an existing Secret in this namespace.
+    email:
+      enabled: false
+      to: ""
+      from: ""        # also the sign-in name
+      smarthost: smtp.gmail.com:587
+      existingSecret: catalyst-alert-email
+      passwordKey: password
     dashboards:
       enabled: true
       # Grafana folder per dashboard file name; others default to Foundry

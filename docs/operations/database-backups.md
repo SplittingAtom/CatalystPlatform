@@ -18,8 +18,12 @@ a table changed since then goes back to its older version, and cannot be read if
 deleted that version's files.
 
 **Alerts:** `DatabaseBackupStale` (no success for 26 hours) and `DatabaseBackupMissing`.
-The shared Prometheus evaluates them (chart value `observability.shared.ruleGroups`). On 2026-12-29 its
-Alertmanager had no receiver, so they show in the Alertmanager and Prometheus UIs and notify nobody.
+They are evaluated by the shared monitoring stack and sent by email, like every warning and
+critical alert labelled `namespace="catalyst"`. The route is
+`deploy/catalyst/templates/observability/shared-alert-email.yaml` (values
+`observability.shared.email`); on the cluster it is the AlertmanagerConfig `catalyst`, with the
+mail password in the Secret `catalyst-alert-email`. An alert rule that aggregates must set
+`namespace: catalyst` itself, or it reaches nobody.
 
 ## Set up
 
