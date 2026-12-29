@@ -140,9 +140,10 @@ serving:
   image:
     repository: localhost:30500/catalyst/api
     tag: latest
-    # Live digest (pinned 2026-12-27). When set it wins over tag; bump it
-    # together with the api/compute/scheduler-worker/duckdb-query manifests.
-    digest: sha256:e0f31d7d875ab2b9a3f3c50a58c94f959e4deb15b14f43bd50f26a69d84cb215
+    # Live digest of the control plane (pinned 2026-12-29, CAT-382). When set it
+    # wins over tag; bump it whenever `kubectl set image` changes the deployment,
+    # or the next Helm upgrade puts the old image back.
+    digest: sha256:8746ab52247d07bd0e733576b7561f68a3b2edf7ef0a820026746c7561f70f7a
   serviceName: serving
   port: 8000
   replicas: 1
@@ -308,6 +309,11 @@ observability:
   shared:
     enabled: false
     interval: 15s
+    # Groups of observability/alerts.yml published as a PrometheusRule. The rest
+    # are evaluated only by the in-chart Prometheus.
+    ruleGroups:
+      - catalyst-db-backup
+      - catalyst-foundry
     dashboards:
       enabled: true
       # Grafana folder per dashboard file name; others default to Foundry
