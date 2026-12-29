@@ -1,6 +1,8 @@
 # Event-Driven Agents — Reactions, Agent Runtimes & the Event Hub Console
 
-**Status:** Phases 1–3 shipped (live)
+**Status:** Frozen since CAT-385, being retired. New agents, sessions, runs, definitions and Reactions are
+refused (HTTP 410) and no Reaction fires; existing sessions and definitions can be read. Use Kaiju to build and
+run agents. `COMPUTE_AGENTS_FROZEN=0` on the `compute` deployment lifts the freeze.
 **Spec:** WS `0caa3c5e`
 **Last updated:** 2026-07-22
 

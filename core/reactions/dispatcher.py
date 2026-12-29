@@ -25,6 +25,7 @@ import socket
 from typing import Optional
 from uuid import UUID, uuid4
 
+from core.compute.agent_freeze import agents_frozen
 from core.reactions import guardrails
 from core.reactions.matcher import matches
 from core.reactions.renderer import render
@@ -118,6 +119,8 @@ class ReactionDispatcher:
         logger.info("Reaction dispatcher stopped")
 
     async def _cycle(self) -> None:
+        if agents_frozen():
+            return
         self._cycles += 1
         reactions = await asyncio.to_thread(self._reactions.list_armed)
         for r in reactions:

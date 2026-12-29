@@ -22,6 +22,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from core.compute.agent_freeze import refuse_new_agent_work
 from core.compute.agent_skills import enabled_skill_slugs
 from core.compute import agent_sessions as sess
 from core.compute import agent_approvals as approvals
@@ -411,7 +412,8 @@ async def ensure_agent_runtime(body: dict = Body(default={}),
     """Find-or-create the caller's conversational Agent pod for a Workspace
     (fc2ee8af D2: one pod per (user, workspace)). Idempotent: returns the
     existing live pod (any status — the next turn wakes it) or creates one
-    from the configured agent Container. Never wakes here."""
+    from the configured agent Container (refused by create_workspace while
+    agents are frozen, CAT-385). Never wakes here."""
     from api.routes.workspaces import create_workspace
     from core.compute.agent_pods import ensure_agent_runtime
     from models.compute import RuntimeType, WorkspaceCreate
@@ -479,7 +481,7 @@ def _require_running(ws):
         raise HTTPException(status_code=409, detail=f"agent is not running (status: {getattr(ws.status, 'value', ws.status)}); send a turn to wake it")
 
 
-@router.post("/{agent_id}/sessions", status_code=201)
+@router.post("/{agent_id}/sessions", status_code=201, dependencies=[Depends(refuse_new_agent_work)])
 async def create_session(agent_id: UUID, body: SessionCreateIn = Body(default=SessionCreateIn()),
                          user: CurrentUser = Depends(get_current_user),
                          _: None = Depends(require_workspaces_enabled)):
@@ -779,7 +781,7 @@ async def sync_skills(agent_id: UUID, user: CurrentUser = Depends(get_current_us
     return {"runtime_id": str(ws.id), **report.as_dict()}
 
 
-@router.post("/{agent_id}/sessions/{session_id}/turns")
+@router.post("/{agent_id}/sessions/{session_id}/turns", dependencies=[Depends(refuse_new_agent_work)])
 async def session_turn(agent_id: UUID, session_id: str, body: TurnIn, request: Request,
                        user: CurrentUser = Depends(get_current_user),
                        _: None = Depends(require_workspaces_enabled)):
@@ -1043,7 +1045,7 @@ class ForkIn(BaseModel):
     title: Optional[str] = Field(default=None, max_length=500)
 
 
-@router.post("/{agent_id}/sessions/{session_id}/fork", status_code=201)
+@router.post("/{agent_id}/sessions/{session_id}/fork", status_code=201, dependencies=[Depends(refuse_new_agent_work)])
 async def session_fork(agent_id: UUID, session_id: str, body: ForkIn = Body(default=ForkIn()),
                        user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
     """Fork in the record: a new session sharing ancestry up to a message. The pod
@@ -1152,14 +1154,14 @@ def _uuid_or_none(value) -> "UUID | None":
         return None
 
 
-@router.post("/{agent_id}/invoke")
+@router.post("/{agent_id}/invoke", dependencies=[Depends(refuse_new_agent_work)])
 async def invoke(agent_id: UUID, body: dict = Body(default={}),
                  user: CurrentUser = Depends(get_current_user),
                  _: None = Depends(require_workspaces_enabled)):
     return await _run(agent_id, "invoke", "/invoke", body, user)
 
 
-@router.post("/{agent_id}/chat")
+@router.post("/{agent_id}/chat", dependencies=[Depends(refuse_new_agent_work)])
 async def chat(agent_id: UUID, body: dict = Body(default={}),
                user: CurrentUser = Depends(get_current_user),
                _: None = Depends(require_workspaces_enabled)):
