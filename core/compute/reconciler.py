@@ -15,6 +15,9 @@ Runs inside the compute process as an ``asyncio`` task. Responsibilities:
 3. **Lake key renewal** — a running Runtime's lake key is kept from
    expiring; stop and delete revoke it (CAT-381).
 
+4. **Certificate copies** — each Runtime namespace holds a copy of the
+   wildcard certificates; a renewed original is copied again (CAT-407).
+
 The loop is cheap: ``list namespaces`` + ``count(*)`` on a tiny table +
 one GET per live workspace. Default interval is 60s; set
 ``COMPUTE_RECONCILE_INTERVAL_SECONDS=0`` to disable entirely.
@@ -34,9 +37,11 @@ from core.compute.k8s_client import K8sClient, get_k8s_client
 from core.compute.metrics import (
     observe_cluster_snapshot,
     observe_lake_keys,
+    observe_tls_copies,
     observe_workspace_counts,
 )
 from core.compute.provisioner import WorkspaceProvisioner
+from core.compute.tls_copies import refresh_tls_copies
 from core.compute.repository import ComputeRepository
 from models.compute import WorkspaceStatus
 
@@ -113,6 +118,18 @@ async def reconcile_once(
             logger.info("reconcile: renewed %d lake key(s)", renewed)
     except Exception as e:
         logger.warning("reconcile: lake key renewal failed: %s", e)
+        stats["errors"] += 1
+
+    # --- 0b. Certificate copies in the Runtime namespaces ---------------
+    try:
+        updated, failed = await refresh_tls_copies(k8s, settings)
+        stats["tls_copies_updated"] = updated
+        stats["errors"] += failed
+        if updated:
+            logger.info("reconcile: updated %d certificate copies", updated)
+    except Exception as e:
+        # Not the message: an API error can repeat the Secret.
+        logger.warning("reconcile: certificate copies: refresh failed: %s", type(e).__name__)
         stats["errors"] += 1
 
     # --- 1. Refresh per-workspace status --------------------------------
@@ -575,6 +592,7 @@ async def _loop(repository: ComputeRepository, interval_seconds: int) -> None:
             # On every replica, so one that stops being leader does not keep
             # reporting an old value.
             await asyncio.to_thread(observe_lake_keys, repository)
+            await observe_tls_copies(k8s)
         except asyncio.CancelledError:
             raise
         except Exception as e:

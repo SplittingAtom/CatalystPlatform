@@ -776,6 +776,40 @@ class K8sClient:
             else:
                 raise
 
+    async def list_tls_copies(self, source_namespace: str) -> list[Any]:
+        """Every certificate ``copy_secret`` made from ``source_namespace``."""
+        if self._settings.dry_run:
+            return []
+        await self.load()
+        found = await self._core().list_secret_for_all_namespaces(
+            label_selector=f"catalyst.io/tls-source={source_namespace}",
+            field_selector="type=kubernetes.io/tls",
+        )
+        return found.items
+
+    async def read_tls_secret(self, namespace: str, name: str) -> dict[str, str]:
+        """The data of a certificate Secret, still base64 encoded. Raises
+        ``ValueError`` while it holds no certificate or no key."""
+        await self.load()
+        data = (await self._core().read_namespaced_secret(name=name, namespace=namespace)).data or {}
+        if not data.get("tls.crt") or not data.get("tls.key"):
+            raise ValueError(f"{namespace}/{name} holds no certificate")
+        return data
+
+    async def replace_tls_copy(self, copy: Any, data: dict[str, str]) -> bool:
+        """Give a listed copy new data. False when it was deleted or changed
+        since it was listed (a delete or a start won); never creates it."""
+        copy.data = data
+        try:
+            await self._core().replace_namespaced_secret(
+                name=copy.metadata.name, namespace=copy.metadata.namespace, body=copy,
+            )
+        except ApiException as e:
+            if e.status in (404, 409):
+                return False
+            raise
+        return True
+
     # ------------------------------------------------------------------
     # Workspace workload
     # ------------------------------------------------------------------

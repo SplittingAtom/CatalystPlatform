@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 from prometheus_client import Counter, Gauge, Histogram
 
 if TYPE_CHECKING:
+    from core.compute.k8s_client import K8sClient
     from core.compute.repository import ComputeRepository
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,13 @@ LAKE_KEY_UNUSABLE = Gauge(
     "catalyst_compute_lake_key_unusable",
     "Running Runtimes whose lake key does not work, by reason",
     ["reason"],  # expired|revoked|missing
+    multiprocess_mode="mostrecent",
+)
+
+TLS_COPY_EXPIRY = Gauge(
+    "catalyst_compute_tls_copy_expiry_timestamp_seconds",
+    "When the first of the Runtimes' copies of a wildcard certificate expires",
+    ["secret"],
     multiprocess_mode="mostrecent",
 )
 
@@ -213,6 +221,20 @@ def observe_lake_keys(repository: "ComputeRepository") -> None:
         LAKE_KEY_UNUSABLE.labels(reason=reason).set(n)
 
 
+async def observe_tls_copies(k8s: "K8sClient") -> None:
+    """Refresh the gauge of the earliest certificate copy expiry."""
+    from core.compute.config import get_compute_settings
+    from core.compute.tls_copies import earliest_expiry
+
+    try:
+        expiry = await earliest_expiry(k8s, get_compute_settings())
+    except Exception as e:
+        logger.warning("observe_tls_copies skipped: %s", type(e).__name__)
+        return
+    for name, when in expiry.items():
+        TLS_COPY_EXPIRY.labels(secret=name).set(when)
+
+
 def observe_cluster_snapshot(workspace_pods: int) -> None:
     """Update the cluster-side workspace pod gauge."""
     WORKSPACE_PODS_GAUGE.set(max(workspace_pods, 0))
@@ -221,6 +243,8 @@ def observe_cluster_snapshot(workspace_pods: int) -> None:
 __all__ = [
     "LAKE_KEY_UNUSABLE",
     "observe_lake_keys",
+    "TLS_COPY_EXPIRY",
+    "observe_tls_copies",
     "BUILDS_TOTAL",
     "BUILD_DURATION_SECONDS",
     "QUOTA_REJECTIONS_TOTAL",
