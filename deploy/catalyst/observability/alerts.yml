@@ -173,3 +173,25 @@ groups:
         annotations:
           summary: "Valkey cache is down"
           description: "Valkey (Redis) cache server is unreachable."
+
+  - name: catalyst-db-backup
+    rules:
+      # CronJob db-backup (k8s/data/db-backup, CAT-374) succeeds once a day.
+      - alert: DatabaseBackupStale
+        expr: time() - kube_cronjob_status_last_successful_time{namespace="catalyst", cronjob="db-backup"} > 26 * 3600
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The databases have not been backed up for more than 26 hours"
+          description: "See docs/operations/database-backups.md. Last success: {{ $value | humanizeDuration }} ago."
+
+      # Also when it was never created, or has not succeeded once.
+      - alert: DatabaseBackupMissing
+        expr: absent(kube_cronjob_status_last_successful_time{namespace="catalyst", cronjob="db-backup"})
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "No successful database backup is known"
+          description: "CronJob catalyst/db-backup does not exist or has never succeeded. See docs/operations/database-backups.md."
