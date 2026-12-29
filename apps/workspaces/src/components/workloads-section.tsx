@@ -5,7 +5,7 @@ import { usePolling } from "@/lib/use-polling";
 import { Plus, Cpu, FileText, X, RefreshCw, Database, Braces, Lock } from "lucide-react";
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
 import { AgentConsoleModal } from "@/components/agent-console-modal";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useConfirm, useToast } from "@catalyst/ui";
 import {
   connectUrl, deleteWorkload, getContainers, getInjectedEnv, getServedModels,
   getWorkloadQuota, getWorkloads, getLakeSchema, getLakeTables,
@@ -234,6 +234,7 @@ export function WorkloadsSection({ owner, repo, onError }:
   const [envFor, setEnvFor] = useState<Workload | null>(null);
   const [metricsFor, setMetricsFor] = useState<Workload | null>(null);
   const [manageFor, setManageFor] = useState<Workload | null>(null);
+  const confirm = useConfirm();
   const toast = useToast();
 
   const share = async (id: string) => {
@@ -278,8 +279,12 @@ export function WorkloadsSection({ owner, repo, onError }:
     const warning = dirty > 0
       ? `${dirty} uncommitted change${dirty === 1 ? "" : "s"} on its volume will be LOST. `
       : "Uncommitted changes on its volume will be lost. ";
-    if (!window.confirm(
-      `Delete Workload "${w.name}"?\n\n${warning}Commit and push first if you want to keep them.`)) return;
+    if (!(await confirm({
+      title: `Delete Workload "${w.name}"?`,
+      description: `${warning}Commit and push first if you want to keep them.`,
+      confirmLabel: "Delete Workload",
+      destructive: true,
+    }))) return;
     try { await deleteWorkload(owner, repo, w.id); toast.success("Workload deleted"); load(); }
     catch (e) { const m = (e as Error).message; onError(m); toast.error(m); }
   };

@@ -9,7 +9,7 @@ import {
   ArrowRight, Bot, Eye, FlaskConical, Plus, Power, PowerOff,
   Radio, Send, Trash2, Workflow, X, Filter,
 } from "lucide-react";
-import { Card, CardAction, CardContent, CardHeader, CardTitle, DIALOG_OVERLAY, EmptyState, StatusDot, useToast } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, DIALOG_OVERLAY, EmptyState, StatusDot, useConfirm, useToast } from "@catalyst/ui";
 import type { StatusDotStatus } from "@catalyst/ui";
 import {
   armReaction, createReaction, deleteReaction, disarmReaction, dryRunReaction,
@@ -144,6 +144,7 @@ function buildPayload(f: FormState): ReactionCreate {
 
 export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate | null; onSeedConsumed: () => void }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const [reactions, setReactions] = useState<Reaction[] | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
@@ -192,6 +193,16 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
     catch (e) { toast.error((e as Error).message); }
   }, [toast, load]);
 
+  const onDelete = async (id: string) => {
+    const name = reactions?.find((r) => r.id === id)?.name;
+    if (!(await confirm({
+      title: name ? `Delete reaction "${name}"?` : "Delete this reaction?",
+      confirmLabel: "Delete reaction",
+      destructive: true,
+    }))) return;
+    act(deleteReaction(id), "Deleted");
+  };
+
   const save = async () => {
     if (!form.name.trim()) { toast.error("Name is required"); return; }
     setSaving(true);
@@ -239,7 +250,7 @@ export function ReactionCanvas({ seed, onSeedConsumed }: { seed: ReactionCreate 
         onNew={startNew}
         onArm={(id) => act(armReaction(id), "Armed")}
         onDisarm={(id) => act(disarmReaction(id), "Disarmed")}
-        onDelete={(id) => { if (window.confirm("Delete this reaction?")) act(deleteReaction(id), "Deleted"); }}
+        onDelete={onDelete}
       />
 
       <div className="space-y-4">

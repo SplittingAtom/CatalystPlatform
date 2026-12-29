@@ -6,8 +6,9 @@ import {
   Settings as SettingsIcon,
 } from "lucide-react";
 import {
-  Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle,
+  Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, usePrompt,
 } from "@catalyst/ui";
+import { NEW_WORKSPACE_PROMPT, newProjectPrompt } from "@/lib/names";
 import { SettingsDialog } from "@/components/settings-dialog";
 import {
   createProject, createWorkspace, getAllWorkloads, getProjects, getWorkspaces,
@@ -27,6 +28,7 @@ function projectTag(owner: string, repo: string): string {
  * aggregate resources, and inline actions (Open, New Project, Settings).
  */
 export function WorkspaceTiles({ onAuthError }: { onAuthError: () => void }) {
+  const prompt = usePrompt();
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
   const [instances, setWorkloads] = useState<Workload[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +47,7 @@ export function WorkspaceTiles({ onAuthError }: { onAuthError: () => void }) {
   useEffect(load, [load]);
 
   const onCreate = async () => {
-    const name = window.prompt("New workspace name (lowercase, letters/numbers/-):");
+    const name = await prompt(NEW_WORKSPACE_PROMPT);
     if (!name) return;
     setCreating(true);
     setError(null);
@@ -109,6 +111,7 @@ export function WorkspaceTiles({ onAuthError }: { onAuthError: () => void }) {
 function WorkspaceTile({ name, instances, onError, onChanged }: {
   name: string; instances: Workload[]; onError: (m: string) => void; onChanged: () => void;
 }) {
+  const prompt = usePrompt();
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -126,7 +129,7 @@ function WorkspaceTile({ name, instances, onError, onChanged }: {
   const totGb = mine.reduce((s, i) => s + (i.storageGb || 0), 0);
 
   const onNewProject = async () => {
-    const proj = window.prompt(`New project in "${name}":`);
+    const proj = await prompt(newProjectPrompt(name));
     if (!proj) return;
     try { await createProject(name, proj); loadProjects(); onChanged(); }
     catch (e) { onError((e as Error).message); }

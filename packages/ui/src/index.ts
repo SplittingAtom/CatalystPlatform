@@ -24,6 +24,27 @@ export { ThemeToggle, readTheme, applyTheme, type CatalystTheme } from "./theme-
 export { Sparkline, type SparklineProps } from "./sparkline";
 export { ToastProvider, useToast } from "./toast";
 export {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogTrigger,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogTitle,
+  DialogTrigger,
+} from "./dialog";
+export {
+  ConfirmProvider,
+  useConfirm,
+  usePrompt,
+  type ConfirmFn,
+  type ConfirmOptions,
+  type PromptFn,
+  type PromptOptions,
+} from "./confirm";
+export {
   CodeEditor,
   resolveEditorTheme,
   type CodeEditorProps,

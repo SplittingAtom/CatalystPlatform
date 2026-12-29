@@ -97,3 +97,12 @@ describe("Foundry uses the shared Catalyst surfaces", () => {
     expect(stale).toEqual([]);
   });
 });
+
+describe("Foundry uses the shared dialogs (CAT-380)", () => {
+  test("no window.confirm / prompt / alert (use useConfirm / usePrompt / useToast)", () => {
+    const hits = sourceFiles(SRC).flatMap((abs) =>
+      [...readFileSync(abs, "utf8").matchAll(/\b(?:window|globalThis)\.(?:confirm|prompt|alert)\s*\(/g)]
+        .map((m) => `${path.relative(SRC, abs)}: ${m[0]}`));
+    expect(hits).toEqual([]);
+  });
+});

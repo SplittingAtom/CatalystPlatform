@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowUpCircle, Rocket, X } from "lucide-react";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, EmptyState, cn, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, EmptyState, cn, useConfirm, useToast } from "@catalyst/ui";
 import {
   deleteServedModel, getServedModel, promoteDeployment,
   type ServedModel, type ServingVersion,
@@ -27,6 +27,7 @@ export function ModelsGrid({ owner, repo, models, onRefresh, onDeploy, onError }
 }) {
   const router = useRouter();
   const toast = useToast();
+  const confirm = useConfirm();
   const [promoteFor, setPromoteFor] = useState<ServedModel | null>(null);
 
   const open = (m: ServedModel) =>
@@ -36,7 +37,12 @@ export function ModelsGrid({ owner, repo, models, onRefresh, onDeploy, onError }
     const warning = m.deployment
       ? "Its deployment is still live — the platform will refuse until the deployment is deleted (from the model page)."
       : "Registered versions and history will be removed.";
-    if (!window.confirm(`Delete Deployed Model "${m.name}"?\n\n${warning}`)) return;
+    if (!(await confirm({
+      title: `Delete Deployed Model "${m.name}"?`,
+      description: warning,
+      confirmLabel: "Delete model",
+      destructive: true,
+    }))) return;
     try {
       await deleteServedModel(owner, repo, m.slug);
       toast.success("Model deleted");

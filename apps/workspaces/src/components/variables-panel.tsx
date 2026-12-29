@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, KeyRound, Layers, Lock, Pencil, Plus, Save, Trash2, X } from "lucide-react";
-import { Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useToast } from "@catalyst/ui";
+import { Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useConfirm, useToast } from "@catalyst/ui";
 import {
   createEnvVar, deleteEnvVar, getEffectiveEnv, getEnvVars, updateEnvVar,
   type EffectiveEnvSet, type EnvScopeLevel, type EnvSource, type EnvVar, type EnvVarType,
@@ -47,6 +47,7 @@ function TypeBadge({ type }: { type: EnvVarType | "system-managed" }) {
 export function VariablesPanel({ level, scopeRef, collapsible = false }:
   { level: EnvScopeLevel; scopeRef?: string; collapsible?: boolean }) {
   const toast = useToast();
+  const confirm = useConfirm();
   const projectRef = level === "project" ? scopeRef : undefined;
   const [expanded, setExpanded] = usePersistentState<boolean>(
     collapsible ? `foundry.variables.expanded.${level}:${scopeRef ?? ""}` : null,
@@ -154,7 +155,12 @@ export function VariablesPanel({ level, scopeRef, collapsible = false }:
   };
 
   const onDelete = async (row: EnvVar) => {
-    if (!window.confirm(`Delete variable "${row.key}"?\n\nThis can't be undone.`)) return;
+    if (!(await confirm({
+      title: `Delete variable "${row.key}"?`,
+      description: "This can't be undone.",
+      confirmLabel: "Delete variable",
+      destructive: true,
+    }))) return;
     try {
       await deleteEnvVar(row.id);
       toast.success("Variable deleted");

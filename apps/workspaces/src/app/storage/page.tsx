@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Clock, Database, FolderGit2, GitCommit, HardDrive, Lock, LockOpen, Server, SquareTerminal, Trash2, Users } from "lucide-react";
 import {
-  Card, CardAction, CardContent, CardHeader, CardTitle, Tile, useToast,
+  Card, CardAction, CardContent, CardHeader, CardTitle, Tile, useConfirm, usePrompt, useToast,
 } from "@catalyst/ui";
 import { SettingsShell } from "@/components/settings-nav";
 import { SettingsBackLink } from "@/components/settings-back-link";
@@ -49,6 +49,8 @@ export default function StoragePage() {
   const [busyNs, setBusyNs] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState<Volume | null>(null);
   const toast = useToast();
+  const confirm = useConfirm();
+  const prompt = usePrompt();
 
   const load = useCallback(() => {
     getVolumes().then(setVols).catch((e) => toast.error((e as Error).message));
@@ -66,7 +68,12 @@ export default function StoragePage() {
   const userRows = [...byUser.entries()].sort((a, b) => b[1] - a[1]);
 
   const onDelete = async (v: Volume) => {
-    if (!window.confirm(`Delete the volume for "${v.instance}"?\n\nThe data is permanently removed.`)) return;
+    if (!(await confirm({
+      title: `Delete the volume for "${v.instance}"?`,
+      description: "The data is permanently removed.",
+      confirmLabel: "Delete volume",
+      destructive: true,
+    }))) return;
     setBusyNs(v.namespace);
     try { await deleteVolume(v.namespace); toast.success("Volume deleted"); load(); }
     catch (e) { toast.error((e as Error).message); }
@@ -74,7 +81,14 @@ export default function StoragePage() {
   };
 
   const onCommit = async (v: Volume) => {
-    const message = window.prompt("Commit message:", "checkpoint from Catalyst Foundry");
+    const message = await prompt({
+      title: `Commit and push "${v.instance}"`,
+      label: "Commit message",
+      defaultValue: "checkpoint from Catalyst Foundry",
+      confirmLabel: "Commit and push",
+      // compute cuts the message at 200 characters
+      validate: (m) => (m.length > 200 ? "Use at most 200 characters." : null),
+    });
     if (message === null) return;
     setBusyNs(v.namespace);
     try {
@@ -97,7 +111,12 @@ export default function StoragePage() {
 
   const onPurgeAll = async () => {
     const n = (vols ?? []).filter((v) => v.orphaned && !v.locked).length;
-    if (!window.confirm(`Clear all ${n} orphaned volume(s)?\n\nData is permanently removed. Pinned volumes are skipped.`)) return;
+    if (!(await confirm({
+      title: `Clear ${n} orphaned volume${n === 1 ? "" : "s"}?`,
+      description: "Data is permanently removed. Pinned volumes are skipped.",
+      confirmLabel: `Clear ${n} volume${n === 1 ? "" : "s"}`,
+      destructive: true,
+    }))) return;
     setBusyNs("__all__");
     try {
       const r = await purgeOrphanedVolumes();

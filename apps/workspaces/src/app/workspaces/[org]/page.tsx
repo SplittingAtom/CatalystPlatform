@@ -6,7 +6,7 @@ import {
   Settings as SettingsIcon,
 } from "lucide-react";
 import {
-  Card, CardContent, CardHeader, CardTitle, useToast,
+  Card, CardContent, CardHeader, CardTitle, usePrompt, useToast,
 } from "@catalyst/ui";
 import { AppNav } from "@/components/app-nav";
 import { RailSection, RailStat } from "@/components/left-rail";
@@ -18,6 +18,7 @@ import {
   createProject, getAllWorkloads, getProjects,
   type Project,
 } from "@/lib/api";
+import { newProjectPrompt } from "@/lib/names";
 import { toWorkloads, type Workload } from "@/lib/workload";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
@@ -28,6 +29,7 @@ function projectTag(owner: string, repo: string): string {
 export default function WorkspacePage({ params }: { params: Promise<{ org: string }> }) {
   const { org } = use(params);
   const toast = useToast();
+  const prompt = usePrompt();
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [instances, setWorkloads] = useState<Workload[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -45,7 +47,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
   const totMem = mine.reduce((s, i) => s + (i.memoryMb || 0), 0);
 
   const onNewProject = async () => {
-    const name = window.prompt(`New project in "${org}":`);
+    const name = await prompt(newProjectPrompt(org));
     if (!name) return;
     try { await createProject(org, name); toast.success("Project created"); load(); }
     catch (e) { toast.error((e as Error).message); }

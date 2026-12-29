@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { X, UserPlus, Trash2, Settings } from "lucide-react";
-import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, useToast } from "@catalyst/ui";
+import { DIALOG_OVERLAY, DIALOG_SURFACE, cn, useConfirm, useToast } from "@catalyst/ui";
 import {
   addCollaborator, addMember, deleteWorkspace, getCatalystUsers, getCollaborators, getMembers,
   removeCollaborator, removeMember, type CatalystUser,
@@ -24,6 +24,7 @@ export function SettingsDialog({ org, repo, onClose }:
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+  const confirm = useConfirm();
 
   const load = useCallback(() => {
     setError(null);
@@ -119,9 +120,12 @@ export function SettingsDialog({ org, repo, onClose }:
               <p className="text-xs uppercase tracking-wide text-status-error mb-2">Danger zone</p>
               <button
                 onClick={async () => {
-                  const cascade = window.confirm(
-                    `Delete workspace "${org}"?\n\nOK = delete it AND all its projects + Runtimes.\nCancel to abort.`);
-                  if (!cascade) return;
+                  if (!(await confirm({
+                    title: `Delete workspace "${org}"?`,
+                    description: "All its projects and Runtimes are deleted with it. This can't be undone.",
+                    confirmLabel: "Delete workspace and contents",
+                    destructive: true,
+                  }))) return;
                   try { await deleteWorkspace(org, true); toast.success("Workspace deleted"); window.location.href = "/"; }
                   catch (e) { const m = (e as Error).message; setError(m); toast.error(m); }
                 }}

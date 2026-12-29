@@ -20,7 +20,9 @@ Spec: Hadron WS "Design System — Tokens & Theming Across the Catalyst Family"
 | `EmptyState` | Icon/title/description/action empty placeholder. |
 | `StatusDot` | Semantic status indicator (`success/warning/error/info/neutral`, optional pulse) using the `status.*` tokens. |
 | `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter` | The Catalyst panel surface (shadcn Card, Rehoboam hover-glow). Use for every tile, panel and pane in both apps; Catalyst's `@/components/ui/card` re-exports these. `CARD_HOVER` is the hover class string for custom surfaces. |
-| `DIALOG_OVERLAY`, `DIALOG_SURFACE` | Class strings for hand-built modals, matching Catalyst's Radix `DialogOverlay` / `DialogContent` (blurred backdrop; card surface with a static glow, no hover). Compose with `cn()`. |
+| `Dialog`, `AlertDialog` and their parts (`DialogContent`, `AlertDialogContent`, `DialogTitle`, `DialogDescription`, `DialogFooter`, `DialogClose`) | Accessible dialogs on [Base UI](https://base-ui.com): focus trap, Escape, focus return, enter and exit transitions. Use these for new modals. |
+| `ConfirmProvider`, `useConfirm`, `usePrompt` | Promise-based, themed replacements for `window.confirm` / `window.prompt`. Mount the provider once at the app root. |
+| `DIALOG_OVERLAY`, `DIALOG_SURFACE` | Class strings for the remaining hand-built modals (prefer `Dialog`), matching Catalyst's Radix `DialogOverlay` / `DialogContent` (blurred backdrop; card surface with a static glow, no hover). Compose with `cn()`. |
 | `Tile` | Metric tile chrome for dashboards and landing-page cluster tiles (Card surface and hover, tighter padding). |
 | `DataTable` | Lightweight typed table (columns/rows/rowKey, optional row click and empty slot). |
 | `cn` | clsx + tailwind-merge class combiner. |
@@ -43,10 +45,10 @@ This is a **source package** — no build step. Consumers must:
 ## Development
 
 ```bash
-npm test --workspace @catalyst/ui        # vitest (renderToStaticMarkup, no jsdom)
+npm test --workspace @catalyst/ui        # vitest (renderToStaticMarkup; jsdom only for dialog behaviour)
 npm run typecheck --workspace @catalyst/ui
 ```
 
-Keep components presentational and dependency-light (no icon library, no
-Radix here — apps own their interactive/shadcn components; this package owns
-the shared identity).
+Keep components dependency-light: no icon library and no Radix here. Base UI is
+the one primitive library in this package; apps import the wrappers above, not
+`@base-ui/react`. The Data Lake app keeps its own Radix/shadcn components.
