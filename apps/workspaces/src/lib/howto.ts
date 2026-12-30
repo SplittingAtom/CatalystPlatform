@@ -556,19 +556,6 @@ ssh refuses.`,
 **Rename/delete:** project rename & delete live on the Project page header; workspace delete (with cascade confirmation) is in workspace Settings.`,
   },
   {
-    slug: "n8n-automations",
-    title: "Build n8n automations on Catalyst",
-    body: `# Build n8n automations on Catalyst
-
-The n8n runtime is pre-wired for the lake:
-
-- HTTP Request nodes can use \`{{ $env.CATALYST_API_URL }}\` and \`{{ $env.CATALYST_API_KEY }}\` directly.
-- A **Catalyst API** Header-Auth credential is imported at start.
-- Every \`workflows/*.json\` in the project repo is **auto-imported** when the container starts — keep workflows in git (an \`id\` is derived from the filename if missing).
-
-Flow: provision an n8n container → open it → your repo workflows are already listed → run or extend them → export changed workflows back into \`workflows/\` and commit (Storage → Commit & push works too).`,
-  },
-  {
     slug: "for-agents",
     title: "For agents building in Foundry",
     body: `# For agents building in Foundry
