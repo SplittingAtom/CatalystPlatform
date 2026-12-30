@@ -144,6 +144,19 @@ def _application(world, tables):
     return ws
 
 
+@pytest.mark.parametrize("limits", [{"tables": ["c.n.t"]}, {"deploy_project": "acme/demo"}])
+def test_an_application_key_cannot_become_a_personal_key(world, limits):
+    secret, key_id = world.keys.create_instance_key(world.owner, "workspace-lake-r", **limits)
+    with pytest.raises(ValueError, match="cannot be rotated"):
+        world.keys.rotate_key(key_id, world.owner)
+    assert world.keys.validate_app_key(secret) is not None
+    # Even a personal secret on a limited row is refused.
+    personal, other = world.keys.create_instance_key(world.owner, "workspace-lake-p")
+    assert world.keys.validate_personal_key(personal) is not None
+    world.cur.execute("UPDATE public.user_api_keys SET table_scope = '{c.n.t}' WHERE id = %s", (str(other),))
+    assert world.keys.validate_personal_key(personal) is None
+
+
 def test_application_key_carries_its_tables_and_is_not_a_personal_key(world):
     secret, key_id = world.keys.create_instance_key(world.owner, "workspace-lake-a", tables=["c.n.T"])
     found = world.keys.validate_app_key(secret)

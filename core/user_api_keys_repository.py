@@ -233,6 +233,8 @@ class UserApiKeysRepository(BaseRepository):
                        last_used_at, expires_at, created_at, updated_at
                 FROM public.user_api_keys
                 WHERE key_prefix = %s
+                  -- a limited (application) key never counts as a personal one
+                  AND table_scope IS NULL AND deploy_project IS NULL
                 """,
                 (prefix,),
             )
@@ -365,13 +367,15 @@ class UserApiKeysRepository(BaseRepository):
                 UPDATE public.user_api_keys
                 SET key_prefix = %s, key_hash = %s, updated_at = NOW()
                 WHERE id = %s AND user_id = %s
+                  -- rotating makes a personal key: it would drop an application's limits
+                  AND table_scope IS NULL AND deploy_project IS NULL
                 RETURNING updated_at
                 """,
                 (key_prefix, key_hash, str(key_id), str(user_id)),
             )
             row = cursor.fetchone()
             if not row:
-                return None
+                raise ValueError("An application's key cannot be rotated. Restart the application to get a new one.")
 
             self._log_audit(
                 cursor,

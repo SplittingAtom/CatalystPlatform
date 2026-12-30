@@ -8,7 +8,8 @@
 -- compute_workspaces.lake_tables: what the application declared in foundry.yaml.
 --   NULL: still runs with its owner's key (created before CAT-384). '{}': declared nothing, holds no lake key.
 --
--- Apply BEFORE rolling out the compute image, which selects lake_tables:
+-- Apply BEFORE rolling out ANY deployment on the api image (api, compute, serving,
+-- scheduler-worker, duckdb-query): they select lake_tables and write the key columns.
 --   psql -U supabase -d supabase < docker/supabase/migrations/add_app_lake_keys.sql
 --
 -- Idempotent and additive; the previous image ignores the columns.

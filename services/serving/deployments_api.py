@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+from contextlib import asynccontextmanager
 from typing import Optional
 from uuid import UUID
 
@@ -87,19 +88,36 @@ async def _compute_credential(request: Request, user: CurrentUser) -> "tuple[str
             expires_in_hours=_DEPLOY_CREDENTIAL_HOURS))
 
 
+async def _revoke(key_id: Optional[UUID]) -> None:
+    if key_id is None:
+        return
+    from config.settings import get_app_db_uri
+    from core.user_api_keys_repository import UserApiKeysRepository
+
+    try:
+        await asyncio.to_thread(
+            lambda: UserApiKeysRepository(get_app_db_uri()).deactivate_key_by_id(key_id))
+    except Exception as e:  # it still expires by itself
+        logger.error("could not revoke deploy key %s: %s", key_id, type(e).__name__)
+
+
+@asynccontextmanager
+async def _revoke_on_error(key_id: Optional[UUID]):
+    """Covers the steps between making the temporary key and handing it to the
+    deployment, which revokes it itself. The key is made before those steps so
+    that failing to make it never leaves a deployment recorded but not started."""
+    try:
+        yield
+    except BaseException:
+        await _revoke(key_id)
+        raise
+
+
 async def _then_revoke(coro, key_id: Optional[UUID]) -> None:
     try:
         await coro
     finally:
-        if key_id is not None:
-            from config.settings import get_app_db_uri
-            from core.user_api_keys_repository import UserApiKeysRepository
-
-            try:
-                await asyncio.to_thread(
-                    lambda: UserApiKeysRepository(get_app_db_uri()).deactivate_key_by_id(key_id))
-            except Exception as e:  # it still expires by itself
-                logger.error("could not revoke deploy key %s: %s", key_id, type(e).__name__)
+        await _revoke(key_id)
 
 
 def _deployment_or_404(state, model: dict) -> dict:
@@ -183,20 +201,21 @@ async def create_deployment(
         raise HTTPException(status_code=429, detail=str(e))
 
     credential, temporary_key = await _compute_credential(request, user)
-    deployment = state.deployments.create_deployment(
-        model_id=str(model["id"]), auth_mode=body.auth_mode,
-        resource_profile=body.resource_profile, created_by=str(user.id))
-    history = state.deployments.history_start(
-        deployment_id=str(deployment["id"]), version_id=str(version["id"]),
-        version=version["version"], action="deploy", actor=str(user.id))
-    publish_serving_event(
-        "serving.deployment.created", str(deployment["id"]),
-        {"workspace": workspace, "project": project, "model": slug,
-         "version": version["version"], "auth_mode": body.auth_mode},
-        actor_id=str(user.id), actor_name=user.email)
-    _spawn_watch(state, _then_revoke(state.orchestrator.run_deploy(
-        model=model, version=version, deployment=deployment, history=history,
-        jwt=credential, actor=str(user.id)), temporary_key))
+    async with _revoke_on_error(temporary_key):
+        deployment = state.deployments.create_deployment(
+            model_id=str(model["id"]), auth_mode=body.auth_mode,
+            resource_profile=body.resource_profile, created_by=str(user.id))
+        history = state.deployments.history_start(
+            deployment_id=str(deployment["id"]), version_id=str(version["id"]),
+            version=version["version"], action="deploy", actor=str(user.id))
+        publish_serving_event(
+            "serving.deployment.created", str(deployment["id"]),
+            {"workspace": workspace, "project": project, "model": slug,
+             "version": version["version"], "auth_mode": body.auth_mode},
+            actor_id=str(user.id), actor_name=user.email)
+        _spawn_watch(state, _then_revoke(state.orchestrator.run_deploy(
+            model=model, version=version, deployment=deployment, history=history,
+            jwt=credential, actor=str(user.id)), temporary_key))
     return deployment
 
 
@@ -249,17 +268,18 @@ async def _promote_impl(request, workspace, project, slug, version_number,
             detail=f"a {deployment['status']} operation is already in flight")
     version = _resolve_version(state, model, version_number)
     credential, temporary_key = await _compute_credential(request, user)
-    previous_runtime = deployment.get("runtime_id")
-    updated = state.deployments.set_status(
-        str(deployment["id"]), status="promoting",
-        status_message=f"{action} to v{version['version']} in progress")
-    history = state.deployments.history_start(
-        deployment_id=str(deployment["id"]), version_id=str(version["id"]),
-        version=version["version"], action=action, actor=str(user.id))
-    _spawn_watch(state, _then_revoke(state.orchestrator.run_deploy(
-        model=model, version=version, deployment=deployment, history=history,
-        jwt=credential, actor=str(user.id), action=action,
-        previous_runtime_id=previous_runtime), temporary_key))
+    async with _revoke_on_error(temporary_key):
+        previous_runtime = deployment.get("runtime_id")
+        updated = state.deployments.set_status(
+            str(deployment["id"]), status="promoting",
+            status_message=f"{action} to v{version['version']} in progress")
+        history = state.deployments.history_start(
+            deployment_id=str(deployment["id"]), version_id=str(version["id"]),
+            version=version["version"], action=action, actor=str(user.id))
+        _spawn_watch(state, _then_revoke(state.orchestrator.run_deploy(
+            model=model, version=version, deployment=deployment, history=history,
+            jwt=credential, actor=str(user.id), action=action,
+            previous_runtime_id=previous_runtime), temporary_key))
     return updated
 
 

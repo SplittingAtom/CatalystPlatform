@@ -248,6 +248,42 @@ def test_serving_uses_a_temporary_key_for_compute_and_revokes_it(monkeypatch, fa
     store.deactivate_key_by_id.assert_called_once_with(key_id)
 
 
+@pytest.mark.parametrize("step", ["create_deployment", "history_start", "set_status"])
+def test_temporary_key_is_revoked_when_the_deployment_cannot_be_recorded(monkeypatch, step):
+    import services.serving.deployments_api as deploy
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    key_id, revoked = uuid4(), []
+
+    async def credential(request, user):
+        return "pk_live_temporary", key_id
+
+    async def revoke(key):
+        revoked.append(key)
+
+    monkeypatch.setattr(deploy, "_require_access", nothing)
+    monkeypatch.setattr(deploy, "_model_or_404", lambda *a: {"id": "m"})
+    monkeypatch.setattr(deploy, "_resolve_version", lambda *a: {"id": "v", "version": 1})
+    monkeypatch.setattr(deploy, "_compute_credential", credential)
+    monkeypatch.setattr(deploy, "_revoke", revoke)
+    monkeypatch.setattr(deploy, "publish_serving_event", MagicMock())
+    state = MagicMock()
+    monkeypatch.setattr(deploy, "_state", lambda request: state)
+    getattr(state.deployments, step).side_effect = RuntimeError("database is down")
+    if step == "set_status":
+        state.deployments.get_by_model.return_value = {"id": "d", "status": "healthy"}
+        call = deploy._promote_impl(None, "acme", "demo", "m", 1, _user(), action="promote")
+    else:
+        state.deployments.get_by_model.return_value = None
+        call = deploy.create_deployment(None, "acme", "demo", "m", deploy.DeploymentCreate(), _user())
+    with pytest.raises(RuntimeError):
+        asyncio.run(call)
+    assert revoked == [key_id]
+    state.orchestrator.run_deploy.assert_not_called()
+
+
 def test_other_callers_keep_their_own_credential():
     import services.serving.deployments_api as deploy
 
