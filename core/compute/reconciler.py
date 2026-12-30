@@ -43,6 +43,7 @@ from core.compute.metrics import (
 from core.compute.provisioner import WorkspaceProvisioner
 from core.compute.tls_copies import refresh_tls_copies
 from core.compute.repository import ComputeRepository
+from core.compute.retained import is_deleted
 from models.compute import WorkspaceStatus
 
 # Placeholder UUID used when we call user-scoped list helpers with
@@ -360,8 +361,9 @@ async def reconcile_once(
                 stats["errors"] += 1
 
     # --- 1b. Orphaned-volume reaper -------------------------------------
-    # Destroyed runtimes RETAIN their volume (status terminated/error, PVC kept)
-    # for a grace window so it can be inspected/recovered. Hard-delete the whole
+    # Deleted Runtimes RETAIN their volume for a grace window so it can be
+    # inspected/recovered. One that is only failing is never purged (CAT-416).
+    # Hard-delete the whole
     # namespace (PVC + Longhorn volume) and the DB row once terminated_at is older
     # than orphan_retention_hours. Locked rows are exempt (pin/keep). 0 disables.
     try:
@@ -377,8 +379,7 @@ async def reconcile_once(
             logger.debug("reaper: orphan list failed: %s", e)
             orphans = []
         for w in orphans:
-            st = str(getattr(w.status, "value", w.status))
-            if st not in ("terminated", "error") or getattr(w, "locked", False):
+            if not is_deleted(w) or getattr(w, "locked", False):
                 continue
             ta = w.terminated_at or w.updated_at
             if ta is not None and ta.tzinfo is None:

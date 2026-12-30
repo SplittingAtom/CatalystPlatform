@@ -7,6 +7,7 @@ as an un-clearable orphaned record. Also pins the owner/admin + attached-volume
 guards. Minimal app with dependency overrides; no DB / k8s.
 """
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -38,9 +39,10 @@ class FakeK8s:
         self.deleted_namespaces.append(namespace)
 
 
-def _ws(*, status="terminated", owner_id=None, namespace="catalyst-ws-abc123"):
+def _ws(*, status="terminated", owner_id=None, namespace="catalyst-ws-abc123",
+        terminated_at=None):
     return SimpleNamespace(
-        id=uuid4(), namespace=namespace, status=status,
+        id=uuid4(), namespace=namespace, status=status, terminated_at=terminated_at,
         owner_id=owner_id or uuid4(),
     )
 
@@ -77,7 +79,7 @@ def test_delete_purges_row_and_namespace(monkeypatch):
 
 def test_delete_owner_allowed(monkeypatch):
     owner = uuid4()
-    ws = _ws(status="error", owner_id=owner)
+    ws = _ws(status="error", owner_id=owner, terminated_at=datetime.now(timezone.utc))
     repo, k8s = FakeRepo([ws]), FakeK8s()
     client = _client(_user(user_id=owner), repo, k8s, monkeypatch)
 
@@ -109,9 +111,11 @@ def test_delete_not_owner_403(monkeypatch):
     assert repo.deleted_rows == []  # nothing purged when forbidden
 
 
-def test_delete_live_volume_409_not_purged(monkeypatch):
-    """A volume attached to a live (ready) instance must never be purged."""
-    ws = _ws(status="ready")
+@pytest.mark.parametrize("status", ["ready", "error"])
+def test_delete_live_volume_409_not_purged(monkeypatch, status):
+    """The volume of a Runtime nobody deleted must never be purged, also when
+    the Runtime is failing (CAT-416)."""
+    ws = _ws(status=status)
     repo, k8s = FakeRepo([ws]), FakeK8s()
     client = _client(_user(is_super_admin=True), repo, k8s, monkeypatch)
 
