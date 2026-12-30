@@ -519,6 +519,7 @@ All data endpoints return JSON with columnar data:
 | [docs/personal-api-keys.md](docs/personal-api-keys.md) | Self-service API keys for automation |
 | [docs/sso-entra-setup.md](docs/sso-entra-setup.md) | Microsoft Entra ID single sign-on (OIDC): app registration, app-role → GBAC mappings, break-glass, troubleshooting; design in [docs/specs/entra-sso-oidc.md](docs/specs/entra-sso-oidc.md) |
 | [docs/mcp/sign-in.md](docs/mcp/sign-in.md) | Sign-in for the MCP servers (OAuth 2.1): connecting Claude Code and Kaiju, the administrator settings and off switch, operating an MCP server with sign-in, what another product's MCP server must do; design in [docs/specs/mcp-sign-in.md](docs/specs/mcp-sign-in.md) |
+| [docs/external-integration/isotope-sign-in.md](docs/external-integration/isotope-sign-in.md) | Setting up Catalyst as the identity source for Isotope: groups, OAuth resource and client, directory account (Hadron has [its own](docs/external-integration/hadron-sign-in.md)) |
 | [docs/configuration.md](docs/configuration.md) | Environment and config management |
 | [docs/monitoring.md](docs/monitoring.md) | Prometheus metrics, Grafana dashboards, alerting |
 | [docs/catalog-health.md](docs/catalog-health.md) | Catalog health checks and auto-repair |

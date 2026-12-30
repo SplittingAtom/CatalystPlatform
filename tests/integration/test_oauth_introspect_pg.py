@@ -411,3 +411,82 @@ def test_no_token_reaches_a_log_line(http, person, connect, repo, caplog, monkey
     assert any("Introspection failed closed" in r.getMessage() for r in server)
     logged = "\n".join(r.getMessage() + repr(r.args) for r in server)
     assert app["access"] not in logged and app["access"][-20:] not in logged
+
+
+# -- Isotope: the credentials it accepts, asked about the way it asks (CAT-352) --------------------
+
+ISOTOPE = "https://isotope.example.test"
+ISOTOPE_GROUPS = ["Isotope Administrators", "Isotope Members", "Isotope Owners", "Isotope Viewers"]
+
+
+def ask_as_isotope(http, credential: str) -> dict:
+    """The person's credential in the body, Isotope's address, and no caller credential:
+    the credential vouches for itself, so Isotope needs no permission in Catalyst."""
+    response = http.post("/auth/introspect", json={"token": credential, "resource": ISOTOPE})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.fixture
+def isotope(repo, database, sql, monkeypatch):
+    from core.user_api_keys_repository import UserApiKeysRepository
+    from tests.integration.oauth_support import ROOT, _run_script
+
+    # The fresh-install files do not create the personal key table; these do.
+    sql.execute("SET search_path TO public")
+    for name in ("add_user_api_keys", "user_api_keys_never_expire", "add_app_lake_keys"):
+        _run_script(sql, ROOT / f"docker/supabase/migrations/{name}.sql")
+
+    keys = UserApiKeysRepository(database, use_pool=False)
+    monkeypatch.setattr(authmod.AuthMiddleware, "_get_user_api_keys_repository", lambda self: keys)
+    repo.save_resource(slug="isotope", resource=ISOTOPE, display_name="Isotope", kind="web")
+    return keys
+
+
+def test_the_isotope_groups_are_seeded_once_and_give_nothing_in_catalyst(sql):
+    from tests.integration.oauth_support import INIT_DIR, ROOT, _run_script
+
+    def groups():
+        sql.execute("SELECT id::text, name, role_id, description FROM public.groups WHERE name LIKE 'Isotope %' "
+                    "ORDER BY name")
+        return sql.fetchall()
+
+    seeded = groups()
+    assert [g[1] for g in seeded] == ISOTOPE_GROUPS and all(g[2] is None for g in seeded)
+    sql.execute("SELECT count(*) FROM public.group_permissions WHERE group_id = ANY(%s::uuid[])",
+                ([g[0] for g in seeded],))
+    assert sql.fetchone()[0] == 0
+    # An administrator's own group of that name, from before the migration, stays theirs.
+    own = str(uuid4())
+    sql.execute("UPDATE public.groups SET id = %s, description = 'ours' WHERE name = 'Isotope Viewers'", (own,))
+    for script in (ROOT / "docker/supabase/migrations/add_isotope_groups.sql", INIT_DIR / "31-isotope-groups.sql"):
+        _run_script(sql, script)
+    after = groups()
+    assert [g[1] for g in after] == ISOTOPE_GROUPS and (own, "Isotope Viewers", None, "ours") in after
+
+
+def test_isotope_sees_the_person_and_their_groups_for_a_sign_in_token_and_a_personal_key(
+        http, isotope, person, connect, sql):
+    user_id = person({"catalog": "reader"})
+    sql.execute("INSERT INTO public.user_groups (user_id, group_id) SELECT %s, id FROM public.groups "
+                "WHERE name IN ('Isotope Administrators', 'Isotope Members')", (user_id,))
+    key, _ = isotope.create_instance_key(user_id, "isotope-test")
+    for credential, kind in ((connect(user_id, scope=("read",), resource=ISOTOPE)["access"], "mcp_oauth"),
+                             (key, "personal_key")):
+        body = ask_as_isotope(http, credential)
+        assert body["active"] is True and body["ver"] == "1" and body["token_type"] == kind
+        assert body["principal_type"] == "user" and body["sub"] == user_id
+        assert sorted(g["name"] for g in body["groups"]) == ["Isotope Administrators", "Isotope Members"]
+        assert body["permissions"].get("catalog") == "reader"      # the Isotope groups add nothing here
+
+
+def test_isotope_is_told_nothing_about_a_token_for_another_product(http, isotope, person, connect):
+    user_id = person()
+    assert ask_as_isotope(http, connect(user_id, resource=CATALYST)["access"]) == INACTIVE
+    inactive(ask(http, connect(user_id, resource=ISOTOPE)["access"], resource=CATALYST))
+
+
+def test_a_super_admin_is_not_marked_as_one_to_isotope(http, isotope, person, connect):
+    """Isotope's administrators are a group, so nothing else may look like an answer."""
+    body = ask_as_isotope(http, connect(person(super_admin=True), resource=ISOTOPE)["access"])
+    assert body["active"] is True and body["is_super_admin"] is False and body["groups"] == []

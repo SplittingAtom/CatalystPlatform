@@ -109,7 +109,7 @@ approves again. Both numbers are administrator settings.
 | Setting | Default | Effect |
 |---|---|---|
 | Allow sign-in for MCP | on | Off, for the MCP servers: no new sign-ins, sign-in tokens are refused within 30 seconds, renewals answer "try again later". Keys and session tokens are unaffected. Turning it back on restores existing connections. This is the way back if something goes wrong. |
-| Allow sign-in for web applications | on | The same, for web applications that sign people in through Catalyst, such as [Hadron](../external-integration/hadron-sign-in.md). Turning one of the two off leaves the other working. |
+| Allow sign-in for web applications | on | The same, for web applications that sign people in through Catalyst, such as [Hadron](../external-integration/hadron-sign-in.md) and [Isotope](../external-integration/isotope-sign-in.md). Turning one of the two off leaves the other working. |
 | Let applications register themselves | off | Dynamic registration. On: any client may register itself at `/oauth/register`. Leave off unless a client you need cannot use a metadata document. |
 | Days a connection lasts when unused | 30 | |
 | Days before it must be approved again | 90 | |

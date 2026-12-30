@@ -196,6 +196,7 @@ Introspection results may be cached, and the consumers below do:
 | Consumer | Cache | Default TTL | Config |
 |---|---|---|---|
 | API server-side resolution | shared with the auth middleware | 30 s (`mcp_oauth`: none) | `AUTH_RESOLVED_CACHE_TTL` (`AUTH_USER_CACHE_TTL=0` disables positive caching) |
+| Isotope | in-process | 25 s | fixed in Isotope |
 | Python Flight (`api/services/flight_auth.py`) | in-process; uses the server-side cache directly, no second cache | 30 s | as above |
 | Rust Flight (`rust-flight`) | own bounded cache, SHA-256 keyed, positive-only | 30 s | `INTROSPECTION_CACHE_TTL_SECONDS` (1..=60), `INTROSPECTION_CACHE_MAX_ENTRIES` (10000) |
 
@@ -230,6 +231,19 @@ Calls the introspection service in-process (no HTTP hop) and returns the princip
 In introspection mode Shield evaluates the introspected principal: its Catalyst `sub`, groups, email and super-admin flag. This matches the Python `/query` path. The caller's credential is forwarded as `Authorization: Bearer` on catalog calls made on its behalf.
 
 **Deploy order:** ship the API image that serves `/auth/introspect` *before* a Flight image in `introspection` mode. Otherwise every Flight request is denied (fail closed). To roll back, set `FLIGHT_AUTH_MODE=local_jwt`.
+
+### 7.3 Isotope (API server)
+
+[Isotope](isotope-sign-in.md), the database product, validates every request's credential here and takes the person and their groups from the answer.
+
+| | |
+|---|---|
+| Mode | Self-introspection (§3.1): the person's credential in the JSON body with Isotope's address as `resource`, and no caller credential. Isotope needs no permission for it. |
+| Accepts | `mcp_oauth` tokens issued for its own address, and `personal_key`. It refuses every other type, session tokens and service keys included. |
+| Uses | `ver`, `token_type`, `principal_type`, `sub`, `email`, `display_name`, `groups[].name`, `exp`, `aud`, `client_id`, `oauth_scope` |
+| Does not use | `is_super_admin`, `permissions`, `scope`. Its administrators are the members of the group "Isotope Administrators". |
+
+It matches groups by `name`. Changing what `groups[].name` holds would therefore be a breaking change (§1).
 
 ## 8. Examples
 
