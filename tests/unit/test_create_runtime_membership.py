@@ -36,6 +36,9 @@ class FakeForgejo:
         self.members = members  # org -> {username}
         self.asked = []
 
+    async def is_same_person(self, username, email):
+        return email == f"{username}@example.com"
+
     async def is_org_owner(self, org, username):
         return False
 

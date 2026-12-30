@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 from core.compute.config import get_compute_settings
-from core.compute.forgejo_authz import ForgejoAuthz, forgejo_username_for
+from core.compute.forgejo_authz import ForgejoAuthz, forgejo_username_for, own_username
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +60,9 @@ async def is_workspace_member(workspace_ref: str, user,
     forgejo = forgejo_factory()
     if not forgejo.enabled:
         return False
-    username = forgejo_username_for(getattr(user, "email", "") or "")
+    username = await own_username(forgejo, getattr(user, "email", ""))
+    if not username:
+        return False
     try:
         if await forgejo.is_org_owner(workspace_ref, username):
             return True
@@ -98,12 +100,13 @@ async def member_workspace_refs(user, forgejo_factory: Callable[[], ForgejoAuthz
     Forgejo, no shadow identity, or any Forgejo error yield the empty set."""
     if is_service_account(user):
         return frozenset()
-    username = forgejo_username_for(getattr(user, "email", "") or "")
-    if not username:
-        return frozenset()
+    username = ""
     try:
         forgejo = forgejo_factory()
         if not forgejo.enabled:
+            return frozenset()
+        username = await own_username(forgejo, getattr(user, "email", ""))
+        if not username:
             return frozenset()
         orgs = await forgejo.list_user_orgs(username)
     except Exception as e:  # fail closed, never widen on error

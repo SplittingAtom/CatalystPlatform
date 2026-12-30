@@ -22,7 +22,7 @@ from fastapi import (APIRouter, Depends, File, Form, HTTPException, Request,
 from pydantic import BaseModel, Field, field_validator
 
 from api.middleware.auth import get_current_user
-from core.compute.forgejo_authz import forgejo_username_for
+from core.compute.forgejo_authz import own_username
 from models.auth import CurrentUser
 from services.serving.artifacts import (ArtifactDeleteError,
                                         ArtifactTooLargeError, artifact_key,
@@ -418,7 +418,7 @@ async def version_from_forge(
     model = _model_or_404(request, workspace, project, slug)
     cfg = state.config
 
-    username = forgejo_username_for(user.email or "")
+    username = await own_username(state.authz, user.email)
     limit = cfg.artifact_max_bytes
     if body.kind == "repo":
         if not body.path:

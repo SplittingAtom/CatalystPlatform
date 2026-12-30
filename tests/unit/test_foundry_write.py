@@ -150,6 +150,12 @@ class TestCreateWorkspace:
         r = h.client.post("/foundry/workspaces", json={"name": "acme"})
         assert r.status_code == 409 and r.json() == {"detail": "workspace name already taken"}
 
+    @pytest.mark.parametrize("name", ["alice", "api"])    # taken; reserved by Forgejo
+    def test_refused_name_creates_no_git_account(self, h, name):
+        h.state.user = _user("newcomer@example.com")
+        assert h.client.post("/foundry/workspaces", json={"name": name}).status_code == 409
+        assert h.http.writes() == []
+
     def test_team_failure_is_only_logged(self, h):
         h.http.status[("POST", "/orgs/newco/teams")] = 500
         assert h.client.post("/foundry/workspaces", json={"name": "newco"}).status_code == 201
@@ -229,8 +235,19 @@ class TestCreateProject:
 
     def test_super_admin_impersonates_own_shadow_user(self, h):
         h.state.user = _user("root@example.com", super_admin=True)
+        h.http.users["root"] = {"active": True, "email": "root@example.com"}
         assert h.client.post(self.URL, json={"name": "site"}).status_code == 201
         assert next(c for c in h.http.calls if c["path"] == "/orgs/acme/repos")["sudo"] == "root"
+
+    @pytest.mark.parametrize("super_admin", [False, True])
+    def test_a_look_alike_never_acts_as_the_other_account(self, h, super_admin):
+        """alice@elsewhere.example derives the username of alice@example.com (CAT-421)."""
+        h.state.user = _user("alice@elsewhere.example", super_admin=super_admin)
+        for url, body in ((self.URL, {"name": "site"}),
+                          (TestWriteFiles.URL, {"message": "m", "files": [
+                              {"path": "a.txt", "content": "x"}]})):
+            assert h.client.post(url, json=body).status_code == 403
+        assert h.http.writes() == []
 
     def test_service_account_is_403(self, h):
         h.state.user = _user("ci@service-account.local", service_account=True)

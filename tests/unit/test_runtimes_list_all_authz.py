@@ -52,6 +52,9 @@ class FakeForgejo:
         self.unavailable = unavailable
         self.user_org_calls = []
 
+    async def is_same_person(self, username, email):
+        return email == f"{username}@example.com"
+
     async def list_user_orgs(self, username):
         self.user_org_calls.append(username)
         if self.unavailable:

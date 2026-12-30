@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from ..auth import CatalystUser, require_user
+from ..auth import CatalystUser, require_git_user, require_user
 from .favorites import purge_project_favorites
 from ..http_client import get_client
 from ..origin import origin_headers
@@ -48,7 +48,7 @@ async def _compute(request: Request, method: str, path: str,
 
 @router.delete("", status_code=204)
 async def delete_project(owner: str, repo: str, request: Request,
-                         user: CatalystUser = Depends(require_user)):
+                         user: CatalystUser = Depends(require_git_user)):
     """Delete a Project (repo) and tear down its Runtimes."""
     listed = await _compute(request, "GET", "/runtimes")
     if listed.status_code == 200:
@@ -72,7 +72,7 @@ class ProjectRename(BaseModel):
 
 @router.patch("")
 async def rename_project(owner: str, repo: str, payload: ProjectRename, request: Request,
-                         user: CatalystUser = Depends(require_user)):
+                         user: CatalystUser = Depends(require_git_user)):
     resp = await request.app.state.forgejo.rename_repo(
         owner, repo, payload.name, user.forgejo_username)
     if resp.status_code == 403:
@@ -206,9 +206,10 @@ async def provision_runtime(owner: str, repo: str, request: Request,
     # (possibly private) Project repo at spin-up as the user.
     git_token = ""
     try:
-        await request.app.state.sync.ensure_user(user.email, user.email.split("@")[0], True)
-        minted = await request.app.state.sync.mint_managed_pat(user.forgejo_username)
-        git_token = minted.get("token", "")
+        # Compute has not allowed the request yet, so no account is created here.
+        if await request.app.state.forgejo.is_account_of(user.forgejo_username, user.email):
+            minted = await request.app.state.sync.mint_managed_pat(user.forgejo_username)
+            git_token = minted.get("token", "")
     except Exception:
         git_token = ""
     payload = {

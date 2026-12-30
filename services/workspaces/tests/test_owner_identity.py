@@ -236,6 +236,20 @@ def test_private_app_needs_a_session(forward, app):
     assert r.status_code == 401 and calls == []
 
 
+@pytest.mark.parametrize("email,status", [("owner@example.com", 200), ("owner@other.example", 403)])
+def test_workspace_app_opens_for_the_members_own_account_only(
+        forward, app, monkeypatch, fake_forgejo, email, status):
+    """The git account ``owner`` is a member; two people can derive that name (CAT-421)."""
+    run, routes, _ = forward
+    routes["/apps/access"] = (200, _app_row(tier="workspace"))
+    fake_forgejo.shadow_users["owner"] = {"active": True, "prohibit_login": False, "email": email}
+
+    async def member(*_a, **_kw):
+        return httpx.Response(204)
+    monkeypatch.setattr(app.state.forgejo, "sudo", member)
+    assert run().status_code == status
+
+
 def test_authenticated_tier_does_not_ask_for_the_user_id(forward):
     """Unchanged: any valid session, with no extra call to the api."""
     run, routes, calls = forward

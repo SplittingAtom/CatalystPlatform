@@ -31,6 +31,9 @@ class Forge:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, sudo = request.url.raw_path.decode(), request.headers.get("Sudo")
+        if path.startswith("/api/v1/users/"):       # whose account is it (CAT-421)
+            name = path.rsplit("/", 1)[1]
+            return httpx.Response(200, json={"email": f"{name}@example.com"})
         self.calls.append((path, sudo))
         if path.startswith("/api/v1/") and sudo not in self.readers:
             return httpx.Response(403 if "/packages/" in path else 404)

@@ -13,8 +13,11 @@ import jwt as pyjwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from ..auth import CatalystUser, decode_token, forgejo_username_for, require_user
+from ..auth import (
+    RESERVED_FORGE_NAMES, CatalystUser, decode_token, forgejo_username_for, require_git_user,
+    require_user)
 from ..catalyst_identity import catalyst_user_id
+from .settings import require_may_see
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -46,6 +49,8 @@ async def forward_auth(request: Request):
     if not payload.get("sub") or not email:
         raise HTTPException(status_code=401, detail="token missing claims")
 
+    # Forgejo signs in whoever has this username, without comparing the email.
+    await request.app.state.sync.own_account(email)
     name = (payload.get("user_metadata") or {}).get("display_name") or email.split("@")[0]
     return Response(status_code=200, headers={
         "X-WEBAUTH-USER": forgejo_username_for(email),
@@ -173,9 +178,10 @@ async def forward_auth_app(request: Request):
         if org:
             try:
                 username = forgejo_username_for(email)
-                resp = await request.app.state.forgejo.sudo(
-                    "GET", f"/orgs/{org}/members/{username}", username)
-                allowed = resp.status_code in (200, 204)
+                forgejo = request.app.state.forgejo
+                resp = await forgejo.sudo("GET", f"/orgs/{org}/members/{username}", username)
+                allowed = (resp.status_code in (200, 204)
+                           and await forgejo.is_account_of(username, email))
             except Exception:
                 allowed = False
     if not allowed:
@@ -198,6 +204,10 @@ async def create_workspace(payload: WorkspaceCreate, request: Request,
     provisioned per the v1 GBAC mapping). PAIRED with compute's
     services/compute/foundry_write.py ``POST /foundry/workspaces``."""
     sync = request.app.state.sync
+    # Asked first, so that a refused request creates no git account.
+    if (payload.name in RESERVED_FORGE_NAMES
+            or await request.app.state.forgejo.account(payload.name) is not None):
+        raise HTTPException(status_code=409, detail="workspace name already taken")
     await sync.ensure_user(user.email, user.email.split("@")[0], True)
     return await sync.ensure_workspace_org(payload.name, user.forgejo_username)
 
@@ -210,9 +220,10 @@ class ProjectCreate(BaseModel):
 
 @router.post("/workspaces/{org}/projects", status_code=201)
 async def create_project(org: str, payload: ProjectCreate, request: Request,
-                         user: CatalystUser = Depends(require_user)):
+                         user: CatalystUser = Depends(require_git_user)):
     """Create a Project = repo in the Workspace org (impersonated). PAIRED with
     compute's services/compute/foundry_write.py (same repo-create body)."""
+    await require_may_see(request, org, user)
     resp = await request.app.state.forgejo.sudo(
         "POST", f"/orgs/{org}/repos", user.forgejo_username,
         json={"name": payload.name, "private": payload.private,
@@ -221,6 +232,8 @@ async def create_project(org: str, payload: ProjectCreate, request: Request,
     )
     if resp.status_code == 409 or resp.status_code == 422:
         raise HTTPException(status_code=409, detail="project name already taken")
+    if resp.status_code == 403:
+        raise HTTPException(status_code=403, detail="you cannot create projects in this workspace")
     if resp.status_code != 201:
         raise HTTPException(status_code=502, detail=f"project create failed ({resp.status_code})")
     body = resp.body
@@ -341,7 +354,7 @@ async def mint_my_token(request: Request, user: CatalystUser = Depends(require_u
 
 
 @router.get("/me/tokens")
-async def list_my_tokens(request: Request, user: CatalystUser = Depends(require_user)):
+async def list_my_tokens(request: Request, user: CatalystUser = Depends(require_git_user)):
     return await request.app.state.sync.list_managed_pats(user.forgejo_username)
 
 

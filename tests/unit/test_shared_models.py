@@ -240,8 +240,8 @@ OWNER_ONLY = [
 ]
 EVERYTHING = VIEW + TEST + ADMINS + OWNER_ONLY
 _ids = lambda r: f"{r[0]} {r[1][len(BASE):]}" if isinstance(r, tuple) else None  # noqa: E731
-OTHERS = [ADMIN, MEMBER, SERVICE, NAMESAKE]
-OTHER_IDS = ["admin", "member", "service", "namesake"]
+OTHERS = [ADMIN, MEMBER, SERVICE]
+OTHER_IDS = ["admin", "member", "service"]
 
 
 # ── private: does not exist for anyone else (ac-3) ─────────────────────────
@@ -296,6 +296,13 @@ def test_a_shared_deployment_is_seen_by_everyone_who_reads_the_project(world, wh
 
 
 @pytest.mark.parametrize("route", EVERYTHING, ids=_ids)
+def test_somebody_under_a_members_git_name_reaches_nothing(world, route):
+    w = world()
+    assert w.call(NAMESAKE, *route).status_code == 403
+    assert not w.touched()
+
+
+@pytest.mark.parametrize("route", EVERYTHING, ids=_ids)
 def test_without_access_to_the_project_nothing_is_reached(world, route):
     w = world()
     w.authz.read = w.authz.write = False
@@ -305,8 +312,7 @@ def test_without_access_to_the_project_nothing_is_reached(world, route):
 
 
 @pytest.mark.parametrize("route", ADMINS + OWNER_ONLY, ids=_ids)
-@pytest.mark.parametrize("who", [MEMBER, STRANGER, SERVICE, NAMESAKE],
-                         ids=["member", "reader", "service", "namesake"])
+@pytest.mark.parametrize("who", [MEMBER, STRANGER, SERVICE], ids=["member", "reader", "service"])
 def test_write_access_to_the_project_no_longer_manages_a_deployment(world, who, route):
     w = world()
     assert w.call(who, *route).status_code == 403

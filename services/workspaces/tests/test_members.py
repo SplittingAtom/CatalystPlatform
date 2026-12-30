@@ -19,6 +19,7 @@ class Org:
         self.teams = {"acme": {"Owners": ["dora"]}}
         self.calls, self.refuse_team, self.down = [], None, False
         self.team_bodies, self.emails = [], {}
+        self.no_account, self.created, self.repo_admins = set(), [], ["dora"]
 
     def _ids(self, org):
         return {name: i for i, name in enumerate(self.teams[org], 1)}
@@ -28,7 +29,12 @@ class Org:
         if self.down:
             return _Resp(500, {})
         parts = path.strip("/").split("/")
+        if path == "/admin/users":
+            self.created.append(json["username"])
+            return _Resp(201, {})
         if parts[0] == "users" and method == "GET":
+            if parts[1] in self.no_account and parts[1] not in self.created:
+                return _Resp(404, {})
             return _Resp(200, {"active": True, "prohibit_login": False,
                                "email": self.emails.get(parts[1], f"{parts[1]}@example.com")})
         if parts[0] == "teams":
@@ -36,6 +42,13 @@ class Org:
             if method == "PUT":
                 self.teams["acme"][name].append(parts[3])
                 return _Resp(204, None)
+            if method == "DELETE":
+                if name == "Owners" and self.teams["acme"][name] == [parts[3]]:
+                    return _Resp(500, {"message": "user is the last member of owner team"})
+                self.teams["acme"][name] = [u for u in self.teams["acme"][name] if u != parts[3]]
+                return _Resp(204, None)
+            if len(parts) == 4:
+                return _Resp(200 if parts[3] in self.teams["acme"][name] else 404, {})
             return _Resp(200, [{"login": u} for u in self.teams["acme"][name]])
         if parts[0] != "orgs" or parts[1] not in self.teams:
             return _Resp(404, {})
@@ -49,8 +62,22 @@ class Org:
             return _Resp(200, [{"login": u} for u in members])
         return _Resp(204 if parts[3] in members else 404, None)
 
+    async def read(self, method, path, sudo=None, params=None):
+        """Impersonated reads. Organizations are public, as Forgejo makes them."""
+        parts = path.strip("/").split("/")
+        if parts[0] == "orgs":
+            return _Resp(200, []) if parts[1] in self.teams else _Resp(404, {})
+        inside = sudo in {u for t in self.teams["acme"].values() for u in t}
+        if parts[:3] != ["repos", "acme", "web"] or not inside:
+            return _Resp(404, {})
+        return _Resp(200, {"permissions": {"admin": sudo in self.repo_admins}})
+
     async def sudo(self, method, path, sudo, json=None, params=None):
         self.calls.append((method, path, sudo))
+        if "/collaborators/" in path:
+            return _Resp(204, None)
+        if path.endswith("/repos"):
+            return _Resp(403 if path.split("/")[2] in self.teams else 404, {})
         if self.refuse_team == "race":          # somebody else was faster
             self.teams["acme"]["members"] = []
             return _Resp(422, {})
@@ -70,6 +97,8 @@ def org(app, monkeypatch):
                         lambda self, *a, **kw: fake.admin(*a, **kw))
     monkeypatch.setattr(forgejo.ForgejoClient, "sudo",
                         lambda self, *a, **kw: fake.sudo(*a, **kw))
+    monkeypatch.setattr(forgejo.ForgejoClient, "_request",
+                        lambda self, *a, **kw: fake.read(*a, **kw))
     fake.people = [IdentityUser("u1", "alice@example.com", "Alice", True, False),
                    IdentityUser("u3", "carol@example.com", "Carol", True, False)]
     app.state.identity = FakeIdentityDB(fake.people)
@@ -194,3 +223,102 @@ def test_a_look_alike_of_an_owner_manages_nothing(app, auth_headers, org):
     assert [r.status_code for r in answers] == [403, 403, 403]
     assert org.teams["acme"] == {"Owners": ["alice"], "members": ["bob"]}
     assert not [c for c in org.calls if c[0] in ("PUT", "DELETE", "POST")]
+
+
+# ── CAT-421 ─────────────────────────────────────────────────────────────────
+
+WEB = "/projects/acme/web/collaborators"
+
+
+def _writes(org):
+    return [c for c in org.calls if c[0] != "GET"]
+
+
+def _make_alice_owner(org):
+    org.teams["acme"] = {"Owners": ["dora", "alice"], "members": []}
+    org.repo_admins.append("alice")
+
+
+@pytest.mark.parametrize("path", [ACME, WEB])
+def test_adding_a_person_never_adds_somebody_elses_account(client, org, path):
+    """The git account carol belongs to carol@other.example."""
+    _make_alice_owner(org)
+    org.emails["carol"] = "carol@other.example"
+    resp = client.put(path, json=NEWCOMER)
+    assert resp.status_code == 409 and "belongs to another account" in resp.json()["detail"]
+    assert _writes(org) == []
+
+
+@pytest.mark.parametrize("path", [ACME, WEB])
+def test_a_deactivated_person_is_not_added_or_switched_on(client, org, path):
+    _make_alice_owner(org)
+    org.people[1] = IdentityUser("u3", "carol@example.com", "Carol", False, False)
+    assert client.put(path, json=NEWCOMER).status_code == 404
+    assert _writes(org) == []
+
+
+def test_an_owner_made_a_member_is_no_longer_an_owner(client, org):
+    _make_alice_owner(org)
+    resp = client.put(ACME, json={"email": "alice@example.com", "role": "Member"})
+    assert resp.status_code == 201
+    assert org.teams["acme"] == {"Owners": ["dora"], "members": ["alice"]}
+
+
+def test_the_last_owner_is_neither_demoted_nor_removed(client, org):
+    org.teams["acme"] = {"Owners": ["alice"], "members": ["bob"]}
+    demoted = client.put(ACME, json={"email": "alice@example.com", "role": "Member"})
+    removed = client.delete(f"{ACME}/alice")
+    assert demoted.status_code == removed.status_code == 409
+    assert "last Owner" in demoted.json()["detail"]
+    assert org.teams["acme"] == {"Owners": ["alice"], "members": ["bob"]}
+
+
+def test_a_failed_removal_is_not_reported_as_done(client, org, app, monkeypatch):
+    _make_alice_owner(org)
+
+    async def refuse(team_id, username):
+        return _Resp(500, {})
+    monkeypatch.setattr(app.state.forgejo, "remove_team_member", refuse)
+    assert client.delete(f"{ACME}/dora").status_code == 502
+
+
+@pytest.mark.parametrize("path", [f"{ACME}/%2e%2e", f"{WEB}/%2e%2e"])
+def test_odd_username_never_reaches_the_forge(client, org, path):
+    _make_alice_owner(org)
+    assert client.delete(path).status_code == 404
+    assert _writes(org) == []
+
+
+ROUTES = [("GET", "/workspaces/{}/projects", None),
+          ("POST", "/workspaces/{}/projects", {"name": "web"}),
+          ("GET", "/workspaces/{}/members", None),
+          ("PUT", "/workspaces/{}/members", NEWCOMER),
+          ("DELETE", "/workspaces/{}/members/dora", None),
+          ("DELETE", "/workspaces/{}", None),
+          ("PUT", "/projects/{}/web/collaborators", NEWCOMER)]
+
+
+@pytest.mark.parametrize("method,path,body", ROUTES)
+def test_a_non_member_cannot_tell_whether_a_workspace_exists(client, org, method, path, body):
+    org.no_account.add("carol")
+    there, missing = (client.request(method, path.format(ref), json=body)
+                      for ref in ("acme", "nope"))
+    assert there.status_code == missing.status_code >= 400
+    assert there.content == missing.content
+    assert org.created == [] and _writes(org) == []
+
+
+def test_a_member_still_lists_the_projects_of_an_empty_workspace(client, org):
+    org.teams["acme"]["members"] = ["alice"]
+    resp = client.get("/workspaces/acme/projects")
+    assert (resp.status_code, resp.json()) == (200, [])
+
+
+def test_no_account_for_a_collaborator_the_caller_may_not_add(client, org):
+    org.teams["acme"]["members"] = ["alice"]          # reads the project, no admin
+    org.no_account.add("carol")
+    assert client.put(WEB, json=NEWCOMER).status_code == 403
+    assert org.created == []
+    org.repo_admins.append("alice")
+    assert client.put(WEB, json=NEWCOMER).status_code == 201
+    assert org.created == ["carol"]

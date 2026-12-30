@@ -81,6 +81,15 @@ def test_one_unreadable_project_does_not_hide_the_readable_ones(app, auth_header
     assert [p["ref"] for p in projects] == ["alice/proj1"]
 
 
+def test_somebody_elses_account_reads_no_project_card(app, auth_headers, compute_spy, fake_forgejo):
+    fake_forgejo.shadow_users["alice"]["email"] = "alice@other.example"
+    compute_spy(body={"workloads": [WORKLOAD_CARD], "projects": [
+        {"ref": "alice/proj1", "workspace": "alice", "project": "proj1"}]})
+    body = TestClient(app).get("/favorites", headers=auth_headers).json()
+    assert body == {"workloads": [WORKLOAD_CARD], "projects": []}
+    assert fake_forgejo.calls == []
+
+
 def test_star_forwards_and_relays_204(app, auth_headers, compute_spy):
     calls = compute_spy(status=204)
     r = TestClient(app).put(

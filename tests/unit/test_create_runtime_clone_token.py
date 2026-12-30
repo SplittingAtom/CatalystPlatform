@@ -124,8 +124,8 @@ class TestCloneToken:
         assert order.index("DELETE") < order.index("POST")
 
     async def test_missing_shadow_user_is_created_first(self, h):
-        h.http.users.pop("alice")  # member per the fake, but no shadow row yet
-        await ws_routes.create_workspace(_payload(), _user())
+        h.http.users.pop("alice")  # only a super-admin passes the gate without one
+        await ws_routes.create_workspace(_payload(), _user(super_admin=True))
         paths = [c[1] for c in h.http.calls]
         assert paths.index("/admin/users") < paths.index("/users/alice/tokens")
 
@@ -173,7 +173,10 @@ class TestCloneToken:
         """``a.lice@other`` maps to the same shadow name as ``alice@example.com``: a
         shadow whose email is not the caller's is no identity (security review HIGH 2)."""
         h.http.users = {"alice": "alice@other.example"}
-        await ws_routes.create_workspace(_payload(), _user("alice@example.com"))
+        with pytest.raises(HTTPException) as e:      # nor a Runtime in the Workspace (CAT-421)
+            await ws_routes.create_workspace(_payload(), _user("alice@example.com"))
+        assert e.value.status_code == 403
+        await ws_routes.create_workspace(_payload(), _user("alice@example.com", super_admin=True))
         assert _mints(h) == []
         assert h.prov.resolved[0]["project_git_token"] is None
         assert all(p != "/admin/users" for _, p, _, _ in h.http.calls)
