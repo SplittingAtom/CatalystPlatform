@@ -716,17 +716,7 @@ impl QueryExecutor {
             .build_iceberg_provider(table_id, metadata_location, &table_response.config)
             .await
         {
-            Ok(provider) => {
-                let handle = Arc::new(RefreshingTable::new(provider));
-                self.ctx
-                    .register_table(&session_name(table_id), handle.clone())
-                    .context("Failed to register Iceberg table with DataFusion")?;
-                info!(
-                    "Registered table {} via Iceberg manifests (snapshot isolation, partition pruning enabled)",
-                    table_id
-                );
-                Some(handle)
-            }
+            Ok(provider) => Some(Arc::new(RefreshingTable::new(provider))),
             Err(e) if glob_fallback_allowed() => {
                 // Opt-in only: a glob scan ignores snapshots and delete/overwrite
                 // history, so it can return duplicate or stale rows (CAT-264).
@@ -750,18 +740,32 @@ impl QueryExecutor {
             }
         };
 
-        self.registered_tables
+        // Queries that use a table for the first time together all get here, each
+        // with its own copy. The name can be registered only once, so check and
+        // register under one lock: the first copy stays, the others are dropped
+        // (CAT-410).
+        let mut tables = self
+            .registered_tables
             .lock()
-            .expect("registered_tables mutex poisoned")
-            .insert(
-                table_id.to_string(),
-                TableEntry {
-                    metadata_location: metadata_location.to_string(),
-                    checked_at: Instant::now(),
-                    handle,
-                    credentials_expire_at_ms: credentials_expire_at_ms(&table_response.config),
-                },
-            );
+            .expect("registered_tables mutex poisoned");
+        if tables.contains_key(table_id) {
+            debug!("Table {} was registered by a concurrent query", table_id);
+            return Ok(());
+        }
+        if let Some(handle) = &handle {
+            self.ctx
+                .register_table(&session_name(table_id), handle.clone())
+                .context("Failed to register Iceberg table with DataFusion")?;
+        }
+        tables.insert(
+            table_id.to_string(),
+            TableEntry {
+                metadata_location: metadata_location.to_string(),
+                checked_at: Instant::now(),
+                handle,
+                credentials_expire_at_ms: credentials_expire_at_ms(&table_response.config),
+            },
+        );
         info!("Registered table: {}", table_id);
 
         Ok(())
@@ -1162,7 +1166,7 @@ impl QueryExecutor {
 mod tests {
     use super::{is_read_only_violation, read_only_sql_options};
 
-    fn minimal_metadata() -> iceberg::spec::TableMetadata {
+    pub(super) fn minimal_metadata() -> iceberg::spec::TableMetadata {
         serde_json::from_value(serde_json::json!({
             "format-version": 2,
             "table-uuid": "9c12d441-03fe-4693-9a96-a0705ddf69c1",
@@ -1552,3 +1556,7 @@ mod tests {
 #[cfg(test)]
 #[path = "executor_policy_tests.rs"]
 mod policy_tests;
+
+#[cfg(test)]
+#[path = "executor_registration_tests.rs"]
+mod registration_tests;
