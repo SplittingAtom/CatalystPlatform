@@ -7,7 +7,7 @@ Code Remote-SSH, JetBrains Gateway, plain `ssh`/`scp`/`sftp`). Access is
 
 Supported development containers (all verified): **JupyterLab AI**,
 **VS Code (code-server)**, **Marimo** and **Marimo AI**.
-Application, model, and agent Runtimes do not expose SSH.
+Application and model Runtimes do not expose SSH.
 
 ## 1. Register your public key (once)
 

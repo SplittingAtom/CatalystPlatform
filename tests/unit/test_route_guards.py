@@ -147,8 +147,6 @@ EXCEPTIONS = {
         PUT /compute/{path:path}
         PATCH /compute/{path:path}
         DELETE /compute/{path:path}
-        GET /agents/{path:path}
-        POST /agents/{path:path}
     """,
 }
 

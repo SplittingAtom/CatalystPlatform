@@ -13,10 +13,8 @@
 import type { RuntimeDTO, RuntimeType } from "./api";
 import type { StatusDotStatus } from "@catalyst/ui";
 
-/** The Runtime types the portal shows. The compute service still knows the
- * retired "agent" type until its code is removed, so the DTO keeps it; the
- * portal drops those rows in `toWorkload`. */
-export type WorkloadType = Exclude<RuntimeType, "agent">;
+/** The Runtime types the portal shows. */
+export type WorkloadType = RuntimeType;
 
 /** The three type cards. The first two provision runtimes; "model" hands off
  * to the Deploy Model wizard (Deployed Models live in the serving registry,
@@ -139,15 +137,12 @@ export interface Workload {
   sshNodeport: number | null;
 }
 
-/** Null for a Runtime of the retired "agent" type: the portal no longer shows those. */
-export function toWorkload(dto: RuntimeDTO): Workload | null {
-  const type = dto.type ?? "development";
-  if (type === "agent") return null;
+export function toWorkload(dto: RuntimeDTO): Workload {
   return {
     id: dto.id,
     slug: dto.slug,
     name: dto.name,
-    type,
+    type: dto.type ?? "development",
     state: workloadState(dto.status, dto.status_message),
     status: dto.status,
     statusMessage: dto.status_message ?? null,
@@ -173,7 +168,7 @@ export function toWorkload(dto: RuntimeDTO): Workload | null {
 }
 
 export const toWorkloads = (rows: RuntimeDTO[]): Workload[] =>
-  rows.flatMap((dto) => { const w = toWorkload(dto); return w ? [w] : []; });
+  rows.map(toWorkload);
 
 /** Split a "{workspace}/{project}" ref into its parts, or nulls if absent. */
 export function splitProjectRef(ref: string | null | undefined):

@@ -76,8 +76,8 @@ def test_the_scan_finds_what_is_known_to_be_published():
                   ("events:catalog", et.TABLE_CREATED), ("events:compute", "compute.runtime.ready"),
                   ("events:compute", "compute.application.unhealthy"), ("events:compute", "workspace.stopped"),
                   ("events:serving", "serving.deployment.failed"), ("events:models", "models.quota.warning"),
-                  ("events:system", "reaction.tripped"), ("events:ingestion", et.INGESTION_COMPLETED),
-                  ("agents:results", "agent.result"), ("agents:messages", et.AGENT_MESSAGE_POSTED)]:
+                  ("events:ingestion", et.INGESTION_COMPLETED),
+                  ("agents:messages", et.AGENT_MESSAGE_POSTED)]:
         assert known in PUBLISHED
 
 
@@ -178,9 +178,6 @@ _PUBLISHERS = [
         "kind": "provision", "step": "start", "reason": "no"}),
     lambda: pub.publish_envvar_event("compute.envvar.created", scope_level="platform", scope_ref=None,
                                      key="K", var_type="secret"),
-    lambda: pub.publish_agent_result("s", "i", correlation_id="c", reaction_id=None, state="failed",
-                                     exit_code=None, output="x"),
-    lambda: pub.publish_reaction_event("armed", "r", "n"),
 ]
 
 

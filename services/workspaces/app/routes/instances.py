@@ -230,10 +230,7 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         "app_command": _clean_command(body.get("app_command")),
         "app_port": _clean_port(body.get("app_port")),
         "app_health_path": _clean_health(body.get("app_health_path")),
-        # Agent-type inputs (v1.4). These were collected by the portal but never
-        # forwarded, so always_on / token quota silently defaulted server-side.
         "always_on": body.get("always_on"),
-        "token_quota_monthly": body.get("token_quota_monthly"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
     resp = await _compute(request, "POST", "/runtimes", json=payload,

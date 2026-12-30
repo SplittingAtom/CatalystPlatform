@@ -1,7 +1,7 @@
 """Foundry Runtimes T1: (type, Container) validation in resolve_config.
 
 Covers spec 1f94d8b3 acceptance criteria ac-1 (undeclared type → 4xx naming
-the mismatch) and ac-3 (application/agent → clear "not yet available", not 500).
+the mismatch).
 """
 
 from datetime import datetime, timezone
@@ -119,13 +119,3 @@ def test_application_rejects_reserved_subdomain():
     with pytest.raises(ValueError) as exc:
         _resolve(p, "application", subdomain="grafana")
     assert "reserved" in str(exc.value).lower()
-
-
-def test_agent_type_resolves_on_agent_container():
-    # v1.4 + spec 0caa3c5e P1: agent is live. Resolving it on an agent-capable
-    # Container succeeds (no "not yet available"); without a prompt it is the
-    # v1.4 persistent-protocol agent (not a batch run).
-    p = _provisioner([RuntimeType.DEVELOPMENT, RuntimeType.AGENT])
-    cfg = _resolve(p, "agent")
-    assert cfg.runtime_type == "agent"
-    assert cfg.is_batch_agent is False

@@ -439,8 +439,8 @@ keeps serving.
 
 **Events.** `serving.model.registered`, `serving.deployment.status_changed`, `serving.deployment.deployed |
 rolled_back | failed`, `serving.key.created | revoked`, and
-`serving.artifact.fetched_from_runtime` land on the Event Hub, so Reactions
-can act on them.
+`serving.artifact.fetched_from_runtime` land on the Event Hub, so a
+subscriber can act on them.
 
 ---
 

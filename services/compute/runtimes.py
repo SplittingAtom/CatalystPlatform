@@ -312,7 +312,7 @@ async def create_runtime(payload: WorkspaceCreate, request: Request = None,
     if payload.type is None:
         raise HTTPException(
             status_code=422,
-            detail="'type' is required (development in v1; application/agent reserved).",
+            detail="'type' is required (development or application).",
         )
     created = await ws_routes.create_workspace(payload, user, None)
     if str(getattr(created.type, "value", created.type)) == "application":
@@ -346,7 +346,6 @@ async def runtime_quota(user: CurrentUser = Depends(get_current_user),
     limits = {
         "development": settings.max_running_per_user,
         "application": settings.max_application_runtimes,
-        "agent": settings.max_agent_runtimes,
         "model": settings.max_model_runtimes,
     }
     running = {
@@ -394,8 +393,8 @@ async def stop_runtime(runtime_id: UUID,
 async def hibernate_runtime(runtime_id: UUID,
                             user: CurrentUser = Depends(get_current_user),
                             _: None = Depends(require_workspaces_enabled)):
-    """Hibernate (= stop, PV retained) a Runtime. Valid for development and
-    (future) agent Runtimes; Applications cannot hibernate → 409 (D21)."""
+    """Hibernate (= stop, PV retained) a Runtime. Valid for development
+    Runtimes; Applications cannot hibernate → 409 (D21)."""
     ws = get_repository().get_workspace(runtime_id)
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
@@ -773,56 +772,18 @@ async def runtime_metrics(runtime_id: str,
     return await _runtime_metrics(runtime_id, user)
 
 
-# ── Headless Agent Runtime: captured output + usage (spec 0caa3c5e P1) ───────
+@router.get("/{runtime_id}/usage")
+async def runtime_usage(runtime_id: UUID,
+                        user: CurrentUser = Depends(get_current_user),
+                        _: None = Depends(require_workspaces_enabled)):
+    """Read by the MCP tool get_runtime_metrics. Only headless agent runs were
+    ever timed (CAT-401), so the minutes are 0, as they always were for the rest."""
+    ws = await owned_runtime(runtime_id, user, Action.INSPECT)
+    return {"runtime_id": str(ws.id), "slug": ws.slug, "runtime_minutes": 0.0}
+
 
 def _owns_or_super(user: CurrentUser, ws) -> bool:
     return getattr(user, "is_super_admin", False) or ws.owner_id == user.id
-
-
-@router.get("/{runtime_id}/output")
-async def runtime_agent_output(runtime_id: UUID,
-                               user: CurrentUser = Depends(get_current_user),
-                               _: None = Depends(require_workspaces_enabled)):
-    """The captured final output + terminal state of a headless agent run
-    (retrievable after the Runtime terminates — feeds the Phase-2 result loop)."""
-    ws = await owned_runtime(runtime_id, user, Action.INSPECT)
-    if ws.agent_state is None:
-        raise HTTPException(status_code=409, detail="not a headless agent run")
-    return {
-        "runtime_id": str(ws.id), "slug": ws.slug,
-        "state": ws.agent_state, "exit_code": ws.agent_exit_code,
-        "output": ws.agent_output,
-        "reaction_id": ws.agent_reaction_id,
-        "correlation_id": ws.agent_correlation_id,
-        "started_at": ws.agent_started_at.isoformat() if ws.agent_started_at else None,
-        "finished_at": ws.agent_finished_at.isoformat() if ws.agent_finished_at else None,
-    }
-
-
-@router.get("/{runtime_id}/usage")
-async def runtime_agent_usage(runtime_id: UUID,
-                              user: CurrentUser = Depends(get_current_user),
-                              _: None = Depends(require_workspaces_enabled)):
-    """Per-Runtime usage rollup: runtime-minutes (from the lifecycle) + tokens
-    (joined from the Model Gateway by this Runtime's agent-tier key)."""
-    from services.compute.agent_usage import runtime_usage
-
-    ws = await owned_runtime(runtime_id, user, Action.INSPECT)
-    return await run_in_threadpool(runtime_usage, ws)
-
-
-@router.get("/usage/by-reaction/{reaction_id}")
-async def usage_by_reaction(reaction_id: str,
-                            user: CurrentUser = Depends(get_current_user),
-                            _: None = Depends(require_workspaces_enabled)):
-    """Aggregate usage across every Agent Runtime a Reaction spawned — the
-    per-Reaction rollup the Phase-2 budget/dead-man and Phase-3 fleet consume."""
-    from services.compute.agent_usage import reaction_usage
-
-    runtimes = await run_in_threadpool(get_repository().usage_by_reaction, reaction_id)
-    if not getattr(user, "is_super_admin", False):
-        runtimes = [w for w in runtimes if w.owner_id == user.id]
-    return await run_in_threadpool(reaction_usage, reaction_id, runtimes)
 
 
 @router.post("/{runtime_id}/commit")

@@ -30,10 +30,8 @@ from services.compute.env_routes import router as env_router
 from services.compute.favorites import router as favorites_router
 from services.compute.foundry_read import router as foundry_read_router
 from services.compute.foundry_write import router as foundry_write_router
-from services.compute.agent_headless import router as agent_headless_router
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
-from services.compute.reactions import router as reactions_router
 from services.compute.runtimes import alias_router as instances_alias_router
 from services.compute.runtimes import router as runtimes_router
 from services.compute.model_runtimes_internal import router as model_runtimes_internal_router
@@ -91,12 +89,6 @@ app.include_router(pv_files_router)
 
 # Named-query metrics proxy (GBAC-scoped Prometheus; the only browser↔Prom path).
 app.include_router(metrics_proxy_router)
-
-# Headless runs of a published agent definition; removed with Reactions (CAT-401).
-app.include_router(agent_headless_router)
-
-# Reactions — event→agent wire (spec 0caa3c5e P2). CRUD + arm/disarm + dry-run.
-app.include_router(reactions_router)
 
 # Membership-enforced Foundry reads (Foundry MCP F3): /foundry/workspaces[/{ref}/runtimes].
 app.include_router(foundry_read_router)
@@ -172,14 +164,3 @@ async def startup():
             logger.info("Dockerfile seed: %s", counts)
     except Exception as e:
         logger.warning(f"Dockerfile seed failed (non-fatal): {e}")
-
-    # Reaction dispatcher (spec 0caa3c5e P2) — consumer-group workers that spawn
-    # an Agent Runtime per matching event. Runs on every compute replica; the
-    # per-Reaction consumer groups make N replicas spawn one agent per event.
-    try:
-        if is_feature_enabled("workspaces_enabled"):
-            from core.reactions.dispatcher import start_reaction_dispatcher
-            start_reaction_dispatcher()
-            logger.info("Reaction dispatcher started (owned by catalyst-compute)")
-    except Exception as e:
-        logger.warning(f"Failed to start reaction dispatcher: {e}")

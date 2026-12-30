@@ -265,8 +265,7 @@ async def test_start_replaces_the_workload_of_an_application_in_error(status, ex
         id=uuid4(), slug="abc", status=status, type="application", owner_id=uuid4(),
         package_id=None, app_port=8080, cpus=1, memory_mb=512, storage_gb=1, subdomain="web",
         access_tier="workspace", namespace="ns", project_ref="acme/site", workspace_ref=None,
-        app_command="run", app_health_path=None, idle_timeout_minutes=30, protocol_port=None,
-        headless_service_account_id=None, token_quota_monthly=None, always_on=False,
+        app_command="run", app_health_path=None, always_on=False,
         ingress_host="web.example")
     ws.name = "site--web"
     repo = MagicMock()

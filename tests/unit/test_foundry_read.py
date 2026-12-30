@@ -43,7 +43,7 @@ def _runtime(slug, *, owner=ALICE_ID, project_ref=None, workspace_ref=None,
     now = datetime.now(timezone.utc)
     return Workspace(
         id=uuid4(), slug=slug, name=slug, description=None, status=status, type=rtype,
-        app_command="API_KEY=s3cr3t python app.py", agent_output="secret output",
+        app_command="API_KEY=s3cr3t python app.py",
         lake_key_id=uuid4(),
         status_message=None, runtime_id=uuid4(), package_id=None, template_id=None,
         cpus=1.0, memory_mb=1024, storage_gb=5, namespace=f"catalyst-ws-{slug}",
@@ -117,12 +117,10 @@ def harness(monkeypatch):
     rows = {
         "alice-dev": _runtime("alice-dev", project_ref="acme/site"),
         "bob-app": _runtime("bob-app", owner=BOB_ID, project_ref="ACME/shop"),
-        "bob-agent": _runtime("bob-agent", owner=BOB_ID, workspace_ref="Acme"),
+        "bob-scoped": _runtime("bob-scoped", owner=BOB_ID, workspace_ref="Acme"),
         "other": _runtime("other", owner=BOB_ID, project_ref="globex/site"),
         "other-ws": _runtime("other-ws", owner=BOB_ID, workspace_ref="globex"),
         "loose": _runtime("loose", owner=BOB_ID),
-        "bob-pod": _runtime("bob-pod", owner=BOB_ID, workspace_ref="acme", rtype=RuntimeType.AGENT),
-        "alice-pod": _runtime("alice-pod", project_ref="acme/site", rtype=RuntimeType.AGENT),
         # workspace_ref wins over the project_ref org (precedence, not OR).
         "split": _runtime("split", owner=BOB_ID, workspace_ref="globex", project_ref="acme/x"),
     }
@@ -228,20 +226,12 @@ def test_member_sees_teammates_runtimes_attributed_to_the_workspace(harness):
     assert r.status_code == 200, r.text
     by_slug = {row["slug"]: row for row in r.json()}
     # project_ref org (case-insensitive) and row.workspace_ref both attribute.
-    assert set(by_slug) == {"alice-dev", "bob-app", "bob-agent"}
+    assert set(by_slug) == {"alice-dev", "bob-app", "bob-scoped"}
     assert by_slug["bob-app"]["mine"] is False and by_slug["alice-dev"]["mine"] is True
-    assert by_slug["bob-agent"]["workspace_ref"] == "Acme"
+    assert by_slug["bob-scoped"]["workspace_ref"] == "Acme"
     assert by_slug["alice-dev"]["workspace_ref"] is None
     # The only widened fetch, and it never includes terminated rows.
     assert harness.repo.list_kwargs == [{"is_super_admin": True, "include_terminated": False}]
-
-
-def test_agent_rows_never_appear(harness):
-    for user in (_user(), _user("admin@example.com", uid=uuid4(), super_admin=True)):
-        harness.state.user = user
-        rows = harness.client.get("/foundry/workspaces/acme/runtimes").json()
-        assert all(r["type"] != "agent" for r in rows)
-        assert not {"bob-pod", "alice-pod"} & {r["slug"] for r in rows}
 
 
 def test_non_owner_rows_use_the_reduced_projection(harness):
@@ -250,7 +240,7 @@ def test_non_owner_rows_use_the_reduced_projection(harness):
     teammate = by_slug["bob-app"]
     assert set(teammate) == REDUCED_ROW_KEYS and teammate["mine"] is False
     for hidden in ("ssh_nodeport", "namespace", "owner_id", "app_command", "app_port",
-                   "app_health_path", "config_source", "agent_output"):
+                   "app_health_path", "config_source"):
         assert hidden not in teammate
     assert "s3cr3t" not in json.dumps(teammate)
     # The caller's own row keeps the full /runtimes shape.
@@ -310,7 +300,7 @@ def test_detail_of_teammates_runtime_is_the_reduced_projection(harness):
     body = r.json()
     assert set(body) == REDUCED_ROW_KEYS | DETAIL_EXTRA_KEYS
     assert body["mine"] is False and body["project_ref"] == "ACME/shop"
-    assert "s3cr3t" not in r.text and "secret output" not in r.text
+    assert "s3cr3t" not in r.text
 
 
 def test_super_admin_detail_keeps_the_full_shape(harness):
@@ -318,13 +308,6 @@ def test_super_admin_detail_keeps_the_full_shape(harness):
     rid = harness.rows["bob-app"].id
     body = harness.client.get(f"/foundry/workspaces/acme/runtimes/{rid}").json()
     assert set(body) == set(Workspace.model_fields)
-
-
-@pytest.mark.parametrize("slug", ["bob-pod", "alice-pod"])
-def test_detail_of_agent_runtime_is_404(harness, slug):
-    rid = harness.rows[slug].id
-    r = harness.client.get(f"/foundry/workspaces/acme/runtimes/{rid}")
-    assert r.status_code == 404 and r.json() == {"detail": "Runtime not found"}
 
 
 @pytest.mark.parametrize("slug", ["other", "other-ws", "loose", "split"])
@@ -352,7 +335,7 @@ def test_detail_requires_membership_before_lookup(harness):
 def test_canonical_runtimes_list_rows_carry_workspace_ref(harness):
     harness.state.user = _user("bob@example.com", uid=BOB_ID)
     rows = {r["slug"]: r for r in harness.client.get("/runtimes").json()}
-    assert rows["bob-agent"]["workspace_ref"] == "Acme"
+    assert rows["bob-scoped"]["workspace_ref"] == "Acme"
     assert rows["bob-app"]["workspace_ref"] is None
 
 

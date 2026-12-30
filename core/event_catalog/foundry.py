@@ -124,7 +124,7 @@ def runtime_event(event_type: str, description: str, *fields: F,
         subject_type="runtime", subject="example-runtime", subject_description="Slug of the Runtime",
         fields=(F("workspace_id", "Id of the Runtime (the older name for it, not a Foundry "
                   "Workspace)", sample_id(40)),
-                F("runtime_type", "development, application, model or agent", runtime_type),
+                F("runtime_type", "development, application or model", runtime_type),
                 *fields))
     return EventType(event_type, description=description, **{**values, **kw})
 

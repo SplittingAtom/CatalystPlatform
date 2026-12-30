@@ -1,7 +1,7 @@
 """CAT-403: Langflow, n8n, opencode and the Claude Code workspace are gone.
-CAT-388 added the foundry-agent reference image to the same rule.
+CAT-388 added the foundry-agent reference image to the same rule, CAT-401 catalyst-agent-pi.
 
-ac-1 — none of the four is seeded on a fresh install, and a request to create
+ac-1 — none of them is seeded on a fresh install, and a request to create
 or start a Runtime on one is refused with a clear message, even where an older
 database still holds the catalog row marked ``ready``.
 ac-2 (static part) — every Container that stays is still seeded and still has
@@ -32,10 +32,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 INIT_DIR = REPO_ROOT / "docker" / "supabase" / "init"
 MIGRATIONS_DIR = REPO_ROOT / "docker" / "supabase" / "migrations"
 RETIRE_MIGRATIONS = [MIGRATIONS_DIR / "retire_agent_containers.sql",
-                     MIGRATIONS_DIR / "retire_foundry_agent_container.sql"]  # CAT-388
+                     MIGRATIONS_DIR / "retire_foundry_agent_container.sql",  # CAT-388
+                     MIGRATIONS_DIR / "retire_agent_pi_container.sql"]  # CAT-401
 
 RETIRED_SLUGS = sorted(RETIRED_CONTAINERS)
-RETIRED_IMAGE_DIRS = ["langflow", "n8n", "opencode", "claude-code", "foundry-agent"]
+RETIRED_IMAGE_DIRS = ["langflow", "n8n", "opencode", "claude-code", "foundry-agent", "catalyst-agent-pi"]
 KEPT_SLUGS = [
     "jupyterlab", "code-server", "marimo",
     "python-app", "node-app", "automl-studio", "catalyst-mlserver",
@@ -143,8 +144,7 @@ def _runtime(slug, status=ComputeRuntimeStatus.READY):
     return Runtime(
         id=uuid4(), slug=slug, name=slug, description=None,
         image=f"registry/workspace-{slug}:latest", app_port=8080,
-        supported_types=[RuntimeType.DEVELOPMENT, RuntimeType.APPLICATION,
-                         RuntimeType.AGENT],
+        supported_types=[RuntimeType.DEVELOPMENT, RuntimeType.APPLICATION],
         source_type=ComputeRuntimeSourceType.BUILTIN, source_image=None,
         status=status, owner_id=None, created_at=now, updated_at=now,
     )
@@ -193,9 +193,8 @@ def _resolve(p, runtime_type="development"):
 def test_creating_a_runtime_on_a_retired_container_is_refused(slug, status):
     """Refused by slug: setting the row back to ``ready`` does not revive it."""
     p = _provisioner(_FakeRepo(_runtime(slug, status)))
-    rtype = "agent" if slug in ("opencode-agent", "foundry-agent") else "development"
     with pytest.raises(ValueError) as exc:
-        _resolve(p, rtype)
+        _resolve(p)
     msg = str(exc.value)
     assert RETIRED_CONTAINERS[slug] in msg
     assert "removed from Foundry" in msg and "can no longer be started" in msg

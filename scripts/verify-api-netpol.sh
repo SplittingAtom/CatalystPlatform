@@ -62,7 +62,6 @@ for app in prometheus flight-rust mcp foundry-mcp terminal workspaces-app api; d
   expect "$app" OK "$(probe "np-$app" $NS --labels="app.kubernetes.io/name=$app")"
 done
 expect "workspaces-bff" OK "$(probe np-bff $NS --labels=app=workspaces-bff)"
-expect "reactions-demo" OK "$(probe np-demo $NS --labels=app.kubernetes.io/part-of=catalyst-demos,catalyst.io/demo=1)"
 
 echo "== denied: unlabelled pod in catalyst namespace (e.g. compromised misc pod)"
 expect "catalyst/unlabelled" BLOCKED "$(probe np-stranger $NS)"

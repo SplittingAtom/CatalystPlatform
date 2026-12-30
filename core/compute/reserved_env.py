@@ -49,18 +49,10 @@ _SYSTEM_TIER_NAMES: tuple[str, ...] = (
     "CATALYST_MODELS_URL",
     "CATALYST_MCP_URL",
     "CATALYST_FOUNDRY_API_URL",
-    # Headless Agent Runtime spawn contract (spec 0caa3c5e P1). Injected as
-    # explicit env for batch agents; CATALYST_*-reserved so an admin var can
-    # never shadow the prompt, timeout, or passthrough ids.
     # Model Serving instance tokens (spec fb278c86 phase 3) — kept in
     # lockstep with provisioner._serving_env.
     "CATALYST_SERVING_URL",
     "CATALYST_SERVING_TOKEN",
-    "CATALYST_AGENT_PROMPT",
-    "CATALYST_AGENT_PROMPT_FILE",
-    "CATALYST_AGENT_TIMEOUT",
-    "CATALYST_REACTION_ID",
-    "CATALYST_CORRELATION_ID",
     "OPENAI_BASE_URL",
     "OPENAI_API_KEY",
     "ANTHROPIC_BASE_URL",

@@ -102,11 +102,6 @@ def load(files: dict[str, str]) -> dict[str, Module]:
                 module.imported |= {(source_file, a.name) for a in node.names}
             elif isinstance(node, ast.Call):
                 name = _callee(node)
-                # A publisher handed in as a default argument is called by the
-                # parameter's name (core/compute/agent_wake.py).
-                default = func.params().get(name) if isinstance(node.func, ast.Name) else None
-                if isinstance(default, ast.Name):
-                    name = default.id
                 module.calls.append((module.imports.get(name, name), node, func))
         modules[path] = module
     return modules
@@ -275,18 +270,9 @@ def _identity_events(module: Module) -> set[str]:
     return out
 
 
-def _agent_terminal_states(module: Module) -> set[str]:
-    for node in ast.walk(module.tree):
-        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "_AGENT_TERMINAL":
-            return set(ast.literal_eval(node.value))
-    raise Unresolved("core/compute/provisioner.py: _AGENT_TERMINAL not found")
-
-
 _SPECIAL: dict[tuple[str, str], Callable[[Module], set[str]]] = {
     ("core/catalog.py", "event_type"): _catalog_operations,
     ("core/auth_events.py", "event.event_type"): _identity_events,
-    # ``if phase in self._AGENT_TERMINAL: finalize_agent_run(workspace, phase)``
-    ("core/compute/provisioner.py", "phase"): _agent_terminal_states,
 }
 _STREAM_SPECIAL = {("core/catalog.py", "stream_key"): CATALOG_OPERATIONS}
 

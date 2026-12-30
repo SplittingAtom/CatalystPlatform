@@ -43,8 +43,8 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 -- Foundry Runtime type system (spec 1f94d8b3 D1/D2). Containers declare
--- supported_types; each Runtime (instance) carries an immutable type. Only
--- 'development' is provisionable in v1; 'application'/'agent' are reserved.
+-- supported_types; each Runtime (instance) carries an immutable type.
+-- 'agent' was removed by CAT-401; Postgres cannot drop an enum value.
 DO $$ BEGIN
     CREATE TYPE runtime_type AS ENUM ('development', 'application', 'agent', 'model');
 EXCEPTION WHEN duplicate_object THEN null; END $$;
@@ -169,23 +169,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     access_tier VARCHAR(20) NOT NULL DEFAULT 'workspace',  -- private|workspace|authenticated|public
     config_source VARCHAR(20),                       -- foundry_yaml|panel|container
 
-    -- Agent-type fields (v1.4, spec D12/D14/D15). NULL/default for other types.
-    protocol_port INTEGER,                           -- Foundry Agent Protocol port
-    always_on BOOLEAN NOT NULL DEFAULT FALSE,        -- opt-out of idle hibernation
-    idle_timeout_minutes INTEGER NOT NULL DEFAULT 30,
-    token_quota_monthly BIGINT,                      -- optional; NULL = no quota
-
-    -- Headless Agent Runtime run state (spec 0caa3c5e P1). NULL agent_state ⇒
-    -- not a batch agent. Set only when spawned with a prompt (run-to-completion).
-    agent_state VARCHAR(16),                         -- pending|running|completed|failed|timeout
-    agent_exit_code INTEGER,
-    agent_output TEXT,                               -- captured final message (P2 result loop)
-    agent_timeout_seconds INTEGER,
-    agent_reaction_id VARCHAR(128),                  -- passthrough (null for manual spawns)
-    agent_correlation_id VARCHAR(128),
-    agent_started_at TIMESTAMPTZ,
-    agent_finished_at TIMESTAMPTZ,
-    agent_hibernate_on_completion BOOLEAN NOT NULL DEFAULT FALSE,
+    always_on BOOLEAN NOT NULL DEFAULT FALSE,        -- set for model Runtimes
 
     runtime_id UUID NOT NULL REFERENCES compute_runtimes(id) ON DELETE RESTRICT,
     package_id UUID REFERENCES compute_packages(id) ON DELETE SET NULL,
@@ -206,7 +190,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     model_key_id UUID,  -- per-instance Model Gateway virtual key (WS 29c90b93)
     serving_token_id UUID,  -- instance-bound serving token (spec fb278c86 phase 3)
     project_ref VARCHAR(512),  -- '{workspace}/{project}' scope for env-var injection (WS 2e20b90c)
-    workspace_ref VARCHAR(63),  -- explicit Workspace scope for Project-less Agent pods (fc2ee8af D2)
+    workspace_ref VARCHAR(63),  -- explicit Workspace scope of a Runtime without a Project
     -- Arbitrary annotations (e.g. provisioning phase, ttyd flags, metrics hints)
     annotations JSONB NOT NULL DEFAULT '{}'::jsonb,
     locked BOOLEAN NOT NULL DEFAULT FALSE,
@@ -247,26 +231,6 @@ CREATE INDEX IF NOT EXISTS idx_compute_workspaces_active
 -- but not its address (CAT-419; mirrors migrations/subdomain_reuse.sql).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_workspaces_subdomain
     ON compute_workspaces(subdomain) WHERE subdomain IS NOT NULL AND status <> 'terminated';
-
--- Agent run history (v1.4, D16). No FK — rows OUTLIVE the Runtime.
-CREATE TABLE IF NOT EXISTS agent_runs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    workspace_id UUID NOT NULL,
-    agent_slug VARCHAR(64) NOT NULL,
-    caller_id UUID,
-    kind VARCHAR(16) NOT NULL DEFAULT 'invoke',
-    status VARCHAR(16) NOT NULL DEFAULT 'running',
-    tokens_in BIGINT NOT NULL DEFAULT 0,
-    tokens_out BIGINT NOT NULL DEFAULT 0,
-    transcript_key VARCHAR(512),
-    error TEXT,
-    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    finished_at TIMESTAMPTZ,
-    duration_ms INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_agent_runs_workspace ON agent_runs(workspace_id);
-CREATE INDEX IF NOT EXISTS idx_agent_runs_started ON agent_runs(started_at DESC);
-CREATE INDEX IF NOT EXISTS idx_agent_runs_caller ON agent_runs(caller_id);
 
 -- ============================================================================
 -- PER-WORKSPACE GROUP ACCESS (GBAC overlay)
@@ -570,16 +534,6 @@ VALUES
         8000, 'builtin', 'ready', ARRAY['application']::runtime_type[], FALSE)
 ON CONFLICT (slug) DO NOTHING;
 
--- Catalyst Agent (Pi) — mirror of docker/supabase/migrations/catalyst_agent_pi_container.sql
--- for fresh installs (spec fc2ee8af). supported_types = {agent}: no editor, no ingress.
-INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status, supported_types, supports_pause)
-VALUES
-    ('catalyst-agent-pi', 'Catalyst Agent (Pi)',
-        'Conversational Catalyst Agent — one Pi RPC pod per user and workspace, lake access via the platform MCP server, driver-enforced approvals',
-        'git.atom.splittingatom.io/catalyst-containers/workspace-catalyst-agent-pi:latest',
-        8099, 'builtin', 'ready', ARRAY['agent']::runtime_type[], FALSE)
-ON CONFLICT (slug) DO NOTHING;
-
 -- ============================================================================
 -- COMMENTS
 -- ============================================================================
@@ -598,30 +552,6 @@ COMMENT ON TABLE compute_builds IS
     'History of Kaniko runtime image builds.';
 COMMENT ON TABLE compute_audit_log IS
     'Audit trail for compute module actions (create/start/stop/delete/build).';
-
--- ===========================================================================
--- REACTIONS (spec 0caa3c5e P2) — the event→agent wire. Distinct from the
--- legacy `reactors`/`workloads` remote-execution tables.
--- ===========================================================================
-CREATE TABLE IF NOT EXISTS reactions (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name            VARCHAR(200) NOT NULL,
-    description     TEXT,
-    status          VARCHAR(16) NOT NULL DEFAULT 'draft',   -- draft|armed|disarmed|tripped
-    disarmed_reason TEXT,
-    match           JSONB NOT NULL,
-    dispatch        JSONB NOT NULL,
-    guardrails      JSONB NOT NULL DEFAULT '{}'::jsonb,
-    spawn_count     BIGINT NOT NULL DEFAULT 0,
-    last_triggered_at TIMESTAMPTZ,
-    owner_id        UUID NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_reactions_status ON reactions(status);
-CREATE INDEX IF NOT EXISTS idx_reactions_owner  ON reactions(owner_id);
-COMMENT ON TABLE reactions IS
-    'Event-triggered agent Reactions (when event → wake agent with prompt, under guardrails).';
 
 -- ===========================================================================
 -- APPLICATION DEPLOY ATTEMPTS (CAT-390) — mirrors migrations/app_deploys.sql.

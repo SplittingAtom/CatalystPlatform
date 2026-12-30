@@ -67,7 +67,7 @@ Browser ── foundry.atom.splittingatom.io
 - Each instance gets its own namespace (`catalyst-ws-*`) with
   ResourceQuota/LimitRange/NetworkPolicy (kube-router enforces; kube-system
   ingress is allowed so Traefik can reach the app port).
-- Provision-time inputs: **type** (development/application/agent), runtime
+- Provision-time inputs: **type** (development/application), runtime
   (container — the picker filters to Containers whose `supported_types` include
   the chosen type), cpus, memory_mb, storage_gb, optional package bundle. A
   pre-provision quota check rejects over-asks.
@@ -224,10 +224,6 @@ runs must declare that type in its `supported_types`:
   supports git-ref deploy/rollback (in the background, with a status to
   poll: [application-deploys.md](application-deploys.md)), health, image
   upgrade, and Longhorn snapshot/revert. Cap: `max_application_runtimes`.
-- **agent** — being retired. Conversational agents were removed (CAT-388);
-  Kaiju is where agents run. What is left is the headless run that Reactions
-  start, which is frozen and goes with them in CAT-401: see
-  [event-driven-agents.md](../event-driven-agents.md).
 - **model** — one MLServer pod per Model Deployment, serving a pinned model
   version (spec `fb278c86`). Also headless: no Ingress, no PVC (the artifact
   is pulled at startup), readiness gated on the engine's `/v2/health/ready`,
@@ -235,7 +231,7 @@ runs must declare that type in its `supported_types`:
   `max_model_deployments` per workspace, counted over deployments so a surge
   promote never trips it. See [model-serving.md](model-serving.md).
 
-`application`, `agent` and `model` Runtimes require a project (repo). All
+`application` and `model` Runtimes require a project (repo). All
 types emit canonical `compute.runtime.*` events (plus deprecated
 `workspace.*`).
 
@@ -298,7 +294,8 @@ preinstall `catalyst_lake`. Langflow, n8n, opencode and the Claude Code workspac
 removed on 2026-12-30 (CAT-403): agents run in Kaiju, and a Runtime on one of
 those Containers can no longer be created or started. Admins can add runtimes from the **Containers** page: import an
 image reference or build an inline Dockerfile (Kaniko → Forgejo registry).
-The `foundry-agent` reference image was retired the same way (CAT-388).
+The agent images `foundry-agent` (CAT-388) and `catalyst-agent-pi` (CAT-401) were retired the same
+way, and with them the `agent` Runtime type.
 
 ## Embedded instance view & git integration
 

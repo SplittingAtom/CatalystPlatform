@@ -5,7 +5,7 @@
 # Client inventory (live CLIENT LIST 2026-11-29 + manifests): api, compute,
 # duckdb-query, scheduler-worker, serving, catalyst-serving-router, models
 # (adapter), workspaces-bff, workspaces-app, flight-rust (CAT-286), catalyst-models
-# (LiteLLM cache, opt-in). Foundry workloads / headless agents / Reactions do NOT
+# (LiteLLM cache, opt-in). Foundry workloads do NOT
 # connect to Valkey: they reach the Event Hub over HTTP/SSE through the api
 # (docs/event-hub-agent-development.md), and core/compute injects no Valkey env.
 # So an L4 allow-list is sufficient; no ACL user is needed (residual risk: a

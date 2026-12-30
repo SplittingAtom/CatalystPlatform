@@ -2,7 +2,7 @@
 
 THE authorization decision for a deployed Runtime: every route that reads or
 changes one asks :func:`authorize`. "Deployed" means an application, or the
-container behind a model deployment. Development and agent Runtimes keep the
+container behind a model deployment. Development Runtimes keep the
 rules they had.
 
 ==================  ==========================  =====================

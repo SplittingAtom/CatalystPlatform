@@ -7,7 +7,7 @@ Two questions a person has about a filter:
 * **Does my subscriber work?** :func:`send_test_event` sends the catalog's
   sample to one subscription. It goes into that subscription's own queue (a
   consumer group) or outbox (a webhook), never onto a stream. So it does not
-  reach the firehose, SSE, the lake log, another subscription or a Reaction.
+  reach the firehose, SSE, the lake log or another subscription.
 """
 
 from __future__ import annotations

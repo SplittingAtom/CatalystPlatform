@@ -1,8 +1,7 @@
 """Foundry Workspace membership — the one compute-side answer to "is this
 caller in Workspace X?" (Forgejo org membership; owners included).
 
-Shared by the headless agent route (``agent_headless``)
-and the membership-enforced Foundry read routes (``foundry_read.py``), so the
+Used by the membership-enforced Foundry read routes (``foundry_read.py``), so the
 rule cannot fork. Fail closed: any Forgejo error is "not a member". Super-admins
 short-circuit before Forgejo is touched, so admin access survives an outage.
 """

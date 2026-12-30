@@ -18,9 +18,9 @@ from .identity_db import IdentityDB
 from .routes import apps_launcher, clusters, deployments, env, favorites, identity, inspect, instances, metrics, models, projects, pypi, serving, serving_test, session, sse, terminal, webhooks, workspaces
 from .routes import settings as settings_routes
 from .routes import compute_admin as compute_admin_routes
+from .routes import event_hub as event_hub_routes
 from .routes import git_admin as git_admin_routes
 from .routes import instances_global as instances_global_routes
-from .routes import reactions_hub as reactions_hub_routes
 from .sync import ForgeSync
 
 logger = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(compute_admin_routes.router)
     app.include_router(git_admin_routes.router)
     app.include_router(instances_global_routes.router)
-    app.include_router(reactions_hub_routes.router)
+    app.include_router(event_hub_routes.router)
     app.include_router(metrics.router)
     app.include_router(env.router)
     app.include_router(inspect.router)

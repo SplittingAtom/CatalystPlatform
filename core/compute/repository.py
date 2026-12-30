@@ -60,10 +60,7 @@ _WORKSPACE_COLUMNS = """
     w.id, w.slug, w.name, w.description, w.status, w.status_message, w.type,
     w.subdomain, w.app_command, w.app_port, w.app_health_path,
     w.access_tier, w.config_source,
-    w.protocol_port, w.always_on, w.idle_timeout_minutes, w.token_quota_monthly,
-    w.agent_state, w.agent_exit_code, w.agent_output, w.agent_timeout_seconds,
-    w.agent_reaction_id, w.agent_correlation_id, w.agent_started_at,
-    w.agent_finished_at, w.agent_hibernate_on_completion, w.headless_service_account_id,
+    w.always_on,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
     w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id, w.lake_tables,
@@ -77,9 +74,11 @@ _WORKSPACE_COLUMNS = """
     u.display_name AS owner_name
 """
 
+# Rows of the removed "agent" type are left out: RuntimeType no longer has it, so
+# reading one would fail. They stay until drop_agents_and_reactions.sql has run (CAT-401).
 _WORKSPACE_JOINS = """
     FROM compute_workspaces w
-    JOIN compute_runtimes r ON r.id = w.runtime_id
+    JOIN compute_runtimes r ON r.id = w.runtime_id AND w.type::text <> 'agent'
     LEFT JOIN compute_packages p ON p.id = w.package_id
     LEFT JOIN public.users u ON u.id = w.owner_id
 """
@@ -154,10 +153,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         app_health_path: Optional[str] = None,
         access_tier: str = "workspace",
         config_source: Optional[str] = None,
-        protocol_port: Optional[int] = None,
         always_on: bool = False,
-        idle_timeout_minutes: int = 30,
-        token_quota_monthly: Optional[int] = None,
         lake_tables: Optional[Sequence[str]] = None,
     ) -> Workspace:
         """Insert a new workspace row in ``pending`` status.
@@ -175,7 +171,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                     (slug, name, description, status, type,
                      subdomain, app_command, app_port, app_health_path,
                      access_tier, config_source, lake_tables,
-                     protocol_port, always_on, idle_timeout_minutes, token_quota_monthly,
+                     always_on,
                      runtime_id, runtime_version_id,
                      package_id, template_id,
                      cpus, memory_mb, storage_gb,
@@ -183,7 +179,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 VALUES (%s, %s, %s, 'pending', %s,
                         %s, %s, %s, %s,
                         %s, %s, %s,
-                        %s, %s, %s, %s,
+                        %s,
                         %s, %s,
                         %s, %s,
                         %s, %s, %s,
@@ -196,7 +192,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                     subdomain, app_command, app_port, app_health_path,
                     str(getattr(access_tier, "value", access_tier) or "workspace"),
                     config_source, list(lake_tables) if lake_tables is not None else None,
-                    protocol_port, always_on, idle_timeout_minutes, token_quota_monthly,
+                    always_on,
                     str(runtime_id),
                     str(runtime_version_id) if runtime_version_id else None,
                     str(package_id) if package_id else None,
@@ -567,8 +563,8 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
 
     def count_unusable_lake_keys(self) -> dict[str, int]:
         """Running Runtimes that cannot sign in to the lake, by reason:
-        ``expired``, ``revoked`` or ``missing`` (the mint failed). Model servers,
-        headless agents and applications that declare no tables hold no lake key
+        ``expired``, ``revoked`` or ``missing`` (the mint failed). Model servers
+        and applications that declare no tables hold no lake key
         by design and are left out."""
         counts = {"expired": 0, "revoked": 0, "missing": 0}
         with self._get_cursor() as cursor:
@@ -580,8 +576,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 FROM compute_workspaces w
                 LEFT JOIN public.user_api_keys k ON k.id = w.lake_key_id
                 WHERE w.status::text IN ('ready', 'paused')
-                  AND w.type::text <> 'model'
-                  AND w.headless_service_account_id IS NULL
+                  AND w.type::text NOT IN ('model', 'agent')
                   AND (w.lake_key_id IS NOT NULL OR cardinality(w.lake_tables) IS DISTINCT FROM 0)
                   AND (k.id IS NULL OR NOT k.is_active OR k.expires_at < NOW())
                 GROUP BY 1
@@ -612,85 +607,6 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 (str(token_id) if token_id is not None else None, str(workspace_id)),
             )
 
-    def update_agent_run_state(
-        self,
-        workspace_id: UUID,
-        state: str,
-        *,
-        exit_code: "int | None" = None,
-        output: "str | None" = None,
-        timeout_seconds: "int | None" = None,
-        reaction_id: "str | None" = None,
-        correlation_id: "str | None" = None,
-        hibernate_on_completion: "bool | None" = None,
-        started: bool = False,
-        finished: bool = False,
-    ) -> None:
-        """Update the headless batch-agent state on a Runtime row (spec 0caa3c5e).
-
-        ``started`` stamps ``agent_started_at`` (spawn); ``finished`` stamps
-        ``agent_finished_at`` (terminal). Passthrough ids + config are only set
-        when provided (spawn), so terminal updates don't clobber them.
-        """
-        sets = ["agent_state = %s"]
-        params: list[Any] = [state]
-        if exit_code is not None:
-            sets.append("agent_exit_code = %s"); params.append(int(exit_code))
-        if output is not None:
-            sets.append("agent_output = %s"); params.append(output)
-        if timeout_seconds is not None:
-            sets.append("agent_timeout_seconds = %s"); params.append(int(timeout_seconds))
-        if reaction_id is not None:
-            sets.append("agent_reaction_id = %s"); params.append(reaction_id)
-        if correlation_id is not None:
-            sets.append("agent_correlation_id = %s"); params.append(correlation_id)
-        if hibernate_on_completion is not None:
-            sets.append("agent_hibernate_on_completion = %s")
-            params.append(bool(hibernate_on_completion))
-        if started:
-            sets.append("agent_started_at = NOW()")
-        if finished:
-            sets.append("agent_finished_at = NOW()")
-        params.append(str(workspace_id))
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                f"UPDATE compute_workspaces SET {', '.join(sets)} WHERE id = %s",
-                tuple(params),
-            )
-
-    def list_running_agent_runs(self) -> list[Workspace]:
-        """Batch Agent Runtimes still in flight (pending|running) — the
-        reconciler's work list."""
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} "
-                "WHERE w.agent_state IN ('pending', 'running')"
-            )
-            return [_row_to_workspace(r) for r in cursor.fetchall()]
-
-    def count_running_agents_for_reaction(self, reaction_id: str) -> int:
-        """In-flight (pending|running) agents a Reaction has spawned — the
-        concurrency-guardrail counter (spec 0caa3c5e P2)."""
-        with self._get_cursor() as cur:
-            cur.execute(
-                "SELECT count(*) AS c FROM compute_workspaces "
-                "WHERE agent_reaction_id = %s AND agent_state IN ('pending','running')",
-                (reaction_id,))
-            row = cur.fetchone()
-            return int(row["c"]) if row else 0
-
-    def usage_by_reaction(self, reaction_id: str) -> list[Workspace]:
-        """All Agent Runtimes spawned by one Reaction — for the per-Reaction
-        usage rollup (runtime-minutes from timestamps; tokens joined from the
-        gateway by slug)."""
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                f"SELECT {_WORKSPACE_COLUMNS} {_WORKSPACE_JOINS} "
-                "WHERE w.agent_reaction_id = %s ORDER BY w.created_at",
-                (reaction_id,),
-            )
-            return [_row_to_workspace(r) for r in cursor.fetchall()]
-
     def update_workspace_project_ref(
         self, workspace_id: UUID, project_ref: "str | None"
     ) -> None:
@@ -702,19 +618,10 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 (project_ref, str(workspace_id)),
             )
 
-    def update_workspace_headless_sa(self, workspace_id: UUID, service_account_id: "UUID | None") -> None:
-        """Persist the service account a headless agent pod runs as (fc2ee8af D12)."""
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "UPDATE compute_workspaces SET headless_service_account_id = %s WHERE id = %s",
-                (str(service_account_id) if service_account_id else None, str(workspace_id)),
-            )
-
     def update_workspace_workspace_ref(
         self, workspace_id: UUID, workspace_ref: "str | None"
     ) -> None:
-        """Persist the explicit Workspace scope of a per-(principal, workspace)
-        Agent pod (spec fc2ee8af D2) — set when there is no Project."""
+        """Persist the explicit Workspace scope of a Runtime."""
         with self._get_cursor() as cursor:
             cursor.execute(
                 "UPDATE compute_workspaces SET workspace_ref = %s WHERE id = %s",
@@ -753,57 +660,6 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
             cursor.execute(sql, params)
             row = cursor.fetchone()
             return int(row["c"]) if row else 0
-
-    # =====================================================================
-    # Agent runs (v1.4 D16) — retained indefinitely, survive Runtime deletion.
-    # =====================================================================
-
-    def create_agent_run(self, workspace_id: UUID, agent_slug: str,
-                         caller_id: Optional[UUID], kind: str = "invoke",
-                         status: str = "running") -> UUID:
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "INSERT INTO agent_runs (workspace_id, agent_slug, caller_id, kind, status) "
-                "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                (str(workspace_id), agent_slug,
-                 str(caller_id) if caller_id else None, kind, status),
-            )
-            return cursor.fetchone()["id"]
-
-    def finish_agent_run(self, run_id: UUID, status: str, *,
-                        tokens_in: int = 0, tokens_out: int = 0,
-                        transcript_key: Optional[str] = None,
-                        error: Optional[str] = None,
-                        duration_ms: Optional[int] = None) -> None:
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "UPDATE agent_runs SET status=%s, tokens_in=%s, tokens_out=%s, "
-                "transcript_key=%s, error=%s, duration_ms=%s, finished_at=NOW() "
-                "WHERE id=%s",
-                (status, tokens_in, tokens_out, transcript_key, error,
-                 duration_ms, str(run_id)),
-            )
-
-    def count_active_agent_runs(self, workspace_id: UUID) -> int:
-        """Currently running/queued runs: an agent with one is not idle."""
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "SELECT COUNT(*) AS c FROM agent_runs "
-                "WHERE workspace_id=%s AND status IN ('running','queued')",
-                (str(workspace_id),),
-            )
-            row = cursor.fetchone()
-            return int(row["c"]) if row else 0
-
-    def last_agent_run_finished_at(self, workspace_id: UUID) -> "Optional[datetime]":
-        """When the most recent run finished — the agent idle clock (fc2ee8af)."""
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "SELECT MAX(finished_at) AS t FROM agent_runs WHERE workspace_id=%s",
-                (str(workspace_id),),
-            )
-            row = cursor.fetchone()
-            return row["t"] if row else None
 
     def get_deploys(self, workspace_id: UUID) -> list:
         """Deploy history (newest first) for an Application Runtime (D6)."""
@@ -1340,27 +1196,6 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
             row = cursor.fetchone()
             return _row_to_runtime(row) if row else None
 
-    def get_runtime_by_slug(self, slug: str) -> Optional[Runtime]:
-        """Resolve a Container definition by its slug (used by the Reaction
-        dispatcher to turn a reaction's container_slug into a runtime_id)."""
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                """
-                SELECT r.*, u.display_name AS owner_name,
-                       (r.dockerfile IS NOT NULL) AS has_dockerfile,
-                       av.version_number AS active_version_number,
-                       av.image_tag       AS active_image_tag,
-                       (SELECT COUNT(*) FROM compute_builds b WHERE b.runtime_id = r.id) AS version_count
-                FROM compute_runtimes r
-                LEFT JOIN public.users u ON u.id = r.owner_id
-                LEFT JOIN compute_builds av ON av.id = r.active_version_id
-                WHERE r.slug = %s
-                """,
-                (slug,),
-            )
-            row = cursor.fetchone()
-            return _row_to_runtime(row) if row else None
-
     def list_runtimes(self) -> list[Runtime]:
         with self._get_cursor() as cursor:
             cursor.execute(
@@ -1529,19 +1364,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         app_health_path=row.get("app_health_path"),
         access_tier=AccessTier(row.get("access_tier") or "workspace"),
         config_source=row.get("config_source"),
-        protocol_port=row.get("protocol_port"),
         always_on=bool(row.get("always_on")),
-        idle_timeout_minutes=int(row.get("idle_timeout_minutes") or 30),
-        token_quota_monthly=row.get("token_quota_monthly"),
-        agent_state=row.get("agent_state"),
-        agent_exit_code=row.get("agent_exit_code"),
-        agent_output=row.get("agent_output"),
-        agent_timeout_seconds=row.get("agent_timeout_seconds"),
-        agent_reaction_id=row.get("agent_reaction_id"),
-        agent_correlation_id=row.get("agent_correlation_id"),
-        agent_started_at=row.get("agent_started_at"),
-        agent_finished_at=row.get("agent_finished_at"),
-        agent_hibernate_on_completion=bool(row.get("agent_hibernate_on_completion")),
         runtime_id=row["runtime_id"],
         runtime_name=row.get("runtime_name"),
         runtime_slug=row.get("runtime_slug"),
@@ -1561,7 +1384,6 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         workspace_ref=row.get("workspace_ref"),
         lake_key_id=row.get("lake_key_id"),
         lake_tables=row.get("lake_tables"),
-        headless_service_account_id=row.get("headless_service_account_id"),
         model_key_id=row.get("model_key_id"),
         serving_token_id=row.get("serving_token_id"),
         locked=bool(row["locked"]),
@@ -1584,11 +1406,17 @@ def _parse_supported_types(raw: Any) -> list[RuntimeType]:
     psycopg may hand back a Python list or the ``{a,b}`` array literal string
     depending on whether the enum-array OID is registered. Fall back to
     ``[development]`` for anything unrecognized so reads never fail.
+
+    The removed ``agent`` type (CAT-401) is dropped. A Container that had no
+    other type supports none: the fallback would offer it for development.
     """
     if isinstance(raw, str):
         raw = [t for t in raw.strip("{}").split(",") if t]
     if not isinstance(raw, (list, tuple)) or not raw:
         return [RuntimeType.DEVELOPMENT]
+    raw = [t for t in raw if str(t).strip('"') != "agent"]
+    if not raw:
+        return []
     out: list[RuntimeType] = []
     for t in raw:
         try:
