@@ -95,6 +95,8 @@ async def list_foundry_workspaces(user: CurrentUser = Depends(get_current_user),
         return _none(REASON_NO_IDENTITY)
     try:
         orgs = await (forgejo.list_all_orgs() if super_admin else forgejo.list_user_orgs(username))
+        if orgs and not super_admin and not await forgejo.is_same_person(username, user.email):
+            return _none(REASON_NO_IDENTITY)  # somebody else's account (CAT-421)
     except ForgejoUnavailable as e:
         logger.warning("foundry workspace listing failed (user %s): %s", user.id, e)
         raise HTTPException(status_code=502, detail=DIRECTORY_UNAVAILABLE)

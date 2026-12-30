@@ -64,6 +64,9 @@ class Forge:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, sudo = request.url.raw_path.decode(), request.headers.get("Sudo")
         self.calls.append((path, sudo))
+        if path.startswith("/api/v1/users/"):
+            name = path.rsplit("/", 1)[1]
+            return httpx.Response(200, json={"login": name, "email": f"{name}@example.com"})
         if sudo != "alice":
             return httpx.Response(404)
         if path == "/api/v1/repos/acme/web":
@@ -453,8 +456,17 @@ def test_unknown_ref_is_404_and_creates_nothing(client):
 def test_super_admin_does_not_borrow_the_admin_token(client, email):
     client.user.is_super_admin, client.user.email = True, email
     assert client.post(BASE, json=BODY).status_code == 404
-    assert all(sudo for _, sudo in client.forge.calls)
+    assert all(sudo for path, sudo in client.forge.calls if "/users/" not in path)
     assert client.world.registrations.rows == {}
+
+
+def test_a_look_alike_of_a_writer_is_refused(client):
+    """alice@elsewhere.example derives the username of alice@example.com (CAT-421)."""
+    client.user.email = "alice@elsewhere.example"
+    assert client.post(BASE, json=BODY).status_code == 403
+    client.user.is_super_admin = True        # the file is still not read as alice
+    assert client.post(BASE, json=BODY).status_code == 404
+    assert "alice" not in [sudo for _, sudo in client.forge.calls]
 
 
 def test_caller_without_write_access_is_refused(client):
@@ -663,6 +675,7 @@ def test_access_is_checked_before_anything_else(client):
     assert client.post(BASE, json={**BODY, "access": "public"}).status_code == 400
     assert client.post(BASE, json={**PRIVATE, "deploy": False}).status_code == 400
     assert client.world.model is None and client.forge.calls == [
+        ("/api/v1/users/alice", None),
         ("/api/v1/repos/acme/web", "alice")] * 2      # only the access check
 
 

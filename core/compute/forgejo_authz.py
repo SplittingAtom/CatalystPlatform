@@ -288,6 +288,16 @@ class ForgejoAuthz:
             logger.warning("identity check of %s failed: %s", username, type(e).__name__)
             return False
 
+    async def name_taken(self, name: str) -> bool:
+        """Can no organization get this name? People and organizations share one
+        namespace. Asked before a creator's account is made (CAT-421)."""
+        if name in _RESERVED_FORGE_NAMES:
+            return True
+        status, _ = await self._request("GET", f"/users/{name}")
+        if status not in (200, 404):
+            raise ForgejoUnavailable(f"GET /users returned HTTP {status}")
+        return status == 200
+
     async def create_org(self, org: str, creator: str) -> int:
         """``POST /orgs`` impersonating ``creator`` (who lands in Owners); status."""
         status, _ = await self._request("POST", "/orgs", sudo=creator, json={"username": org})
@@ -378,6 +388,13 @@ class ForgejoAuthz:
         return pruned
 
 
+async def own_username(forgejo: Any, email: "str | None") -> str:
+    """The derived username of ``email`` if the git account under it is that
+    person's, else "" (CAT-421). Fails closed."""
+    username = forgejo_username_for(email or "")
+    return username if username and await forgejo.is_same_person(username, email) else ""
+
+
 def _same_identity(user: dict, email: str) -> bool:
     """Is the Forgejo account ``user`` the active shadow of ``email``?
 
@@ -430,12 +447,12 @@ async def authorize_scope(
     if getattr(user, "is_super_admin", False):
         return True  # platform admin reaches everything
 
-    username = forgejo_username_for(getattr(user, "email", "") or "")
-    if not username:
-        return False
-
     if scope_level == EnvScopeLevel.PLATFORM:
         return False  # only super-admins administer the platform tier
+
+    username = await own_username(forgejo, getattr(user, "email", ""))
+    if not username:
+        return False
 
     if scope_level == EnvScopeLevel.WORKSPACE:
         return await forgejo.is_org_owner(scope_ref or "", username)

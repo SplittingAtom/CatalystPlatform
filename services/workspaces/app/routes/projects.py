@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from ..auth import CatalystUser, require_user
+from ..auth import CatalystUser, require_git_user
 
 router = APIRouter(prefix="/projects/{owner}/{repo}")
 
@@ -12,7 +12,7 @@ async def _resolved_sha(request: Request, owner: str, repo: str, ref: str, sudo:
 
 @router.get("/tree")
 async def get_tree(owner: str, repo: str, request: Request, ref: str = "main",
-                   user: CatalystUser = Depends(require_user)):
+                   user: CatalystUser = Depends(require_git_user)):
     sudo = user.forgejo_username
     sha = await _resolved_sha(request, owner, repo, ref, sudo)
     cache = request.app.state.cache
@@ -26,7 +26,7 @@ async def get_tree(owner: str, repo: str, request: Request, ref: str = "main",
 
 @router.get("/tree-meta")
 async def get_tree_meta(owner: str, repo: str, request: Request, ref: str = "main",
-                        user: CatalystUser = Depends(require_user)):
+                        user: CatalystUser = Depends(require_git_user)):
     """Tree entries enriched for the Files listing: size (from the git tree)
     plus each path's newest commit message + date, resolved server-side in
     one batched pass (capped) so the browser makes a single request."""
@@ -83,7 +83,7 @@ async def get_tree_meta(owner: str, repo: str, request: Request, ref: str = "mai
 
 @router.get("/readme")
 async def get_readme(owner: str, repo: str, request: Request, ref: str = "main",
-                     user: CatalystUser = Depends(require_user)):
+                     user: CatalystUser = Depends(require_git_user)):
     sudo = user.forgejo_username
     sha = await _resolved_sha(request, owner, repo, ref, sudo)
     cache = request.app.state.cache
@@ -97,35 +97,35 @@ async def get_readme(owner: str, repo: str, request: Request, ref: str = "main",
 
 @router.get("/raw/{path:path}")
 async def get_raw(owner: str, repo: str, path: str, request: Request, ref: str = "main",
-                  user: CatalystUser = Depends(require_user)):
+                  user: CatalystUser = Depends(require_git_user)):
     body = await request.app.state.forgejo.get_raw(owner, repo, path, ref, user.forgejo_username)
     return Response(content=body, media_type="application/octet-stream")
 
 
 @router.get("/commits")
 async def list_commits(owner: str, repo: str, request: Request, page: int = 1, limit: int = 30,
-                       user: CatalystUser = Depends(require_user)):
+                       user: CatalystUser = Depends(require_git_user)):
     return await request.app.state.forgejo.list_commits(
         owner, repo, user.forgejo_username, page=page, limit=limit)
 
 
 @router.get("/commits/{sha}/diff")
 async def get_commit_diff(owner: str, repo: str, sha: str, request: Request,
-                          user: CatalystUser = Depends(require_user)):
+                          user: CatalystUser = Depends(require_git_user)):
     diff = await request.app.state.forgejo.get_commit_diff(owner, repo, sha, user.forgejo_username)
     return Response(content=diff, media_type="text/plain")
 
 
 @router.get("/branches")
 async def list_branches(owner: str, repo: str, request: Request,
-                        user: CatalystUser = Depends(require_user)):
+                        user: CatalystUser = Depends(require_git_user)):
     branches = await request.app.state.forgejo.list_branches(owner, repo, user.forgejo_username)
     return [{"name": b.get("name"), "sha": b.get("commit", {}).get("id")} for b in branches]
 
 
 @router.get("/file")
 async def get_file(owner: str, repo: str, request: Request, path: str, ref: str = "main",
-                   user: CatalystUser = Depends(require_user)):
+                   user: CatalystUser = Depends(require_git_user)):
     """Text content of a single file for the in-page file viewer/editor."""
     body = await request.app.state.forgejo.get_raw(owner, repo, path, ref, user.forgejo_username)
     text = body if isinstance(body, str) else body.decode("utf-8", "replace")
@@ -141,7 +141,7 @@ class FileWrite(BaseModel):
 
 @router.put("/file")
 async def write_file(owner: str, repo: str, payload: FileWrite, request: Request,
-                     user: CatalystUser = Depends(require_user)):
+                     user: CatalystUser = Depends(require_git_user)):
     """Create or update a text/markdown file and commit it. Sudo-impersonated
     so Forgejo enforces the user's write permission (no admin escalation).
     PAIRED with compute's services/compute/foundry_files.py ``commit_files``."""
@@ -158,6 +158,8 @@ async def write_file(owner: str, repo: str, payload: FileWrite, request: Request
         branch=payload.branch, sudo=sudo, sha=sha)
     if resp.status_code == 403:
         raise HTTPException(status_code=403, detail="no write access to this project")
+    if resp.status_code == 404:  # the forge's own text tells whether the owner exists
+        raise HTTPException(status_code=404, detail="project, branch or file not found")
     if resp.status_code not in (200, 201):
         detail = resp.body.get("message") if isinstance(resp.body, dict) else "write failed"
         raise HTTPException(status_code=resp.status_code, detail=detail or "write failed")

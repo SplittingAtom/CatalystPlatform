@@ -130,6 +130,9 @@ def app(settings, fake_forgejo, fake_stream, session_refusals, monkeypatch):
         return forgejo.ForgejoResponse(status_code=status, body=body)
 
     monkeypatch.setattr(forgejo.ForgejoClient, "_request", fake_request)
+    monkeypatch.setattr(forgejo.ForgejoClient, "admin",
+                        lambda self, m, p, json=None, params=None: _fake_admin(fake_forgejo, m, p, json, params))
+    fake_forgejo.shadow_users["alice"] = {"active": True, "prohibit_login": False}
     return application
 
 
@@ -170,9 +173,10 @@ async def _fake_admin(fake, method, path, json=None, params=None):
         u = fake.shadow_users.get(parts[1])
         if u is None:
             return _Resp(404, {"message": "no user"})
-        return _Resp(200, {"active": u["active"], "prohibit_login": u["prohibit_login"]})
+        return _Resp(200, {"email": f"{parts[1]}@example.com", **u})
     if method == "POST" and path == "/admin/users":
-        fake.shadow_users[json["username"]] = {"active": True, "prohibit_login": False}
+        fake.shadow_users[json["username"]] = {"active": True, "prohibit_login": False,
+                                               "email": json["email"]}
         return _Resp(201, {"username": json["username"]})
     if method == "PATCH" and parts[:2] == ["admin", "users"]:
         u = fake.shadow_users.setdefault(parts[2], {"active": True, "prohibit_login": False})
@@ -181,6 +185,8 @@ async def _fake_admin(fake, method, path, json=None, params=None):
     if method == "POST" and parts[:2] == ["admin", "users"] and parts[-1] == "keys":
         fake.keys.append((parts[2], json["title"]))
         return _Resp(201, {"id": len(fake.keys)})
+    if method == "GET" and parts[0] == "orgs" and parts[2:3] == ["members"]:
+        return _Resp(204 if parts[1] == f"org-of-{parts[3]}" else 404, None)
     return _Resp(404, {"message": f"unhandled admin {path}"})
 
 

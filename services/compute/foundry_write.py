@@ -54,6 +54,15 @@ def _identity(user: CurrentUser) -> str:
     return username
 
 
+async def _own_identity(user: CurrentUser) -> str:
+    """:func:`_identity`, refused when the git account is somebody else's. Asked
+    here because a super-admin passes the membership check without one."""
+    username = _identity(user)
+    if not await _forgejo().is_same_person(username, user.email):
+        raise HTTPException(status_code=403, detail=REASON_NO_IDENTITY)
+    return username
+
+
 def _forgejo() -> ForgejoAuthz:
     forgejo = get_forgejo()
     if not forgejo.enabled:
@@ -67,6 +76,8 @@ def _unavailable(what: str, user: CurrentUser, e: Exception) -> HTTPException:
 
 
 async def _create_org(forgejo: ForgejoAuthz, name: str, username: str, email: str) -> None:
+    if await forgejo.name_taken(name):
+        raise HTTPException(status_code=409, detail=WORKSPACE_TAKEN)
     if not await forgejo.ensure_user(username, email):
         raise HTTPException(status_code=403, detail=REASON_NO_IDENTITY)
     status = await forgejo.create_org(name, username)
@@ -109,7 +120,7 @@ async def create_foundry_project(workspace_ref: str, body: ProjectCreate,
     if is_service_account(user):
         raise HTTPException(status_code=403, detail=REASON_SERVICE_ACCOUNT)
     ref = await _member_workspace_ref(workspace_ref, user)
-    username = _identity(user)  # never the raw admin, super-admins included
+    username = await _own_identity(user)  # never the raw admin, super-admins included
     try:
         status, repo = await _forgejo().create_org_repo(
             ref, username, name=body.name, private=body.private, description=body.description)
@@ -135,7 +146,7 @@ async def write_foundry_files(workspace_ref: str, project: str, body: FilesWrite
         repo = ProjectCreate(name=project).name
     except ValueError:
         raise HTTPException(status_code=422, detail="invalid project name")
-    username = _identity(user)
+    username = await _own_identity(user)
     try:
         commit_sha, files = await commit_files(_forgejo(), ref, repo, username, body)
     except ForgejoUnavailable as e:

@@ -2,7 +2,7 @@ import re
 from dataclasses import dataclass
 
 import jwt
-from fastapi import HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 
 
 @dataclass(frozen=True)
@@ -13,7 +13,7 @@ class CatalystUser:
 
 
 # Forgejo rejects these as usernames; shadow users get a suffix instead.
-_RESERVED_FORGE_NAMES = {
+RESERVED_FORGE_NAMES = {
     "admin", "api", "assets", "attachments", "avatar", "avatars", "captcha",
     "devtest", "explore", "ghost", "issues", "login", "manifest.json",
     "metrics", "milestones", "new", "notifications", "org", "pulls", "repo",
@@ -32,7 +32,7 @@ def forgejo_username_for(email: str) -> str:
     normalized = re.sub(r"[^a-z0-9-]", "-", localpart).strip("-")
     if not normalized:
         raise HTTPException(status_code=403, detail="cannot derive forge username")
-    if normalized in _RESERVED_FORGE_NAMES:
+    if normalized in RESERVED_FORGE_NAMES:
         normalized = f"{normalized}-cat"
     return normalized
 
@@ -66,3 +66,11 @@ def require_user(request: Request) -> CatalystUser:
     if not sub or not email:
         raise HTTPException(status_code=401, detail="token missing required claims")
     return CatalystUser(sub=sub, email=email, forgejo_username=forgejo_username_for(email))
+
+
+async def require_git_user(request: Request,
+                           user: CatalystUser = Depends(require_user)) -> CatalystUser:
+    """The caller, for routes that act as their git account (Sudo). Refused
+    when the account under the derived name is somebody else's (CAT-421)."""
+    await request.app.state.sync.own_account(user.email)
+    return user

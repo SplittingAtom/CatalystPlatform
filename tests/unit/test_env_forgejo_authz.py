@@ -121,6 +121,9 @@ class _FakeForgejo:
         self._owner_of = set(owner_of)
         self._repo_admin_of = set(repo_admin_of)
 
+    async def is_same_person(self, username, email):
+        return email == f"{username}@example.com"
+
     async def is_org_owner(self, org, username):
         return (org, username) in self._owner_of
 
@@ -166,6 +169,15 @@ async def test_project_admin_allowed_only_at_own_project():
     assert not await authorize_scope(u, EnvScopeLevel.WORKSPACE, "acme", fj)
     # not another project
     assert not await authorize_scope(u, EnvScopeLevel.PROJECT, "acme/api", fj)
+
+
+@pytest.mark.asyncio
+async def test_a_look_alike_administers_nothing():
+    """al.ice@elsewhere.example derives the username of al-ice@example.com (CAT-421)."""
+    fj = _FakeForgejo(owner_of={("acme", "al-ice")}, repo_admin_of={("acme", "web", "al-ice")})
+    u = _user("al.ice@elsewhere.example")
+    assert not await authorize_scope(u, EnvScopeLevel.WORKSPACE, "acme", fj)
+    assert not await authorize_scope(u, EnvScopeLevel.PROJECT, "acme/web", fj)
 
 
 # ---- _request wire shape (Foundry MCP Phase 3) ------------------------------

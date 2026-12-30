@@ -120,6 +120,9 @@ def _control_plane(owner: CurrentUser, *, access: str, viewer: CurrentUser) -> F
             return []
 
     class Authz:
+        async def is_same_person(self, *_a):
+            return True
+
         async def can_read(self, *_a):
             return True
 

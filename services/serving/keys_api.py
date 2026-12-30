@@ -19,7 +19,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from api.middleware.auth import get_current_user
-from core.compute.forgejo_authz import forgejo_username_for
 from models.auth import CurrentUser
 from services.serving import deployment_access as da
 from services.serving.deployment_access import Action
@@ -171,8 +170,7 @@ async def change_auth_mode(
                 detail="Going public requires confirm_public: true from a "
                        "workspace admin.")
         is_ws_admin = getattr(user, "is_super_admin", False) or (
-            await state.authz.is_org_owner(
-                workspace, forgejo_username_for(user.email or "")))
+            await da.is_workspace_admin(state.authz, workspace, user))
         if not is_ws_admin:
             raise HTTPException(
                 status_code=403,

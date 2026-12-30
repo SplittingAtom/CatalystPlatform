@@ -11,6 +11,10 @@ class ForgejoResponse:
     body: Any
 
 
+def has_email(account: dict, email: str) -> bool:
+    return str(account.get("email") or "").strip().lower() == email.strip().lower()
+
+
 class ForgejoClient:
     """Admin-token client that impersonates users per request via Sudo.
 
@@ -120,15 +124,19 @@ class ForgejoClient:
         """Owners included."""
         return await self._admin_says_yes(f"/orgs/{org}/members/{username}", 204)
 
+    async def account(self, name: str) -> dict | None:
+        """The git account or organization called ``name``; both share one namespace."""
+        resp = await self.admin("GET", f"/users/{name}")
+        if resp.status_code not in (200, 404):
+            raise HTTPException(status_code=502, detail=f"forge error {resp.status_code}")
+        return resp.body if resp.status_code == 200 else None
+
     async def is_account_of(self, username: str, email: str) -> bool:
         """Is this the active git account of ``email``? Usernames come from the
         part before the ``@``, so two people can derive the same one.
         PAIRED with core/compute/forgejo_authz.py ``is_same_person``."""
-        resp = await self.admin("GET", f"/users/{username}")
-        if resp.status_code not in (200, 404):
-            raise HTTPException(status_code=502, detail=f"forge error {resp.status_code}")
-        account = resp.body if resp.status_code == 200 else {}
-        return (str(account.get("email") or "").strip().lower() == email.strip().lower()
+        account = await self.account(username) or {}
+        return (has_email(account, email)
                 and bool(account.get("active", True)) and not account.get("prohibit_login"))
 
     async def org_members(self, org: str) -> Any:
@@ -139,6 +147,9 @@ class ForgejoClient:
         resp = await self.admin("GET", f"/teams/{team_id}/members")
         return resp.body if resp.status_code == 200 else []
 
+    async def is_team_member(self, team_id: int, username: str) -> bool:
+        return await self._admin_says_yes(f"/teams/{team_id}/members/{username}", 200)
+
     async def add_team_member(self, team_id: int, username: str) -> ForgejoResponse:
         return await self.admin("PUT", f"/teams/{team_id}/members/{username}")
 
@@ -147,6 +158,11 @@ class ForgejoClient:
 
     async def list_collaborators(self, owner: str, repo: str, sudo: str) -> Any:
         return await self._get_ok(f"/repos/{owner}/{repo}/collaborators", sudo)
+
+    async def is_repo_admin(self, owner: str, repo: str, sudo: str) -> bool:
+        """404 when ``sudo`` cannot see the repository."""
+        body = await self._get_ok(f"/repos/{owner}/{repo}", sudo)
+        return bool((body.get("permissions") or {}).get("admin"))
 
     async def add_collaborator(self, owner: str, repo: str, username: str,
                                permission: str, sudo: str) -> ForgejoResponse:

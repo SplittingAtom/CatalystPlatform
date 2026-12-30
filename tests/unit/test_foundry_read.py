@@ -76,6 +76,9 @@ class FakeForgejo:
         return [{"username": org, "full_name": org.title()}
                 for org, users in sorted(self.members.items()) if username in users]
 
+    async def is_same_person(self, username, email):
+        return email == f"{username}@example.com"
+
     async def is_org_owner(self, org, username):
         return False
 
@@ -159,6 +162,13 @@ def test_member_lists_own_orgs_via_shadow_username(harness):
     body = harness.client.get("/foundry/workspaces").json()
     assert body == {"workspaces": [{"ref": "acme", "name": "Acme"}], "identity": "member"}
     assert harness.forgejo.user_org_calls == ["alice"]
+
+
+def test_a_look_alike_gets_no_workspaces(harness):
+    """alice@elsewhere.example derives the username of alice@example.com (CAT-421)."""
+    harness.state.user = _user("alice@elsewhere.example")
+    assert harness.client.get("/foundry/workspaces").json()["identity"] == "none"
+    assert harness.client.get("/foundry/workspaces/acme/runtimes").status_code == 403
 
 
 def test_unknown_shadow_user_gets_empty_member_list(harness):

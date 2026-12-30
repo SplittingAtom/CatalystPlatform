@@ -97,6 +97,9 @@ class FakeForgejo:
     def __init__(self, allow=False):
         self._allow = allow
 
+    async def is_same_person(self, username, email):
+        return True
+
     async def is_org_owner(self, org, username):
         return self._allow
 
