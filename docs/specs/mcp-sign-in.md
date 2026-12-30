@@ -164,6 +164,12 @@ sequenceDiagram
   own middleware. The Iceberg shim is the precedent for a custom internal token type. The REST
   API, compute and Flight never accept a sign-in token directly, so one that leaks cannot be
   replayed against them. Decided 2026-12-28 (D2).
+- **One exception: a model deploy.** A deploy outlives the five-minute token, so the serving
+  service makes a temporary personal key of the same person for its own calls to compute
+  (CAT-393). The key lives at most two hours and is revoked when the deploy ends. The connected
+  application never sees it, and a read-only connection is refused before it is made. The limit
+  that remains: disconnecting the application does not stop a deploy that has already started.
+  Accepted by the owner, 2026-12-30 (D9).
 - **Scope.** A tool that changes something returns `403 insufficient_scope` to a read-only
   token, naming the scope needed.
 
@@ -209,6 +215,7 @@ GoTrue; sign-in for the legacy Python MCP server; per-agent credentials in Kaiju
 | D6 | How long a connection lasts | Access token 1 hour. Refresh: capped at the 12-hour sign-on session; or 30 days sliding with a 90-day limit | **30 days sliding, 90-day limit.** Accepted by the owner, 2026-12-28, with both numbers as administrator settings. Checked against the person still being active at every refresh. A 12-hour cap would make every agent reconnect daily. Personal keys already outlive a sign-on session. This is the one place sign-in for MCP is looser than the Entra session cap, which the owner accepted. Known gap: until SCIM exists, a person removed from Entra keeps existing connections for up to 90 days unless an administrator deactivates them in Catalyst. |
 | D7 | Who serves the discovery document | Each MCP server; or the API on its behalf (the note in M22) | **Each MCP server.** Accepted by the owner, 2026-12-28. Four servers on four hostnames; the document must sit on the server's own origin. |
 | D8 | Order of work | Catalyst and Foundry first, then Isotope and Hadron as their servers are built | **That order.** Accepted by the owner, 2026-12-28. HDN-110 carries a note so Hadron's new server is designed for it. |
+| D9 | How a model deploy that was started over a connection reaches compute after five minutes | A temporary key of the person's, held by the serving service; or a longer internal token | **Temporary key, two hours at most.** Accepted by the owner, 2026-12-30 (section 4.3). |
 
 ## 7. Build tickets
 
