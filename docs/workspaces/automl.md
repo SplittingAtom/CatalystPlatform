@@ -9,9 +9,8 @@ would use by hand.
 Everything stays inside the project:
 
 ```
-CSV drag-and-drop ──┐
-                    ├─► AutoML Studio (an Application Workload in the project)
-Feature Store ──────┘         │ trains XGBoost models inside its container
+CSV drag-and-drop ────► AutoML Studio (an Application Workload in the project)
+                              │ trains XGBoost models inside its container
                               │
               ┌───────────────┼──────────────────────┐
               ▼               ▼                      ▼
@@ -21,7 +20,7 @@ Feature Store ──────┘         │ trains XGBoost models inside its
 
 **Try the live demo:** project
 [`ml-lab/diabetes-automl`](https://foundry.atom.splittingatom.io/projects/ml-lab/diabetes-automl)
-— a model trained from the Feature Store view `pima_diabetes_features`,
+— a model trained on the `pima_diabetes_features` data,
 deployed at `serve.foundry.atom.splittingatom.io/ml-lab/diabetes-automl/diabetes-risk`,
 with a Streamlit **Diabetes Risk Explorer** app consuming it at
 `diabetes-risk.app.foundry.atom.splittingatom.io`.
@@ -50,13 +49,9 @@ values / dates) and a copy is committed to the project repo under
 **`/data`** for provenance — you'll see the commit in the project's history
 as `AutoML Studio`.
 
-**Or pick from the Feature Store.** The studio lists every **feature view**
-and every **ready training dataset** your account can see in the Catalyst
-Feature Store. One click imports the data (up to 200k rows) through the
-lake's SQL endpoint using *your* credentials — Shield data policies and GBAC
-apply exactly as they would in a notebook. Entity key columns come along but
-are auto-classified as ID-like, so they're excluded from models
-automatically.
+**To train on lake data**, export it to a CSV first (for example from the Query
+page or a notebook) and drop that in. The studio itself cannot read the lake:
+everyone who can open it would otherwise see data with its owner's permissions.
 
 ## Train a model
 
@@ -153,11 +148,12 @@ sensitivity curves driven by batch inference.
   `scripts/build-automl-studio.sh` on compute5 (the build host). The studio's XGBoost is
   pinned to the same minor as the `catalyst-mlserver` image so deployed
   boosters always load.
-- **GBAC**: the studio acts with the workload's user-bound API key, which
-  does **not** inherit super-admin. The user needs `features: reader` (to
-  list/import from the Feature Store) and `workspaces: contributor` (so the
-  deploy can provision the model pod). The group **`automl-runtime-access`**
-  grants both — add studio users to it.
+- **Access**: the studio holds a key (`CATALYST_DEPLOY_KEY`) that can only deploy
+  models in its own project; it has no lake access. A deploy runs with the
+  permissions of the person who launched the studio, without super-admin: they
+  need write access to the project and `workspaces: contributor` (so the deploy
+  can provision the model pod). The group **`automl-runtime-access`** grants the
+  latter — add studio users to it.
 - **Quotas**: a deployed model counts against the per-user workspace cap
   (`COMPUTE_MAX_WORKSPACES_PER_USER`) and the per-workspace
   `max_model_deployments` limit.
@@ -166,7 +162,7 @@ sensitivity curves driven by batch inference.
 
 | Symptom | Cause / fix |
 |---|---|
-| Feature Store section missing, or "feature store request failed" | The user's key lacks `features: reader` — add them to `automl-runtime-access` |
+| Deploy button missing after an upgrade | The studio still runs with a key from before the change — stop and start it |
 | Deploy fails with "Workspaces edit access required" | Key lacks `workspaces: contributor` — same group |
 | Deploy fails with "Workspace quota reached" | The model pod would exceed the per-user workspace cap — delete a stale workload or raise `COMPUTE_MAX_WORKSPACES_PER_USER` on the compute deployment |
 | Deploy fails with "a deploying operation is already in flight" | A previous attempt left the deployment row stuck in `deploying` — delete the deployment from the model's page (or `DELETE …/deployment`) and redeploy |

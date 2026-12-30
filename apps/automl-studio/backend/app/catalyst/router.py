@@ -1,4 +1,4 @@
-"""Catalyst integration routes: status, feature-store import, save, deploy."""
+"""Catalyst integration routes: status, save, deploy."""
 
 import json
 from typing import Annotated
@@ -7,22 +7,19 @@ from fastapi import APIRouter, Depends
 
 from app.api.deps import (
     get_catalyst_ctx,
-    get_dataset_repo,
     get_model_repo,
     get_settings,
 )
 from app.api.envelope import AppError, ok
-from app.catalyst import git_sync, lake, serving
+from app.catalyst import git_sync, serving
 from app.catalyst.context import CatalystContext
 from app.catalyst.schemas import (
     CatalystStatus,
     DeployRequest,
-    ImportRequest,
     SaveResult,
 )
 from app.catalyst.signature import build_signature, deployable_reason
 from app.config import Settings
-from app.datasets.repository import DatasetRepository
 from app.training.export import PREDICT_SCRIPT, _readme
 from app.training.repository import ModelRepository
 from app.training.schemas import ModelMeta
@@ -30,7 +27,6 @@ from app.training.schemas import ModelMeta
 router = APIRouter(prefix="/catalyst", tags=["catalyst"])
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
-DatasetRepoDep = Annotated[DatasetRepository, Depends(get_dataset_repo)]
 ModelRepoDep = Annotated[ModelRepository, Depends(get_model_repo)]
 
 
@@ -41,27 +37,12 @@ ContextDep = Annotated[CatalystContext, Depends(get_catalyst_ctx)]
 def status(ctx: ContextDep) -> dict:
     return ok(
         CatalystStatus(
-            lake_available=ctx.lake_available,
             repo_available=ctx.repo_available,
             deploy_available=ctx.deploy_available,
             owner=ctx.owner,
             repo=ctx.repo,
         ).model_dump()
     )
-
-
-@router.get("/feature-sources")
-def feature_sources(ctx: ContextDep) -> dict:
-    return ok([s.model_dump() for s in lake.list_feature_sources(ctx)])
-
-
-@router.post("/import")
-def import_source(
-    request: ImportRequest, ctx: ContextDep, dataset_repo: DatasetRepoDep
-) -> dict:
-    source, df = lake.fetch_source_dataframe(ctx, request.source_id)
-    meta = dataset_repo.save(df, name=source.name, source="featurestore")
-    return ok(meta.model_dump())
 
 
 def _require_complete(model_repo: ModelRepository, model_id: str) -> ModelMeta:

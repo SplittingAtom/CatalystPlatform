@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from uuid import UUID
 
 import psycopg2
@@ -62,7 +62,7 @@ _WORKSPACE_COLUMNS = """
     w.agent_finished_at, w.agent_hibernate_on_completion, w.headless_service_account_id,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
-    w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id,
+    w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id, w.lake_tables,
     w.model_key_id, w.serving_token_id, w.project_ref, w.workspace_ref,
     w.annotations, w.locked,
     w.owner_id,
@@ -116,6 +116,7 @@ class ComputeRepository(BaseRepository):
         always_on: bool = False,
         idle_timeout_minutes: int = 30,
         token_quota_monthly: Optional[int] = None,
+        lake_tables: Optional[Sequence[str]] = None,
     ) -> Workspace:
         """Insert a new workspace row in ``pending`` status.
 
@@ -130,7 +131,7 @@ class ComputeRepository(BaseRepository):
                 INSERT INTO compute_workspaces
                     (slug, name, description, status, type,
                      subdomain, app_command, app_port, app_health_path,
-                     access_tier, config_source,
+                     access_tier, config_source, lake_tables,
                      protocol_port, always_on, idle_timeout_minutes, token_quota_monthly,
                      runtime_id, runtime_version_id,
                      package_id, template_id,
@@ -138,7 +139,7 @@ class ComputeRepository(BaseRepository):
                      namespace, ingress_host, access_token_enc, owner_id)
                 VALUES (%s, %s, %s, 'pending', %s,
                         %s, %s, %s, %s,
-                        %s, %s,
+                        %s, %s, %s,
                         %s, %s, %s, %s,
                         %s, %s,
                         %s, %s,
@@ -151,7 +152,7 @@ class ComputeRepository(BaseRepository):
                     str(getattr(runtime_type, "value", runtime_type)),
                     subdomain, app_command, app_port, app_health_path,
                     str(getattr(access_tier, "value", access_tier) or "workspace"),
-                    config_source,
+                    config_source, list(lake_tables) if lake_tables is not None else None,
                     protocol_port, always_on, idle_timeout_minutes, token_quota_monthly,
                     str(runtime_id),
                     str(runtime_version_id) if runtime_version_id else None,
@@ -446,6 +447,31 @@ class ComputeRepository(BaseRepository):
                 (str(key_id) if key_id is not None else None, str(workspace_id)),
             )
 
+    def update_workspace_lake_tables(self, workspace_id: UUID, tables: Sequence[str]) -> None:
+        """Record the lake tables an application declares (CAT-384)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET lake_tables = %s WHERE id = %s",
+                (list(tables), str(workspace_id)),
+            )
+
+    def list_owner_key_applications(self) -> list[dict[str, Any]]:
+        """Applications that still run with their owner's lake key (CAT-384)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT w.id, w.subdomain, w.project_ref, w.status::text AS status,
+                       r.slug AS container, u.display_name AS owner_name
+                FROM compute_workspaces w
+                JOIN compute_runtimes r ON r.id = w.runtime_id
+                LEFT JOIN public.users u ON u.id = w.owner_id
+                WHERE w.type::text = 'application' AND w.status::text <> 'terminated'
+                  AND w.lake_tables IS NULL
+                ORDER BY w.subdomain
+                """
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def renew_lake_keys(self) -> int:
         """Push out the expiry of every running Runtime's lake key; returns how
         many were renewed (CAT-381).
@@ -473,8 +499,9 @@ class ComputeRepository(BaseRepository):
 
     def count_unusable_lake_keys(self) -> dict[str, int]:
         """Running Runtimes that cannot sign in to the lake, by reason:
-        ``expired``, ``revoked`` or ``missing`` (the mint failed). Model servers
-        and headless agents hold no lake key by design and are left out."""
+        ``expired``, ``revoked`` or ``missing`` (the mint failed). Model servers,
+        headless agents and applications that declare no tables hold no lake key
+        by design and are left out."""
         counts = {"expired": 0, "revoked": 0, "missing": 0}
         with self._get_cursor() as cursor:
             cursor.execute(
@@ -487,6 +514,7 @@ class ComputeRepository(BaseRepository):
                 WHERE w.status::text IN ('ready', 'paused')
                   AND w.type::text <> 'model'
                   AND w.headless_service_account_id IS NULL
+                  AND (w.lake_key_id IS NOT NULL OR cardinality(w.lake_tables) IS DISTINCT FROM 0)
                   AND (k.id IS NULL OR NOT k.is_active OR k.expires_at < NOW())
                 GROUP BY 1
                 """
@@ -1190,6 +1218,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         project_ref=row.get("project_ref"),
         workspace_ref=row.get("workspace_ref"),
         lake_key_id=row.get("lake_key_id"),
+        lake_tables=row.get("lake_tables"),
         headless_service_account_id=row.get("headless_service_account_id"),
         model_key_id=row.get("model_key_id"),
         serving_token_id=row.get("serving_token_id"),

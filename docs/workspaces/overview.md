@@ -76,7 +76,9 @@ Browser ── foundry.atom.splittingatom.io
   (token embedded in the remote, so in-container `git push` works; guarded
   so resume never re-clones over work).
 - Injected env: `CATALYST_API_URL`, `CATALYST_API_KEY` (user-bound lake
-  key minted per instance), `CATALYST_ICEBERG_URI`.
+  key minted per instance), `CATALYST_ICEBERG_URI`. Applications instead get a key
+  limited to the tables their `foundry.yaml` declares, or none
+  ([details](developer-guide.md#lake-access-for-applications)).
 - Shared visibility: `/instances?all=true` returns every user's instances
   with `owner_name`/`mine`; lifecycle mutations stay owner-only server-side.
 

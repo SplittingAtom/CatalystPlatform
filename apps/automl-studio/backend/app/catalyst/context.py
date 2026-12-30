@@ -2,7 +2,7 @@
 
 Inside a Foundry Application workload the provisioner clones the project's
 git repo to /home/workspace (remote URL carries a managed PAT) and injects
-user-bound lake credentials (CATALYST_API_URL / CATALYST_API_KEY). This
+a key that can only deploy models in this project (CATALYST_DEPLOY_KEY). This
 module detects both so the rest of the integration can stay pure: when
 detection fails (e.g. running locally with `make dev`) the studio simply
 runs standalone and every Catalyst feature reports itself unavailable.
@@ -29,8 +29,7 @@ class CatalystContext(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    api_url: str | None = None
-    api_key: str | None = None
+    deploy_key: str | None = None
     serving_url: str = DEFAULT_SERVING_URL
     serving_external_base: str = DEFAULT_SERVING_EXTERNAL_BASE
     repo_root: Path | None = None
@@ -38,16 +37,12 @@ class CatalystContext(BaseModel):
     repo: str | None = None
 
     @property
-    def lake_available(self) -> bool:
-        return bool(self.api_url and self.api_key)
-
-    @property
     def repo_available(self) -> bool:
         return self.repo_root is not None and self.owner is not None
 
     @property
     def deploy_available(self) -> bool:
-        return self.lake_available and self.repo_available
+        return bool(self.deploy_key) and self.repo_available
 
 
 def _parse_remote(url: str) -> tuple[str, str] | None:
@@ -83,8 +78,7 @@ def detect_context(repo_root: Path | None = None) -> CatalystContext:
     root = repo_root or Path(os.environ.get("AUTOML_REPO_ROOT", "/home/workspace"))
     repo_info = _detect_repo(root)
     return CatalystContext(
-        api_url=(os.environ.get("CATALYST_API_URL") or "").rstrip("/") or None,
-        api_key=os.environ.get("CATALYST_API_KEY") or None,
+        deploy_key=os.environ.get("CATALYST_DEPLOY_KEY") or None,
         serving_url=(
             os.environ.get("AUTOML_SERVING_URL") or DEFAULT_SERVING_URL
         ).rstrip("/"),

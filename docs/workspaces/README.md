@@ -18,7 +18,7 @@ a tile wall of every deployed Application) and
 | [overview.md](overview.md) | Operators / contributors | Architecture, services, identity flow, instance model, runtime **types** (development/application/agent) + the agent invocation choke point, runtime-image contract, deploy |
 | [developer-guide.md](developer-guide.md) | Developers & agents | Working with Catalyst lake data from inside a container: `catalyst_lake`, REST, n8n, **invoking Foundry agents**, packages, commit & push |
 | [model-serving.md](model-serving.md) | Data scientists / operators | **Model Serving**: deploy a trained model as a versioned REST endpoint — sources, the signature + dependency gate, wire format, keys and instance tokens, surge promote & rollback, the inference log |
-| [automl.md](automl.md) | Analysts / all users | **AutoML**: no-code model building per project — launch the studio workload, drop a CSV or import a Feature Store dataset, train in-container, save the scoring kit to repo `/models`, one-click deploy to Model Serving |
+| [automl.md](automl.md) | Analysts / all users | **AutoML**: no-code model building per project — launch the studio workload, drop a CSV or Excel file, train in-container, save the scoring kit to repo `/models`, one-click deploy to Model Serving |
 | [ssh-access.md](ssh-access.md) | All users | **SSH access**: register a public key, connect to a running development Runtime with a terminal or VS Code Remote-SSH, key revocation, troubleshooting |
 | [container-builds.md](container-builds.md) | Operators / contributors | **Container builds**: how runtime images are built (import/build/fork → Kaniko Job → registry → version activation), no-context Dockerfile rules, builder-image pinning & refresh runbook |
 
