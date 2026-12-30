@@ -154,3 +154,14 @@ async def test_fixing_an_application_that_never_started_changes_only_its_deploys
     assert "create deploy pod" in pod.calls
     assert kept() == before
     assert repo.get_deploys(runtime)[0]["sha"] == "def5678"
+
+
+def test_commits_that_failed_and_never_started(world):
+    repo, runtime, _ = world
+    app = runtime()
+    for sha, status in (("aaa", "failed"), ("bbb", "failed"), ("bbb", "succeeded"),
+                        ("ccc", "succeeded"), (None, "failed")):
+        row = repo.create_app_deploy(app, "deploy", "main", None)
+        repo.update_app_deploy(row["id"], status=status, **({"commit_sha": sha} if sha else {}))
+    assert repo.commits_that_failed(app) == {"aaa"}
+    assert repo.commits_that_failed(runtime()) == set()

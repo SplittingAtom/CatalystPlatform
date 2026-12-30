@@ -202,7 +202,7 @@ async def _fake_basic(fake, method, path, json=None):
         return _Resp(200, fake.tokens.get(parts[1], []))
     if method == "DELETE" and parts[0] == "users" and parts[2] == "tokens":
         toks = fake.tokens.get(parts[1], [])
-        fake.tokens[parts[1]] = [t for t in toks if str(t["id"]) != parts[3]]
+        fake.tokens[parts[1]] = [t for t in toks if parts[3] not in (str(t["id"]), t["name"])]
         return _Resp(204, {})
     return _Resp(404, {"message": f"unhandled basic {path}"})
 

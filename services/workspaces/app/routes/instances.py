@@ -202,16 +202,6 @@ async def provision_runtime(owner: str, repo: str, request: Request,
     label = re.sub(r"[^a-z0-9-]+", "-", str(body.get("label", "dev")).lower()).strip("-") or "dev"
     name = f"{_project_tag(owner, repo)}--{label}"
     clone_url = f"https://git.atom.splittingatom.io/{owner}/{repo}.git"
-    # Mint a managed per-user Forgejo token so the Runtime can clone the
-    # (possibly private) Project repo at spin-up as the user.
-    git_token = ""
-    try:
-        # Compute has not allowed the request yet, so no account is created here.
-        if await request.app.state.forgejo.is_account_of(user.forgejo_username, user.email):
-            minted = await request.app.state.sync.mint_managed_pat(user.forgejo_username)
-            git_token = minted.get("token", "")
-    except Exception:
-        git_token = ""
     payload = {
         "name": name,
         "type": body.get("type") or "development",
@@ -221,7 +211,6 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         "memory_mb": body.get("memory_mb"),
         "storage_gb": body.get("storage_gb", 5),
         "project_clone_url": clone_url,
-        "project_git_token": git_token or None,
         # Application-type inputs (v1.3): passed through for apps, ignored for dev.
         "subdomain": body.get("subdomain"),
         "access_tier": body.get("access_tier"),
@@ -232,10 +221,24 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         "app_health_path": _clean_health(body.get("app_health_path")),
         "always_on": body.get("always_on"),
     }
+    # Mint a managed per-user Forgejo token so the Runtime can clone the
+    # (possibly private) Project repo at spin-up as the user. After the body was
+    # checked, and revoked when compute refuses.
+    minted = {}
+    try:
+        # Compute has not allowed the request yet, so no account is created here.
+        if await request.app.state.forgejo.is_account_of(user.forgejo_username, user.email):
+            minted = await request.app.state.sync.mint_managed_pat(user.forgejo_username)
+    except Exception:
+        minted = {}
+    payload["project_git_token"] = minted.get("token") or None
     payload = {k: v for k, v in payload.items() if v is not None}
     resp = await _compute(request, "POST", "/runtimes", json=payload,
                           extra_headers=origin_headers(request))
     if resp.status_code not in (200, 201):
+        if minted:
+            await request.app.state.sync.revoke_managed_pat(
+                user.forgejo_username, minted["name"])
         raise HTTPException(status_code=resp.status_code,
                             detail=_detail(resp, "provision failed"))
     return resp.json()

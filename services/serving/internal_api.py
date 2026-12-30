@@ -12,6 +12,7 @@ Consumers:
 from __future__ import annotations
 
 import logging
+from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -202,6 +203,21 @@ async def record_use(
         logger.error("recording use failed: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="recording failed")
     return {"recorded": len(body.deployment_ids)}
+
+
+@router.get("/model-runtimes/{runtime_id}/artifact")
+def model_runtime_artifact(
+    request: Request, runtime_id: UUID,
+    x_internal_token: str = Header(default=None),
+):
+    """What a stopped model container served, for compute to start it again
+    (CAT-423)."""
+    _require_internal(request, x_internal_token)
+    state = request.app.state
+    version = state.deployments.version_served_by(str(runtime_id))
+    if version is None:
+        raise HTTPException(status_code=404, detail="no deployment is served by this container")
+    return state.orchestrator.artifact_env(version)
 
 
 @router.get("/artifacts/{version_id}")

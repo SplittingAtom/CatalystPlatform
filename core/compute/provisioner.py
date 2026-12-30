@@ -49,6 +49,7 @@ from core.compute.lake_declaration import (
     DEPLOY_KEY_CONTAINERS, PUSHES_WITH_CLONE_CREDENTIAL, declared_lake_tables)
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import (
+    BEING_TRANSFERRED,
     TRANSFER_MESSAGE,
     ComputeRepository,
 )
@@ -69,7 +70,6 @@ logger = logging.getLogger(__name__)
 TRANSFER_TEARDOWN_SECONDS = 300
 TRANSFER_POLL_SECONDS = 1.0
 OWNER_CHANGED = "the Runtime was changed meanwhile; read it again and retry"
-BEING_TRANSFERRED = "its owner is being changed; try again in a few minutes"
 # A stop or delete still marked as under way after this long was cut off.
 CUT_OFF_SECONDS = 60
 
@@ -666,6 +666,28 @@ class WorkspaceProvisioner:
         except Exception as e:
             logger.error("serving token revoke FAILED for %s: %s", token_id, e)
             return False
+
+    async def _model_artifact(self, workspace_id: UUID) -> dict[str, str]:
+        """What a model container serves, as ``resolve_config`` was given it at
+        create: it is not on the row, so serving is asked again."""
+        if not self._serving_enabled():
+            raise ValueError("Model Serving is not configured; the model cannot be started")
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                resp = await client.get(
+                    f"{self._settings.serving_url.rstrip('/')}/internal/serving"
+                    f"/model-runtimes/{workspace_id}/artifact",
+                    headers={"X-Internal-Token": self._settings.serving_internal_token})
+            if resp.status_code == 404:
+                raise ValueError("no model deployment is served by this container; "
+                                 "promote a version to deploy it")
+            resp.raise_for_status()
+            data = resp.json()
+            return {k: data[k] for k in (
+                "model_artifact_url", "model_pull_token", "model_version_label")}
+        except (httpx.HTTPError, KeyError) as e:
+            logger.warning("model artifact of %s not read: %s", workspace_id, type(e).__name__)
+            raise ValueError("Model Serving did not answer; try again") from e
 
     def _serving_env(self, serving_token: str) -> dict[str, str]:
         """In-cluster model inference without a deployment key: sample code's
@@ -1434,6 +1456,7 @@ class WorkspaceProvisioner:
             pkg_reqs = pkg.requirements if pkg else []
 
         _wtype = str(getattr(workspace.type, "value", workspace.type) or "development")
+        is_model = _wtype == "model"
         cfg = ResolvedWorkspaceConfig(
             slug=workspace.slug,
             name=workspace.name,
@@ -1460,6 +1483,7 @@ class WorkspaceProvisioner:
             config_source=workspace.config_source,
             lake_tables=await self._lake_tables_on_start(workspace, runtime.slug),
             always_on=bool(getattr(workspace, "always_on", False)),
+            **(await self._model_artifact(workspace_id) if is_model else {}),
         )
 
         # started_at_now resets the provisioning-deadline baseline: without
@@ -1522,12 +1546,13 @@ class WorkspaceProvisioner:
             except Exception as e:
                 logger.warning("registry pull-secret copy on restart failed for %s: %s",
                                workspace.slug, e)
-            await self._k8s.apply_secret(
-                namespace=workspace.namespace,
-                name=names.workspace_token_secret_name(workspace.slug),
-                string_data={"WORKSPACE_ACCESS_TOKEN": token},
-                labels=labels,
-            )
+            if not is_model:
+                await self._k8s.apply_secret(
+                    namespace=workspace.namespace,
+                    name=names.workspace_token_secret_name(workspace.slug),
+                    string_data={"WORKSPACE_ACCESS_TOKEN": token},
+                    labels=labels,
+                )
             if cfg.package_requirements:
                 req_lines = [
                     f"{r.name}{'==' + r.version if r.version else ''}"
@@ -1542,9 +1567,10 @@ class WorkspaceProvisioner:
             if cfg.lake_tables is not None:
                 self._repo.update_workspace_lake_tables(workspace.id, cfg.lake_tables)
             # Rotate the lake credential on resume (decision 8): the
-            # pre-hibernate key is revoked and a fresh one injected.
+            # pre-hibernate key is revoked and a fresh one injected. A model gets
+            # none of these, as at create.
             self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
-            lake_key, lake_key_id = self._mint_lake_credential(
+            lake_key, lake_key_id = ("", None) if is_model else self._mint_lake_credential(
                 workspace.owner_id, workspace.slug, cfg.lake_tables,
                 workspace.project_ref if runtime.slug in DEPLOY_KEY_CONTAINERS else None)
             self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
@@ -1552,7 +1578,7 @@ class WorkspaceProvisioner:
             # Rotate the Model Gateway key on resume (WS 29c90b93): revoke the
             # pre-hibernate key and mint a fresh one.
             await self._revoke_model_key(getattr(workspace, "model_key_id", None))
-            model_key, model_key_id = await self._mint_model_key(
+            model_key, model_key_id = ("", None) if is_model else await self._mint_model_key(
                 owner_id=workspace.owner_id, owner_name="", slug=workspace.slug,
                 workspace_id=workspace.id)
             self._repo.update_workspace_model_key(workspace.id, model_key_id)
@@ -1566,7 +1592,7 @@ class WorkspaceProvisioner:
             # Rotate the serving token on resume (spec fb278c86 phase 3).
             await self._revoke_serving_token(
                 str(getattr(workspace, "serving_token_id", None) or "") or None)
-            serving_token, serving_token_id = ("", None) if _wtype == "model" else \
+            serving_token, serving_token_id = ("", None) if is_model else \
                 await self._mint_serving_token(
                     owner_id=workspace.owner_id, slug=workspace.slug,
                     workspace_id=workspace.id, workspace_org=ws_scope)
@@ -1590,18 +1616,24 @@ class WorkspaceProvisioner:
                 ingress_host=(workspace.ingress_host if _resume_is_app else None),
                 tls_secret_name=(self._settings.apps_tls_secret_name if _resume_is_app else None),
                 ingress_middlewares=(self._app_middleware(cfg.access_tier)
-                                     if _resume_is_app else None))
+                                     if _resume_is_app else None),
+                create_ingress=not is_model,
+                readiness_http_path=("/v2/health/ready" if is_model else None))
             # A Runtime in error usually still has its workload (it crash-loops),
             # and creating it again would be refused as already existing after
             # the credentials it runs with were revoked above (CAT-415). The
             # volume is kept.
             if workspace.status == WorkspaceStatus.ERROR:
                 await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
+            if is_model:
+                # Before the pod runs: a failed create took the namespace, and
+                # with it the policy that lets only the serving router in.
+                await self._k8s.apply_model_network_policy(workspace.namespace, labels=labels)
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,
                 labels=labels,
-                pvc_name=names.workspace_app_name(workspace.slug),
+                pvc_name=(None if is_model else names.workspace_app_name(workspace.slug)),
                 create_ssh_service=(_wtype == "development"),
                 # Re-request the previous node port so the SSH endpoint stays
                 # stable across hibernate/resume (falls back if taken).

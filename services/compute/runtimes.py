@@ -29,6 +29,7 @@ from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from core.compute.deploy_origin import origin_of
+from core.compute.repository import BeingTransferred
 from models.auth import CurrentUser
 from models.compute import WorkspaceAccessLevel, WorkspaceCreate, WorkspaceStatus
 from services.compute import deployment_access as da
@@ -875,7 +876,10 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
         raise HTTPException(status_code=400, detail="'ref' is not a valid branch, tag or sha")
     repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
     async with da.audited(repo, ws, user, access, action, ref=ref) as found:
-        row = repo.create_app_deploy(ws.id, action.value, ref, user.id, origin=origin)
+        try:
+            row = repo.create_app_deploy(ws.id, action.value, ref, user.id, origin=origin)
+        except BeingTransferred as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
         if row is None:
             active = repo.latest_app_deploy(ws.id, active_only=True) or {}
             raise HTTPException(
@@ -972,13 +976,26 @@ async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
                            user: CurrentUser = Depends(get_current_user),
                            _: None = Depends(require_workspaces_enabled),
                            request: Request = None):
-    """Roll back to a prior deployed SHA (any of the last 5). Defaults to the
-    previous deploy when no sha is given (D6). Answers like a deploy."""
+    """Roll back to a prior deployed SHA (any of the last 5). Without a sha, to
+    the last commit before the current one that is not known to have failed to
+    start. Answers like a deploy."""
+    from services.compute import app_deploys
+
     await _deploy_target(runtime_id, user, Action.ROLLBACK)
-    history = get_repository().get_deploys(runtime_id)
+    repo = get_repository()
+    history = repo.get_deploys(runtime_id)
     if len(history) < 2:
         raise HTTPException(status_code=409, detail="no previous deploy to roll back to")
-    target = str(body.get("sha") or history[1]["sha"])
+    target = str(body.get("sha") or "")
+    if not target:
+        # PAIRED with rollbackTarget in apps/workspaces/src/lib/deployments.ts.
+        repo.fail_stale_app_deploys(runtime_id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
+        skip = repo.commits_that_failed(runtime_id) | {history[0]["sha"]}
+        target = next((h["sha"] for h in history[1:] if h["sha"] not in skip), "")
+        if not target:
+            raise HTTPException(
+                status_code=409, detail="no previous deploy that started; give the sha of one "
+                                        "of the last 5 deploys to go back to it anyway")
     if target not in [h["sha"] for h in history]:
         raise HTTPException(status_code=400, detail="sha not in the last 5 deploys")
     return await _do_deploy(runtime_id, target, user, note="rollback",

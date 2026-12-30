@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -19,7 +21,8 @@ import core.db_pool as db_pool
 from core.compute import provisioner as prov_module
 from core.compute.config import get_compute_settings
 from core.compute.provisioner import TransferFailed, WorkspaceProvisioner
-from core.compute.repository import TRANSFER_MESSAGE, ComputeRepository, SubdomainTaken
+from core.compute.repository import (
+    TRANSFER_MESSAGE, BeingTransferred, ComputeRepository, SubdomainTaken)
 from core.compute.retained import is_deleted
 from models.compute import WorkspaceStatus
 from services.compute import app_deploys, runtime_transfer
@@ -526,3 +529,30 @@ def test_a_model_deployment_changes_owner_by_compare_and_set(db):
     assert repo.history_outcome(str(h["id"]))["status"] == "succeeded"
     repo.soft_delete(id_)
     assert db.repo.model_deployment_access("ws", "p", model["slug"]) is None
+
+
+# ── a deploy and a change of owner (CAT-423) ───────────────────────────────
+
+def test_no_deploy_is_opened_during_a_transfer(db):
+    ws = _app(db)
+    t = _claim(db, ws)
+    with pytest.raises(BeingTransferred):
+        db.repo.create_app_deploy(ws.id, "rollback", "abc1234", db.olga)
+    assert db.repo.latest_app_deploy(ws.id) is None
+    assert db.repo.abandon_transfer(ws.id, t["id"], "stopped", "no")
+    assert db.repo.create_app_deploy(ws.id, "deploy", "main", db.olga) is not None
+
+
+def test_a_deploy_and_a_transfer_at_the_same_moment_never_both_win(db):
+    def deploy(ws):
+        try:
+            return db.repo.create_app_deploy(ws.id, "deploy", "main", db.olga) is not None
+        except BeingTransferred:
+            return False
+
+    with ThreadPoolExecutor(2) as pool:
+        for _ in range(40):
+            ws, gate = _app(db), Barrier(2)
+            a = pool.submit(lambda: (gate.wait(), deploy(ws))[1])
+            b = pool.submit(lambda: (gate.wait(), bool(_claim(db, ws)))[1])
+            assert a.result() != b.result()

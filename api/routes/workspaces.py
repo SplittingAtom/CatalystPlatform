@@ -650,50 +650,49 @@ async def create_workspace(
 
     # WS b4378503: a private Project can only be cloned with a credential. The scope gate
     # above has passed, so mint a short-lived read-only token for the caller's own shadow
-    # user (best effort; never logged or returned). Done after the quota checks so a
-    # refused request never mints.
+    # user (best effort; never logged or returned). Done after the quota checks, and
+    # revoked when the request is refused after all.
     from services.compute.clone_token import with_clone_token
-    payload = await with_clone_token(payload, user)
+    async with with_clone_token(payload, user) as payload:
+        provisioner = get_provisioner()
+        try:
+            cfg = provisioner.resolve_config(
+                name=payload.name,
+                description=payload.description,
+                template_id=payload.template_id,
+                runtime_id=payload.runtime_id,
+                runtime_type=effective_type,
+                runtime_version_id=payload.runtime_version_id,
+                subdomain=payload.subdomain,
+                app_command=payload.app_command,
+                app_port=payload.app_port,
+                app_health_path=payload.app_health_path,
+                access_tier=(payload.access_tier.value if payload.access_tier else None),
+                always_on=payload.always_on,
+                package_id=payload.package_id,
+                cpus=payload.cpus,
+                memory_mb=payload.memory_mb,
+                storage_gb=payload.storage_gb,
+                requested_slug=payload.slug,
+                project_clone_url=payload.project_clone_url,
+                project_git_token=payload.project_git_token,
+                model_artifact_url=payload.model_artifact_url,
+                model_pull_token=payload.model_pull_token,
+                model_version_label=payload.model_version_label,
+                workspace_ref=payload.workspace_ref,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
 
-    provisioner = get_provisioner()
-    try:
-        cfg = provisioner.resolve_config(
-            name=payload.name,
-            description=payload.description,
-            template_id=payload.template_id,
-            runtime_id=payload.runtime_id,
-            runtime_type=effective_type,
-            runtime_version_id=payload.runtime_version_id,
-            subdomain=payload.subdomain,
-            app_command=payload.app_command,
-            app_port=payload.app_port,
-            app_health_path=payload.app_health_path,
-            access_tier=(payload.access_tier.value if payload.access_tier else None),
-            always_on=payload.always_on,
-            package_id=payload.package_id,
-            cpus=payload.cpus,
-            memory_mb=payload.memory_mb,
-            storage_gb=payload.storage_gb,
-            requested_slug=payload.slug,
-            project_clone_url=payload.project_clone_url,
-            project_git_token=payload.project_git_token,
-            model_artifact_url=payload.model_artifact_url,
-            model_pull_token=payload.model_pull_token,
-            model_version_label=payload.model_version_label,
-            workspace_ref=payload.workspace_ref,
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-    try:
-        workspace = await provisioner.create_workspace(cfg=cfg, owner_id=user.id)
-    except SubdomainTaken as e:
-        record_action("create", success=False)
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except Exception as e:
-        record_action("create", success=False)
-        logger.exception("create_workspace failed")
-        raise HTTPException(status_code=500, detail=f"Provisioning failed: {e}") from e
+        try:
+            workspace = await provisioner.create_workspace(cfg=cfg, owner_id=user.id)
+        except SubdomainTaken as e:
+            record_action("create", success=False)
+            raise HTTPException(status_code=409, detail=str(e)) from e
+        except Exception as e:
+            record_action("create", success=False)
+            logger.exception("create_workspace failed")
+            raise HTTPException(status_code=500, detail=f"Provisioning failed: {e}") from e
 
     record_action("create", success=True)
     publish_runtime_event(

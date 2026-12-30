@@ -25,10 +25,12 @@ from models.compute import (
 
 USER = SimpleNamespace(id=uuid4(), email="a@example.com", is_super_admin=True)
 REPO = {"project_clone_url": "https://git.example.com/acme/demo.git", "project_clone_token": "t"}
+ARTIFACT = {"model_artifact_url": "http://serving:8000/artifact", "model_pull_token": "t",
+            "model_version_label": "v1"}
 EXTRA = {
     "development": {},
     "application": {**REPO, "subdomain": "demo", "app_command": "python app.py"},
-    "model": {**REPO, "model_artifact_url": "http://serving:8000/artifact", "model_pull_token": "t"},
+    "model": {**REPO, **ARTIFACT},
 }
 CONTAINERS = {"development": "jupyterlab", "application": "python-app", "model": "catalyst-mlserver"}
 
@@ -69,6 +71,7 @@ def _platform(monkeypatch, kind):
     repo, k8s = _Repo(container), AsyncMock()
     prov = WorkspaceProvisioner(repository=repo, k8s=k8s, settings=get_compute_settings())
     monkeypatch.setattr(prov, "_mint_lake_credential", lambda *a, **kw: ("", None))
+    monkeypatch.setattr(prov, "_model_artifact", AsyncMock(return_value=ARTIFACT))
     monkeypatch.setattr(prov, "_lake_tables_on_start", AsyncMock(return_value=None))
     monkeypatch.setattr(prov, "_mint_model_key", AsyncMock(return_value=("", None)))
     monkeypatch.setattr(prov, "_mint_serving_token", AsyncMock(return_value=("", None)))

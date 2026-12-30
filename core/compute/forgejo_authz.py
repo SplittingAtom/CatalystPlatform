@@ -354,14 +354,6 @@ class ForgejoAuthz:
         token_id = body.get("id")
         return (int(token_id) if isinstance(token_id, int) else -1, str(token))
 
-    async def mint_clone_token(self, username: str,
-                               now: Optional[datetime] = None) -> Optional[str]:
-        """A ``read:repository`` token for ``username``; None if not configured
-        or refused."""
-        minted = await self.mint_token(username, prefix=CLONE_TOKEN_PREFIX,
-                                       scopes=CLONE_TOKEN_SCOPES, now=now)
-        return minted[1] if minted else None
-
     async def delete_token(self, username: str, token_id: int) -> bool:
         """Revoke one of ``username``'s tokens (basic auth). True on 204."""
         if not (self.basic_enabled and username) or token_id is None or token_id < 0:

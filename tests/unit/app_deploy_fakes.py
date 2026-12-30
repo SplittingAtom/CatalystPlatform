@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 from core.compute.deploy_origin import bounded
+from core.compute.repository import BEING_TRANSFERRED, BeingTransferred
 from models.auth import CurrentUser, PermissionMatrix
 from services.compute import app_deploys
 
@@ -51,6 +52,7 @@ class FakeRepo:
         self.rows: dict[str, dict] = {}
         self.steps: list[str] = []
         self.audits: list[tuple[str, dict]] = []
+        self.transferring = False
 
     def resolve_effective_access(self, _id, _user_id):
         return None
@@ -71,7 +73,14 @@ class FakeRepo:
         self.history = [{"sha": sha, "ref": ref, "at": at, "note": note}] + self.history[:4]
         return list(self.history)
 
+    def commits_that_failed(self, _id):
+        ended = {s: {r["commit_sha"] for r in self.rows.values() if r["status"] == s}
+                 for s in ("failed", "succeeded")}
+        return ended["failed"] - ended["succeeded"] - {None}
+
     def create_app_deploy(self, workspace_id, kind, ref, requested_by, origin=None):
+        if self.transferring:
+            raise BeingTransferred(BEING_TRANSFERRED)
         if any(r["status"] in ("queued", "running") for r in self.rows.values()):
             return None
         now = datetime.now(timezone.utc)
