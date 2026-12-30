@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 
 from .auth import forgejo_username_for
-from .forgejo import ForgejoClient
+from .forgejo import ForgejoClient, has_email
 from .identity_db import IdentityDB
 
 logger = logging.getLogger(__name__)
@@ -35,14 +35,25 @@ class ForgeSync:
 
     # ── shadow users ────────────────────────────────────────────────────
 
+    async def own_account(self, email: str) -> dict | None:
+        """The git account of ``email``, None when there is none yet. Two people
+        can derive the same username: another person's account is refused."""
+        username = forgejo_username_for(email)
+        account = await self._forgejo.account(username)
+        if account is not None and not has_email(account, email):
+            raise HTTPException(status_code=409, detail=(
+                f"the git name '{username}' already belongs to another account, so "
+                f"{email} cannot use it; ask an administrator"))
+        return account
+
     async def ensure_user(self, email: str, display_name: str, active: bool) -> str:
-        """Ensure the shadow user exists and matches active state. Returns username.
+        """Ensure the shadow user exists and matches active state. Returns username;
+        409 when the account under that name is not this person's.
 
         PAIRED with core/compute/forgejo_authz.py ``ForgejoAuthz.ensure_user``
         (compute's Foundry MCP write path) — keep the create semantics in sync."""
         username = forgejo_username_for(email)
-        existing = await self._forgejo.admin("GET", f"/users/{username}")
-        if existing.status_code == 404:
+        if await self.own_account(email) is None:
             created = await self._forgejo.admin("POST", "/admin/users", json={
                 "username": username,
                 "email": email,
@@ -54,6 +65,11 @@ class ForgeSync:
             if created.status_code not in (201, 422):
                 raise HTTPException(status_code=502,
                                     detail=f"shadow user create failed ({created.status_code})")
+            # 422: somebody was faster, or another account has this address.
+            if created.status_code == 422 and await self.own_account(email) is None:
+                raise HTTPException(status_code=409, detail=(
+                    f"no git account could be created for {email}; "
+                    "the address may be in use under another name"))
         await self.set_user_active(username, active)
         return username
 
@@ -166,13 +182,13 @@ class ForgeSync:
             stats["users"] += 1
             try:
                 username = forgejo_username_for(user.email)
-                existing = await self._forgejo.admin("GET", f"/users/{username}")
-                if existing.status_code == 404:
+                existing = await self.own_account(user.email)
+                if existing is None:
                     await self.ensure_user(user.email, user.display_name, user.is_active)
                     stats["created"] += 1
                 else:
-                    shadow_active = bool(existing.body.get("active", True)) and not bool(
-                        existing.body.get("prohibit_login", False))
+                    shadow_active = bool(existing.get("active", True)) and not bool(
+                        existing.get("prohibit_login", False))
                     if shadow_active != user.is_active:
                         await self.set_user_active(username, user.is_active)
                         stats["suspended" if not user.is_active else "reactivated"] += 1

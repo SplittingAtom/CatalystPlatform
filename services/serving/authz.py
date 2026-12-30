@@ -14,7 +14,7 @@ import logging
 import re
 from urllib.parse import quote, unquote, urlencode
 
-from core.compute.forgejo_authz import ForgejoAuthz, forgejo_username_for
+from core.compute.forgejo_authz import ForgejoAuthz, own_username
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +177,7 @@ async def check_project_access(
         return False
     if getattr(user, "is_super_admin", False):
         return True
-    username = forgejo_username_for(getattr(user, "email", "") or "")
+    username = await own_username(authz, getattr(user, "email", ""))
     if not username:
         return False
     if write:

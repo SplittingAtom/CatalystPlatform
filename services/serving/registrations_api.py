@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from api.middleware.auth import get_current_user
 from core.compute.deploy_origin import origin_of
-from core.compute.forgejo_authz import forgejo_username_for
+from core.compute.forgejo_authz import own_username
 from models.auth import CurrentUser
 from services.serving import registrations as work
 from services.serving.authz import (ForgePathError, check_forge_ref,
@@ -166,7 +166,7 @@ async def start_registration(
     try:
         commit = await state.authz.resolve_commit(
             workspace, project, ref=body.ref or "",
-            username=forgejo_username_for(user.email or ""))
+            username=await own_username(state.authz, user.email))
     except ForgePathError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except FileNotFoundError:

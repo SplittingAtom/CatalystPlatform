@@ -51,6 +51,9 @@ def world(monkeypatch):
                                              is_super_admin=False))
 
     class Authz:
+        async def is_same_person(self, *_a):
+            return True
+
         async def can_read(self, *_a):
             return w.can_read
 

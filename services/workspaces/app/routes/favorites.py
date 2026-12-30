@@ -51,6 +51,14 @@ async def _enrich_project(request: Request, card: dict, sudo: str) -> dict | Non
     }
 
 
+async def _has_own_account(request: Request, user: CatalystUser) -> bool:
+    """Fail-safe: without an answer the cards are left out, not the whole page."""
+    try:
+        return await request.app.state.forgejo.is_account_of(user.forgejo_username, user.email)
+    except Exception:
+        return False
+
+
 @router.get("")
 async def list_favorites(request: Request, user: CatalystUser = Depends(require_user)):
     """One call renders the home page's Starred section."""
@@ -59,7 +67,9 @@ async def list_favorites(request: Request, user: CatalystUser = Depends(require_
         raise HTTPException(status_code=resp.status_code, detail="favorites unavailable")
     data = resp.json()
     projects = data.get("projects") or []
-    if projects:
+    if projects and not await _has_own_account(request, user):
+        data["projects"] = []
+    elif projects:
         enriched = await asyncio.gather(
             *(_enrich_project(request, p, user.forgejo_username) for p in projects))
         data["projects"] = [p for p in enriched if p is not None]

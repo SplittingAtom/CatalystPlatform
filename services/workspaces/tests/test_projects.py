@@ -16,6 +16,45 @@ async def test_list_projects_in_workspace(app, auth_headers, fake_forgejo):
     assert ("GET", "/orgs/org-of-alice/repos", "alice") in fake_forgejo.calls
 
 
+@pytest.mark.parametrize("method,path", [
+    ("GET", "/workspaces"), ("GET", "/workspaces/org-of-alice/projects"),
+    ("POST", "/workspaces/org-of-alice/projects"),
+    ("GET", "/projects/alice/proj1/tree"), ("GET", "/projects/alice/proj1/tree-meta"),
+    ("GET", "/projects/alice/proj1/readme"), ("GET", "/projects/alice/proj1/raw/a.txt"),
+    ("GET", "/projects/alice/proj1/commits"), ("GET", "/projects/alice/proj1/commits/abc/diff"),
+    ("GET", "/projects/alice/proj1/branches"), ("GET", "/projects/alice/proj1/file?path=a.txt"),
+    ("PUT", "/projects/alice/proj1/file"), ("DELETE", "/projects/alice/proj1"),
+    ("PATCH", "/projects/alice/proj1"), ("GET", "/projects/alice/proj1/collaborators"),
+    ("PUT", "/projects/alice/proj1/collaborators"),
+    ("DELETE", "/projects/alice/proj1/collaborators/bob"),
+    ("GET", "/me/tokens"), ("POST", "/me/tokens"), ("POST", "/me/ssh-keys"),
+])
+async def test_nothing_is_done_as_somebody_elses_account(app, auth_headers, fake_forgejo,
+                                                         method, path):
+    """The account alice belongs to alice@other.example (CAT-421)."""
+    fake_forgejo.shadow_users["alice"]["email"] = "alice@other.example"
+    body = {"name": "x", "path": "a.txt", "email": "bob@example.com",
+            "title": "t", "key": "ssh-ed25519 " + "A" * 40}
+    async with await client_for(app) as client:
+        resp = await client.request(method, path, headers=auth_headers, json=body)
+    assert resp.status_code == 409 and "another account" in resp.json()["detail"]
+    assert fake_forgejo.calls == []
+    assert {m for m, _ in fake_forgejo.admin_calls} == {"GET"}
+
+
+async def test_saving_a_file_does_not_tell_whether_the_workspace_exists(
+        app, auth_headers, monkeypatch):
+    from app import forgejo
+
+    async def sudo(self, method, path, sudo, json=None, params=None):
+        return forgejo.ForgejoResponse(404, {"message": path})      # differs by owner
+    monkeypatch.setattr(forgejo.ForgejoClient, "sudo", sudo)
+    async with await client_for(app) as client:
+        a, b = [await client.put(f"/projects/{owner}/p/file", headers=auth_headers,
+                                 json={"path": "a.txt"}) for owner in ("acme", "nope")]
+    assert a.status_code == b.status_code == 404 and a.content == b.content
+
+
 async def test_tree_resolves_ref_and_serves(app, auth_headers):
     async with await client_for(app) as client:
         resp = await client.get("/projects/alice/proj1/tree?ref=main", headers=auth_headers)
@@ -70,3 +109,19 @@ async def test_permission_denied_maps_upstream_404(app, auth_headers):
     async with await client_for(app) as client:
         resp = await client.get("/projects/secret/hidden/tree?ref=main", headers=auth_headers)
     assert resp.status_code == 404
+
+
+async def test_refused_runtime_creates_no_git_account(app, auth_headers, fake_forgejo, monkeypatch):
+    """Compute decides whether the caller may; until then nothing is created (CAT-421)."""
+    import httpx
+
+    from app.routes import instances
+    fake_forgejo.shadow_users.clear()
+
+    async def refuse(*_a, **_kw):
+        return httpx.Response(403, json={"detail": "not a member"})
+    monkeypatch.setattr(instances, "_compute", refuse)
+    async with await client_for(app) as client:
+        resp = await client.post("/projects/acme/web/runtimes", headers=auth_headers,
+                                 json={"container_id": "c1"})
+    assert resp.status_code == 403 and fake_forgejo.shadow_users == {}

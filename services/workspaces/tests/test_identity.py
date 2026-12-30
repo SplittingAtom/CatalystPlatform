@@ -54,6 +54,16 @@ async def test_forward_auth_accepts_bearer(identity_app):
     assert resp.headers["X-WEBAUTH-USER"] == "alice"
 
 
+async def test_forward_auth_never_signs_in_to_somebody_elses_account(identity_app, fake_forgejo):
+    """Forgejo goes by the username alone (CAT-421)."""
+    fake_forgejo.shadow_users["alice"] = {"active": True, "prohibit_login": False,
+                                          "email": "alice@other.example"}
+    async with await client_for(identity_app) as client:
+        resp = await client.get("/auth/forward",
+                                headers={"Authorization": f"Bearer {make_token()}"})
+    assert resp.status_code == 409 and "X-WEBAUTH-USER" not in resp.headers
+
+
 # ── workspace = org (ac-3) ──────────────────────────────────────────────
 
 async def test_create_workspace_creates_org_and_team(identity_app, fake_forgejo):
@@ -73,6 +83,16 @@ async def test_create_workspace_conflict(identity_app, fake_forgejo):
         resp = await client.post("/workspaces", json={"name": "taken-name"},
                                  headers={"Authorization": f"Bearer {make_token()}"})
     assert resp.status_code == 409
+
+
+@pytest.mark.parametrize("name", ["acme", "api"])      # taken; reserved by Forgejo
+async def test_refused_workspace_creates_no_git_account(identity_app, fake_forgejo, name):
+    fake_forgejo.shadow_users["acme"] = {"active": True, "prohibit_login": False, "email": ""}
+    async with await client_for(identity_app) as client:
+        resp = await client.post("/workspaces", json={"name": name},
+                                 headers={"Authorization": f"Bearer {make_token()}"})
+    assert resp.status_code == 409
+    assert "alice" not in fake_forgejo.shadow_users
 
 
 # ── credentials (ac-4) ──────────────────────────────────────────────────
@@ -115,6 +135,32 @@ async def test_reconcile_creates_and_suspends_shadows(identity_app, fake_forgejo
     assert stats["pats_pruned"] == 1    # 2020 token pruned
     assert fake_forgejo.shadow_users["mallory"]["prohibit_login"] is True
     assert fake_forgejo.tokens["mallory"] == []
+
+
+async def test_reconcile_leaves_somebody_elses_account_alone(identity_app, fake_forgejo):
+    """mallory@example.com is deactivated; the account is mallory@other.example's."""
+    fake_forgejo.shadow_users["mallory"] = {"active": True, "prohibit_login": False,
+                                            "email": "mallory@other.example"}
+    fake_forgejo.tokens["mallory"] = [{"id": 99, "name": "catalyst-managed-20200101000000"}]
+    stats = await identity_app.state.sync.reconcile()
+    assert (stats["suspended"], stats["pats_pruned"], stats["errors"]) == (0, 0, 1)
+    assert fake_forgejo.shadow_users["mallory"]["active"] is True
+    assert len(fake_forgejo.tokens["mallory"]) == 1
+
+
+async def test_address_in_use_under_another_name_is_refused(identity_app, fake_forgejo, monkeypatch):
+    from app import forgejo
+    from .conftest import _Resp, _fake_admin
+
+    async def admin(self, m, p, json=None, params=None):
+        if p == "/admin/users":
+            return _Resp(422, {"message": "e-mail already in use"})
+        return await _fake_admin(fake_forgejo, m, p, json, params)
+    monkeypatch.setattr(forgejo.ForgejoClient, "admin", admin)
+    async with await client_for(identity_app) as client:
+        resp = await client.post("/me/tokens",
+                                 headers={"Authorization": f"Bearer {make_token()}"})
+    assert resp.status_code == 409 and fake_forgejo.basic_calls == []
 
 
 async def test_reconcile_requires_super_admin(identity_app):

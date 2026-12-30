@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from fastapi import HTTPException
 
-from core.compute.forgejo_authz import forgejo_username_for
+from core.compute.forgejo_authz import own_username
 from services.serving import registry_api
 from services.serving.artifacts import ArtifactTooLargeError, stage_upload
 from services.serving.authz import ForgePathError
@@ -63,7 +63,7 @@ async def _validate(state, registration: dict, model: dict, user,
         # even if the branch has moved since the request.
         payload = await state.authz.fetch_repo_file(
             workspace, project, path, ref=commit,
-            username=forgejo_username_for(user.email or ""), max_bytes=limit)
+            username=await own_username(state.authz, user.email), max_bytes=limit)
     except (ForgePathError, FileNotFoundError):
         raise _Failed(f"'{path}' was not found at commit {commit[:12]} of "
                       f"{workspace}/{project}")
