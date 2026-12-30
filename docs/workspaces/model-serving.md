@@ -291,7 +291,8 @@ flips only once it reports healthy.
   never receives traffic. The old version keeps serving and the deploy
   record is marked Failed.
 - **Rollback** — one click returns to the previous version, or pick any
-  earlier one. Versions are never deleted.
+  earlier one. A single version is never deleted; versions go only when the
+  whole model is deleted (below).
 - **Deploy history** — every deploy, promote, rollback and abort is kept
   with actor and outcome.
 
@@ -311,6 +312,25 @@ delete.
 
 **Quota:** `max_model_deployments` per workspace (default 5) counts
 *deployments*, not pods, so a surge never trips it.
+
+### Deleting a model
+
+`DELETE /workspaces/{ws}/projects/{project}/models/{model}` removes the model
+for good: its versions, their files in the artifact bucket, and the record of
+its removed deployments (their keys and deploy history). `serving.model.deleted`
+in the Event Hub is what remains.
+
+| Answer | Meaning | What to do |
+|---|---|---|
+| `204` | Files and rows are gone | Nothing |
+| `409` live deployment | The model still has a deployment, in any status | Delete the deployment, then the model |
+| `409` container still exists | A container of a removed deployment was not torn down; the message names its Runtime id. The deploy history is the only record of that container, so the model stays until it is gone | Remove that Runtime (or wait if it is terminating), then delete again |
+| `502` | Storage refused to remove some files, or the database failed. The model is **not** deleted and still lists; versions whose file is already gone cannot be deployed | Send the same delete again; it removes what is left |
+| `503` | The serving service has no artifact storage right now | Retry later |
+
+The files are removed first and the rows only after every file is confirmed
+gone, so a model never disappears while its files stay. Repeating a delete is
+always safe.
 
 ---
 
@@ -429,6 +449,13 @@ can act on them.
   `serving.deployments` (private models) are added at service startup too;
   `serving_private_models.sql` holds the same statements for applying them
   ahead of a rollout.
+  At startup the service also replaces the
+  two foreign keys from `deployments` and `deploy_history` to
+  `model_versions` with `ON DELETE SET NULL` ones, once (CAT-411).
+- **Leftover model files.** Model deletions before CAT-405 removed the rows
+  but left the files. List prefixes in the artifact bucket that no model row
+  accounts for (read-only; it deletes nothing):
+  `sudo kubectl exec deployment/serving -n catalyst -- python -m services.serving.orphan_artifacts`
 
 ### When something's wrong
 
@@ -441,6 +468,7 @@ can act on them.
 | `403` "this model is private" | The credential is valid but is not the owner's: see [Private models](#private-models). From an application, check that the application's owner is the model's owner |
 | `429` | Per-key rate limit; back off using `Retry-After` |
 | `503` | The deployment isn't healthy right now — check the model page. `Stopped`: promote a version to deploy it again |
+| Model delete answers `502` | Serving log line `model delete stopped, files left under …` lists each key and the storage error; repeat the delete once storage is fixed |
 | No rows in the log | The writer drops rather than blocks; check the drop counter on the router |
 
 ---
