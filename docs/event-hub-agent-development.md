@@ -1063,6 +1063,7 @@ permissions bound exactly what each tool can do.
 | Tool | Proxies |
 |------|---------|
 | `list_streams` | GET /event-hub/streams |
+| `list_event_types` | GET /event-hub/catalog: every event type; with `event_type`, its schema and a sample |
 | `poll_events` | GET /event-hub/streams/{stream}/events |
 | `read_group` / `ack_group` | consumer-group read/ack |
 | `subscribe_webhook` | POST /event-hub/subscriptions |

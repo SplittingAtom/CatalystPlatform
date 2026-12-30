@@ -28,6 +28,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
+from core.compute.deploy_origin import origin_of
 from models.auth import CurrentUser
 from models.compute import WorkspaceAccessLevel, WorkspaceCreate, WorkspaceStatus
 from services.compute import deployment_access as da
@@ -303,7 +304,7 @@ async def list_runtimes(all: bool = False,
 
 
 @router.post("", status_code=201)
-async def create_runtime(payload: WorkspaceCreate,
+async def create_runtime(payload: WorkspaceCreate, request: Request = None,
                          user: CurrentUser = Depends(get_current_user),
                          _: None = Depends(require_workspaces_enabled)):
     """Provision a new Runtime. ``type`` is REQUIRED on the canonical route
@@ -313,7 +314,15 @@ async def create_runtime(payload: WorkspaceCreate,
             status_code=422,
             detail="'type' is required (development in v1; application/agent reserved).",
         )
-    return await ws_routes.create_workspace(payload, user, None)
+    created = await ws_routes.create_workspace(payload, user, None)
+    if str(getattr(created.type, "value", created.type)) == "application":
+        # Creating an application is its first deploy (CAT-400).
+        try:
+            await run_in_threadpool(get_repository().note_creation, created.id, user.id,
+                                    origin_of(request))
+        except Exception as e:  # the application exists; only the note is lost
+            logger.warning("origin of %s not recorded: %s", created.slug, type(e).__name__)
+    return created
 
 
 @router.get("/quota")
@@ -882,7 +891,7 @@ async def _runtime_health(namespace: str, slug: str) -> dict:
 
 
 async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = "",
-                     wait: bool = False):
+                     wait: bool = False, origin: "dict | None" = None):
     """Start a deploy of a git ref and answer with its id (202).
 
     The fetch, dependency install, checkout, restart and start check run in
@@ -905,7 +914,7 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
         raise HTTPException(status_code=400, detail="'ref' is not a valid branch, tag or sha")
     repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
     async with da.audited(repo, ws, user, access, action, ref=ref) as found:
-        row = repo.create_app_deploy(ws.id, action.value, ref, user.id)
+        row = repo.create_app_deploy(ws.id, action.value, ref, user.id, origin=origin)
         if row is None:
             active = repo.latest_app_deploy(ws.id, active_only=True) or {}
             raise HTTPException(
@@ -950,20 +959,23 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
 @router.post("/{runtime_id}/deploy", status_code=202)
 async def deploy_runtime(runtime_id: UUID, body: dict = Body(default={}),
                          user: CurrentUser = Depends(get_current_user),
-                         _: None = Depends(require_workspaces_enabled)):
+                         _: None = Depends(require_workspaces_enabled),
+                         request: Request = None):
     """Deploy a branch, tag or sha. Answers 202 with a `deploy_id` at once."""
     ref = str(body.get("ref") or "").strip()
     if not ref:
         raise HTTPException(status_code=400, detail="'ref' (branch/tag/sha) is required")
-    return await _do_deploy(runtime_id, ref, user, wait=body.get("wait") is True)
+    return await _do_deploy(runtime_id, ref, user, wait=body.get("wait") is True,
+                            origin=origin_of(request))
 
 
 @router.get("/{runtime_id}/deploys")
 async def runtime_deploys(runtime_id: UUID,
                           user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
-    """The last 5 deploys that landed, and the newest attempt (which may be
-    running or have failed)."""
+    """The last 5 deploys that landed, the newest attempt (which may be running
+    or have failed), and the last 20 attempts with who and what started each.
+    ``created`` is the same for the application's creation, when recorded."""
     from services.compute import app_deploys
 
     repo = get_repository()
@@ -971,7 +983,9 @@ async def runtime_deploys(runtime_id: UUID,
     repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
     latest = repo.latest_app_deploy(ws.id)
     return {"deploys": repo.get_deploys(runtime_id),
-            "latest": _deploy_view(latest, access) if latest else None}
+            "latest": _deploy_view(latest, access) if latest else None,
+            "attempts": [_deploy_view(r, access) for r in repo.list_app_deploys(ws.id)],
+            "created": repo.creation_of(ws.id)}
 
 
 @router.get("/{runtime_id}/deploys/{deploy_id}")
@@ -994,7 +1008,8 @@ async def runtime_deploy_status(runtime_id: UUID, deploy_id: UUID,
 @router.post("/{runtime_id}/rollback", status_code=202)
 async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
                            user: CurrentUser = Depends(get_current_user),
-                           _: None = Depends(require_workspaces_enabled)):
+                           _: None = Depends(require_workspaces_enabled),
+                           request: Request = None):
     """Roll back to a prior deployed SHA (any of the last 5). Defaults to the
     previous deploy when no sha is given (D6). Answers like a deploy."""
     await _deploy_target(runtime_id, user, Action.ROLLBACK)
@@ -1005,7 +1020,7 @@ async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
     if target not in [h["sha"] for h in history]:
         raise HTTPException(status_code=400, detail="sha not in the last 5 deploys")
     return await _do_deploy(runtime_id, target, user, note="rollback",
-                            wait=body.get("wait") is True)
+                            wait=body.get("wait") is True, origin=origin_of(request))
 
 
 @router.post("/{runtime_id}/upgrade")

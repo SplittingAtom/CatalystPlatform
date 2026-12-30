@@ -146,6 +146,34 @@ ALTER TABLE serving.deployments
 ALTER TABLE serving.deployments ADD COLUMN IF NOT EXISTS owner_id TEXT;
 UPDATE serving.deployments SET owner_id = created_by WHERE owner_id IS NULL;
 
+-- Where a deploy came from (CAT-400). client, agent and conversation are what
+-- the caller said about itself (core/compute/deploy_origin.py): shown as
+-- reported, never used to decide. connection is how it signed in.
+ALTER TABLE serving.deploy_history ADD COLUMN IF NOT EXISTS client TEXT;
+ALTER TABLE serving.deploy_history ADD COLUMN IF NOT EXISTS agent TEXT;
+ALTER TABLE serving.deploy_history ADD COLUMN IF NOT EXISTS conversation TEXT;
+ALTER TABLE serving.deploy_history ADD COLUMN IF NOT EXISTS connection TEXT;
+
+-- When a deployment was last called, and by which Runtimes, as the serving
+-- router reports it every minute (CAT-400). use_tracking says from when on
+-- that is complete: without it "never called" could not be told from "not
+-- recorded".
+CREATE TABLE IF NOT EXISTS serving.deployment_use (
+    deployment_id  UUID PRIMARY KEY REFERENCES serving.deployments(id) ON DELETE CASCADE,
+    last_called_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS serving.deployment_callers (
+    deployment_id  UUID NOT NULL REFERENCES serving.deployments(id) ON DELETE CASCADE,
+    instance_id    TEXT NOT NULL,
+    last_called_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (deployment_id, instance_id)
+);
+CREATE TABLE IF NOT EXISTS serving.use_tracking (
+    source  TEXT PRIMARY KEY,
+    since   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Deleting a model deletes its versions, and the two references to a version
 -- below had no ON DELETE action, so the delete failed for any model that was
 -- ever deployed: "update or delete on table model_versions violates foreign

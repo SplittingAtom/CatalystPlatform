@@ -455,6 +455,9 @@ class FakeHub:
     def group_stats(self, stream, group):
         return {}
 
+    def has_test_events(self, stream, group):
+        return False
+
 
 def _client(user):
     from api.routes.event_hub import router

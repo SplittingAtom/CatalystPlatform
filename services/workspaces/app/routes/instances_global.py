@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from ..auth import CatalystUser, require_user
 from ..http_client import get_client
+from ..origin import origin_headers
 from .metrics import _sse_proxy
 
 router = APIRouter(prefix="/runtimes")
@@ -55,7 +56,7 @@ async def resume(runtime_id: str, request: Request,
                  user: CatalystUser = Depends(require_user)):
     resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/start")
     if resp.status_code != 200:
-        raise HTTPException(status_code=resp.status_code, detail="resume failed")
+        raise HTTPException(status_code=resp.status_code, detail=_reason(resp, "resume failed"))
     return resp.json()
 
 
@@ -96,7 +97,26 @@ async def delete(runtime_id: str, request: Request,
                  user: CatalystUser = Depends(require_user)):
     resp = await _compute(request, "DELETE", f"/runtimes/{runtime_id}")
     if resp.status_code not in (200, 204):
-        raise HTTPException(status_code=resp.status_code, detail="delete failed")
+        raise HTTPException(status_code=resp.status_code, detail=_reason(resp, "delete failed"))
+
+
+def _reason(resp, fallback: str) -> str:
+    """Compute's own words for a refusal (locked, not yours, busy)."""
+    try:
+        detail = resp.json().get("detail")
+    except Exception:
+        return fallback
+    return detail if isinstance(detail, str) and detail else fallback
+
+
+@router.post("/{runtime_id}/stop")
+async def stop(runtime_id: UUID, request: Request,
+               user: CatalystUser = Depends(require_user)):
+    """Stop an application (which cannot hibernate). Compute decides who may."""
+    resp = await _compute(request, "POST", f"/runtimes/{runtime_id}/stop")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=resp.status_code, detail=_reason(resp, "stop failed"))
+    return resp.json()
 
 
 @router.post("/{runtime_id}/commit")
@@ -222,12 +242,14 @@ async def deploys(runtime_id: str, request: Request,
     return resp.json()
 
 
-async def _compute_body(request: Request, method: str, path: str, body: dict):
+async def _compute_body(request: Request, method: str, path: str, body: dict,
+                        extra_headers: "dict | None" = None):
     token = request.headers.get("Authorization", "")
     try:
         async with httpx.AsyncClient(timeout=120) as client:
             return await client.request(method, f"{COMPUTE_SERVICE_URL}{path}",
-                                        headers={"Authorization": token}, json=body)
+                                        headers={"Authorization": token, **(extra_headers or {})},
+                                        json=body)
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
 
@@ -248,7 +270,8 @@ def _started_or_raise(resp, fallback: str):
 async def deploy(runtime_id: str, request: Request,
                  user: CatalystUser = Depends(require_user)):
     body = await request.json()
-    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/deploy", body)
+    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/deploy", body,
+                               origin_headers(request))
     return _started_or_raise(resp, "deploy failed")
 
 
@@ -266,7 +289,8 @@ async def deploy_status(runtime_id: str, deploy_id: UUID, request: Request,
 async def rollback(runtime_id: str, request: Request,
                    user: CatalystUser = Depends(require_user)):
     body = await request.json() if await request.body() else {}
-    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/rollback", body)
+    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/rollback", body,
+                               origin_headers(request))
     return _started_or_raise(resp, "rollback failed")
 
 

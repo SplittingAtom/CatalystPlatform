@@ -649,3 +649,29 @@ CREATE INDEX IF NOT EXISTS idx_compute_app_deploys_workspace
 
 COMMENT ON TABLE compute_app_deploys IS
     'One row per Application Runtime deploy or rollback attempt: status, current step, failure reason and log tail (CAT-390).';
+
+-- ===========================================================================
+-- DEPLOYMENTS PAGE (CAT-400) — mirrors migrations/deployments_page.sql.
+-- ===========================================================================
+-- client, agent and conversation are what the caller said about itself
+-- (core/compute/deploy_origin.py): shown as reported, never used to decide.
+ALTER TABLE compute_app_deploys ADD COLUMN IF NOT EXISTS client       VARCHAR(100);
+ALTER TABLE compute_app_deploys ADD COLUMN IF NOT EXISTS agent        VARCHAR(200);
+ALTER TABLE compute_app_deploys ADD COLUMN IF NOT EXISTS conversation VARCHAR(200);
+-- How the caller signed in, established by the platform:
+-- session | api_key | app_key | mcp:<client id>
+ALTER TABLE compute_app_deploys ADD COLUMN IF NOT EXISTS connection   VARCHAR(300);
+
+CREATE TABLE IF NOT EXISTS compute_app_use (
+    workspace_id   UUID PRIMARY KEY REFERENCES compute_workspaces(id) ON DELETE CASCADE,
+    last_opened_at TIMESTAMPTZ,   -- by its owner, while private
+    private_since  TIMESTAMPTZ    -- when it was last made private; NULL = not changed
+);
+
+-- From when on uses are recorded without a gap. Without it "never opened"
+-- could not be told from "not recorded".
+CREATE TABLE IF NOT EXISTS compute_use_tracking (
+    source  VARCHAR(32) PRIMARY KEY,
+    since   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -41,6 +41,7 @@ from fastapi import HTTPException, Request
 from core.compute.deployment_audit import audit_details
 from core.compute.forgejo_authz import forgejo_username_for
 from services.compute.workspace_membership import is_service_account
+from services.serving.authz import check_project_access
 from services.serving.repository import ACCESS_WORKSPACE
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,23 @@ async def is_workspace_admin(authz, workspace: str, user: Any) -> bool:
     except Exception as e:
         logger.warning("workspace admin check failed for %s: %s", workspace, type(e).__name__)
         return False
+
+
+async def permitted(authz, user: Any, workspace: str, project: str,
+                    deployment: dict) -> tuple[str, frozenset[Action]]:
+    """The caller's role and every action :func:`authorize` would let them do;
+    no ``VIEW`` in it means they may not know the deployment exists. For lists,
+    and for offering only what will not be refused. Audits nothing."""
+    if not visible(deployment, user) or not await check_project_access(
+            authz, user, workspace, project, write=False):
+        return "", frozenset()
+    if manages_all(deployment, user):
+        role = "super_admin" if getattr(user, "is_super_admin", False) else "owner"
+        write = await check_project_access(authz, user, workspace, project, write=True)
+        return role, frozenset(Action) if write else frozenset({Action.VIEW})
+    if await is_workspace_admin(authz, workspace, user):
+        return "workspace_admin", _ADMIN
+    return "member", frozenset({Action.VIEW})
 
 
 async def authorize(request: Request, user: Any, workspace: str, project: str,

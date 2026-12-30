@@ -485,3 +485,93 @@ def test_http_read_ack_status_and_dead_letter(hub):
         assert client.post(f"{base}/ack", json={"entry_ids": [entry2]}).json()["acknowledged"] == 1
         with patch.object(event_delivery, "redeliver_after_seconds", lambda: 0):
             assert client.post(f"{base}/read").json()["events"] == []
+
+
+# ===========================================================================
+# CAT-398 ac-4: a test event waits for one group, off every stream
+# ===========================================================================
+
+
+def _send_test(hub, group=GROUP):
+    from core.event_catalog import EVENT_CATALOG
+    from core.event_test_delivery import build_test_event, send_test_event
+    from models.event_subscriptions import DeliveryMethod
+
+    sub = SimpleNamespace(id=uuid4(), delivery=DeliveryMethod.CONSUMER_GROUP, consumer_group=group)
+    event = build_test_event(EVENT_CATALOG["serving.deployment.failed"], ALICE, "alice@example.com")
+    return send_test_event(hub, None, sub, STREAM, event)
+
+
+def test_test_event_reaches_one_group_and_no_stream(hub):
+    client = _raw(hub)
+    hub.create_tracked_consumer_group(STREAM, GROUP)
+    hub.create_tracked_consumer_group(STREAM, "other")
+    listener = client.pubsub()
+    listener.psubscribe("*")
+    listener.get_message(timeout=1)
+
+    sent = _send_test(hub)
+
+    assert client.xlen(STREAM) == 0 and client.xlen("events:all") == 0
+    assert listener.get_message(timeout=0.2) is None          # nothing for SSE
+    listener.close()
+    assert event_delivery.read_group(hub, STREAM, "other", "c", count=10, scope=ADMIN,
+                                     subscription=SUB)["events"] == []
+    # The filters and the reader's Workspaces do not matter: it is addressed to them.
+    picky = SimpleNamespace(event_types=["nothing"], filters={"subject_identifier": "nope"})
+    [event] = _read(hub, ReaderScope(user_id=ALICE), sub=picky)["events"]
+    assert event["entry_id"] == sent and sent.startswith("test:")
+    assert event["metadata"]["test"] is True and event["delivery_count"] == 1
+    assert _read(hub)["events"] == []
+
+
+def test_test_event_is_redelivered_then_acknowledged(hub):
+    hub.create_tracked_consumer_group(STREAM, GROUP)
+    sent = _send_test(hub)
+    real = _publish(hub)
+    assert _ids(_read(hub)) == [sent, real]
+    _wait()
+    again = _read(hub, consumer="c2")
+    assert {e["entry_id"]: (e["delivery_count"], e["redelivered"]) for e in again["events"]} == {
+        sent: (2, True), real: (2, True)}
+    assert event_delivery.ack(hub, STREAM, GROUP, [sent, real]) == 2
+    assert event_delivery.ack(hub, STREAM, GROUP, [sent]) == 0
+    _wait()
+    assert _read(hub)["events"] == [] and _pending(hub) == []
+
+
+def test_test_event_nobody_acknowledges_is_discarded(hub):
+    hub.create_tracked_consumer_group(STREAM, GROUP)
+    _send_test(hub)
+    assert len(_read(hub, limit=2)["events"]) == 1
+    _wait()
+    assert _read(hub, limit=2)["events"][0]["delivery_count"] == 2
+    _wait()
+    last = _read(hub, limit=2)
+    assert last["events"] == [] and last["dead_lettered"] == 0
+    assert _raw(hub).xlen(hub.dead_letter_key(STREAM, GROUP)) == 0
+    assert not hub.has_test_events(STREAM, GROUP)
+
+
+def test_test_events_respect_count_expire_and_go_with_the_group(hub):
+    hub.create_tracked_consumer_group(STREAM, GROUP)
+    sent = [_send_test(hub) for _ in range(3)]
+    real = _publish(hub)
+    assert _ids(_read(hub, count=2)) == sent[:2]
+    assert _ids(_read(hub, count=2)) == [sent[2], real]
+    key = hub.test_event_key(STREAM, GROUP)
+    assert 0 < _raw(hub).ttl(key) <= 86_400
+    hub.delete_group_state(STREAM, GROUP)
+    assert not _raw(hub).exists(key)
+
+
+def test_trial_reads_the_window_across_pages(hub, monkeypatch):
+    from core import event_test_delivery
+
+    monkeypatch.setattr(event_test_delivery, "_PAGE", 3)
+    entries = [_publish(hub, workspace="acme" if n % 2 else "other") for n in range(10)]
+    member = ReaderScope(user_id=BOB, workspaces=frozenset({"acme"}))
+    result = event_test_delivery.try_filter(
+        hub, [STREAM], ["serving.deployment.failed"], {}, scope=member, hours=1, limit=2)
+    assert (result["considered"], result["matched"]) == (5, 5)
+    assert [e["entry_id"] for e in result["events"]] == [entries[9], entries[7]]

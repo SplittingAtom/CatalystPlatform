@@ -19,7 +19,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException, WebSocket
 
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import get_repository, require_workspaces_enabled
+from core.compute.retained import is_deleted
 from models.auth import CurrentUser
+from services.compute.deployments import note_opened
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,7 @@ async def app_access(subdomain: str,
     ws = get_repository().get_workspace_by_subdomain(subdomain)
     if ws is None:
         raise HTTPException(status_code=404, detail="app not found")
+    await note_opened(get_repository(), ws, user)
     org = (ws.project_ref or "").split("/", 1)[0] if ws.project_ref else None
     return {
         "subdomain": ws.subdomain,
@@ -158,7 +161,7 @@ async def list_volumes(
 
     rows = []
     for w in workspaces:
-        orphaned = _status_str(w.status) in ("terminated", "error")
+        orphaned = is_deleted(w)
         reap_at = None
         if orphaned and retention_h > 0 and getattr(w, "terminated_at", None):
             reap_at = _iso(w.terminated_at + timedelta(hours=retention_h))
@@ -204,7 +207,7 @@ async def volumes_summary(user: CurrentUser = Depends(get_current_user),
         bo = by_owner.setdefault(owner, {"count": 0, "storage_gb": 0})
         bo["count"] += 1
         bo["storage_gb"] += gb
-        if st in ("terminated", "error"):
+        if is_deleted(w):
             orphaned_count += 1
             orphaned_gb += gb
     return {
@@ -232,7 +235,7 @@ async def purge_orphaned_volumes(user: CurrentUser = Depends(get_current_user),
     k8s = get_k8s_client()
     purged, skipped_locked = 0, 0
     for w in all_ws:
-        if _status_str(w.status) not in ("terminated", "error"):
+        if not is_deleted(w):
             continue
         if not (is_admin or w.owner_id == user.id):
             continue
@@ -424,8 +427,8 @@ async def inspector_terminal_ws(websocket: WebSocket, namespace: str):
 async def delete_volume(namespace: str,
                         user: CurrentUser = Depends(get_current_user),
                         _: None = Depends(require_workspaces_enabled)):
-    """Delete an ORPHANED volume (namespace of a terminated/errored
-    instance). Attached volumes are protected. Owner or admin only."""
+    """Delete an ORPHANED volume (namespace of a deleted Runtime).
+    The volume of any other Runtime is protected, a failing one included. Owner or admin only."""
     from core.compute.k8s_client import get_k8s_client
 
     repo = get_repository()
@@ -435,9 +438,9 @@ async def delete_volume(namespace: str,
     if ws is None:
         raise HTTPException(status_code=404, detail="volume not found")
     _require_volume_owner(user, ws)
-    if _status_str(ws.status) not in ("terminated", "error"):
-        raise HTTPException(status_code=409,
-                            detail="volume is attached to a live instance")
+    if not is_deleted(ws):
+        raise HTTPException(status_code=409, detail="volume belongs to a Runtime that was not "
+                                                    "deleted; delete the Runtime first")
     # Tear down the namespace (idempotent: delete_namespace tolerates 404 for
     # rows whose namespace was already reclaimed) THEN hard-delete the tombstone
     # row, so the volume actually disappears from the Storage page instead of

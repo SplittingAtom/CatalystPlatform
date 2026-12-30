@@ -25,7 +25,9 @@ from core.user_api_keys_repository import (
     LAKE_KEY_RENEW_EVERY_HOURS,
     LAKE_KEY_TTL_HOURS,
 )
+from core.compute.deploy_origin import bounded
 from core.compute.deployment_audit import find_active_person, insert_audit
+from core.compute.deployments_repository import DeploymentsMixin
 from models.compute import (
     ComputeBuild,
     ComputeBuildStatus,
@@ -97,7 +99,7 @@ TRANSFER_MESSAGE = "Changing owner"
 TRANSFER_WINDOW_SECONDS = 300
 
 
-class ComputeRepository(BaseRepository):
+class ComputeRepository(DeploymentsMixin, BaseRepository):
     """DB layer for the Compute module."""
 
     # =====================================================================
@@ -308,6 +310,7 @@ class ComputeRepository(BaseRepository):
         stopped_at_now: bool = False,
         started_at_now: bool = False,
         terminated_at_now: bool = False,
+        clear_terminated_at: bool = False,
     ) -> None:
         """Transition status and optionally update derived fields."""
         sets = ["status = %s"]
@@ -342,6 +345,8 @@ class ComputeRepository(BaseRepository):
             sets.append("last_started_at = NOW()")
         if terminated_at_now:
             sets.append("terminated_at = NOW()")
+        elif clear_terminated_at:
+            sets.append("terminated_at = NULL")
 
         params.append(str(workspace_id))
         with self._get_cursor() as cursor:
@@ -451,6 +456,12 @@ class ComputeRepository(BaseRepository):
                 "WHERE id = %s",
                 (tier, str(workspace_id)),
             )
+            if tier == AccessTier.PRIVATE.value:
+                # Its uses are recorded from here on (CAT-400).
+                cursor.execute(
+                    "INSERT INTO compute_app_use (workspace_id, private_since) "
+                    "VALUES (%s, NOW()) ON CONFLICT (workspace_id) "
+                    "DO UPDATE SET private_since = NOW()", (str(workspace_id),))
 
     def count_active_workspaces_for_owner(self, owner_id: UUID) -> int:
         """Count non-terminated workspaces owned by a user (for quota enforcement)."""
@@ -821,22 +832,28 @@ class ComputeRepository(BaseRepository):
 
     _APP_DEPLOY_COLUMNS = (
         "id, workspace_id, kind, ref, status, step, commit_sha, previous_sha, "
-        "reason, log_tail, requested_by, created_at, updated_at, finished_at"
+        "reason, log_tail, requested_by, created_at, updated_at, finished_at, "
+        "client, agent, conversation, connection"
     )
     _APP_DEPLOY_FIELDS = frozenset(
         {"status", "step", "commit_sha", "previous_sha", "reason", "log_tail"})
 
     def create_app_deploy(self, workspace_id: UUID, kind: str, ref: str,
-                          requested_by: Optional[UUID]) -> Optional[dict]:
+                          requested_by: Optional[UUID],
+                          origin: Optional[dict] = None) -> Optional[dict]:
         """Open a deploy attempt. ``None`` when the application already has one
-        queued or running (the partial unique index allows one at a time)."""
+        queued or running (the partial unique index allows one at a time).
+        ``origin`` is where it came from (core/compute/deploy_origin.py)."""
+        said = bounded(origin)
         try:
             with self._get_cursor() as cursor:
                 cursor.execute(
-                    "INSERT INTO compute_app_deploys (workspace_id, kind, ref, requested_by) "
-                    f"VALUES (%s, %s, %s, %s) RETURNING {self._APP_DEPLOY_COLUMNS}",
+                    "INSERT INTO compute_app_deploys (workspace_id, kind, ref, requested_by, "
+                    "client, agent, conversation, connection) "
+                    f"VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING {self._APP_DEPLOY_COLUMNS}",
                     (str(workspace_id), kind, ref,
-                     str(requested_by) if requested_by else None),
+                     str(requested_by) if requested_by else None,
+                     said["client"], said["agent"], said["conversation"], said["connection"]),
                 )
                 return dict(cursor.fetchone())
         except psycopg2.errors.UniqueViolation:
@@ -1128,7 +1145,7 @@ class ComputeRepository(BaseRepository):
             cursor.execute(
                 """UPDATE compute_workspaces
                    SET status = 'starting', status_message = 'Recreating workload',
-                       last_started_at = NOW()
+                       last_started_at = NOW(), terminated_at = NULL
                    WHERE id = %s AND owner_id = %s
                      AND status::text IN ('stopped', 'error')""",
                 (str(workspace_id), str(owner_id)))

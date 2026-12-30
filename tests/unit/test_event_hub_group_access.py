@@ -44,6 +44,9 @@ class _Hub:
     def pending_idle(self, *a, **k):
         return []
 
+    def has_test_events(self, *a):
+        return False
+
     def subscribe(self, *a, **k):
         self.read = True
         return []

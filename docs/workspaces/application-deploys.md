@@ -65,7 +65,31 @@ Poll every 2 to 5 seconds until `done` is true.
 `GET /runtimes/{runtime_id}/deploys` returns `deploys` (the last 5 deploys that
 landed, newest first, as before) and `latest` (the newest attempt in the shape
 above, or null), so a client that lost the id can still find a running or
-failed deploy.
+failed deploy. It also returns `attempts` (the last 20 deploys and rollbacks,
+each with the person, `requested_by_name`, and where it came from, see below)
+and `created` (the same for the creation of the application; null when that was
+before it was recorded).
+
+## Where a deploy came from
+
+Every deploy records its commit, the person and the client; the agent and the
+conversation too when the caller gives them (CAT-400). The person is the
+authenticated user. A caller describes itself with three optional headers, on
+the calls that create, deploy, roll back or promote:
+
+| Header | Limit | Example |
+|---|---|---|
+| `X-Foundry-Client` | 100 characters | `Kaiju` (default: the product in the `User-Agent`) |
+| `X-Foundry-Agent` | 200 characters | the name or id of the agent |
+| `X-Foundry-Conversation` | 200 characters | the id of the conversation |
+
+They work on the compute, serving and BFF routes, and the Foundry MCP server
+passes them on. **They are what the caller says about itself**: they are stored
+cut to their limit, shown as "reported by the caller", and never used to allow
+or refuse anything. Everyone who may see the deployment sees them, so do not
+put a secret or a conversation's content in them. `connection` is not a claim:
+it is how the caller signed in (`session`, `api_key`, `app_key`, or
+`mcp:<client id>`).
 
 ## Steps
 
@@ -181,6 +205,6 @@ the commit. New clients should not: start the deploy and poll.
 ## Storage
 
 One row per attempt in `compute.compute_app_deploys`
-(`docker/supabase/migrations/app_deploys.sql`). The last-5 history stays in
+(`docker/supabase/migrations/app_deploys.sql` and `deployments_page.sql`). The last-5 history stays in
 `compute_workspaces.annotations->'deploys'`. Code: `services/compute/app_deploys.py`
 (the worker) and `services/compute/runtimes.py` (the routes).

@@ -104,6 +104,7 @@ func principalOf(req *mcp.CallToolRequest) string {
 func Register(server *mcp.Server, d Deps) []string {
 	r := &registrar{server: server}
 	registerEventing(r, d)
+	registerEventCatalog(r, d)
 	registerDiscovery(r, d)
 	registerFeatures(r, d)
 	registerQuery(r, d)

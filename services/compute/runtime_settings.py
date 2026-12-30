@@ -103,8 +103,7 @@ def _guard(ws, body: RuntimeSettingsUpdate) -> None:
 
 def _precheck(ws, body: RuntimeSettingsUpdate, repo, live: bool) -> None:
     """Refuse BEFORE persisting or stopping anything the Runtime could not
-    come back from: an over-quota size (the pod would never schedule and the
-    orphan reaper would purge the ERROR Runtime) or, when a re-roll is due, a
+    come back from: an over-quota size (the pod would never schedule) or, when a re-roll is due, a
     Container that is not ready (start_workspace would refuse it)."""
     from core.compute.provisioner import _parse_cpu, _parse_memory_mib
 

@@ -236,7 +236,7 @@ export default function StoragePage() {
                     </span>
                   ) : null}
                   <div className="ml-auto flex items-center gap-1">
-                    {(v.orphaned || v.status === "stopped") && v.mine !== false && (
+                    {(v.orphaned || v.status === "stopped" || v.status === "error") && v.mine !== false && (
                       <button onClick={() => setInspecting(v)}
                         title="Inspect — open a terminal on this volume (git installed) to browse or recover files"
                         className="inline-flex items-center gap-1 rounded border px-2 py-1 text-xs hover:bg-secondary">

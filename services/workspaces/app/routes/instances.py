@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from ..auth import CatalystUser, require_user
 from .favorites import purge_project_favorites
 from ..http_client import get_client
+from ..origin import origin_headers
 
 router = APIRouter(prefix="/projects/{owner}/{repo}")
 
@@ -32,12 +33,13 @@ def _project_tag(owner: str, repo: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", f"{owner}--{repo}".lower()).strip("-")
 
 
-async def _compute(request: Request, method: str, path: str, **kwargs):
+async def _compute(request: Request, method: str, path: str,
+                   extra_headers: "dict | None" = None, **kwargs):
     token = request.headers.get("Authorization", "")
     try:
         resp = await get_client().request(
             method, f"{COMPUTE_SERVICE_URL}{path}",
-            headers={"Authorization": token}, timeout=60, **kwargs,
+            headers={"Authorization": token, **(extra_headers or {})}, timeout=60, **kwargs,
         )
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="compute service unavailable")
@@ -233,7 +235,8 @@ async def provision_runtime(owner: str, repo: str, request: Request,
         "token_quota_monthly": body.get("token_quota_monthly"),
     }
     payload = {k: v for k, v in payload.items() if v is not None}
-    resp = await _compute(request, "POST", "/runtimes", json=payload)
+    resp = await _compute(request, "POST", "/runtimes", json=payload,
+                          extra_headers=origin_headers(request))
     if resp.status_code not in (200, 201):
         raise HTTPException(status_code=resp.status_code,
                             detail=_detail(resp, "provision failed"))
