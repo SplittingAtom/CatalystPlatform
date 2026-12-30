@@ -254,7 +254,8 @@ async def test_a_workspace_admin_is_an_owner_of_the_organization_and_a_failure_r
     from services.compute.workspace_membership import is_workspace_admin
 
     asked = AsyncMock(side_effect=owner if isinstance(owner, Exception) else None, return_value=owner)
-    forgejo = SimpleNamespace(enabled=enabled, is_org_owner=asked)
+    forgejo = SimpleNamespace(enabled=enabled, is_org_owner=asked,
+                              is_same_person=AsyncMock(return_value=True))
     user = SimpleNamespace(email="Alice@example.com", is_super_admin=False)
     assert await is_workspace_admin("acme", user, lambda: forgejo) is expected
     if enabled:

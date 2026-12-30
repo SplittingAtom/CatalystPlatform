@@ -77,11 +77,17 @@ async def is_workspace_admin(workspace_ref: str, user,
     """Workspace admin (an owner of the Forgejo organization). Super-admins always."""
     if getattr(user, "is_super_admin", False):
         return True
+    if is_service_account(user):
+        return False
     forgejo = forgejo_factory()
     if not forgejo.enabled:
         return False
     try:
-        return await forgejo.is_org_owner(workspace_ref, forgejo_username_for(getattr(user, "email", "") or ""))
+        email = getattr(user, "email", "") or ""
+        username = forgejo_username_for(email)
+        # Two addresses can derive the same username; only the account's own counts.
+        return bool(username and await forgejo.is_org_owner(workspace_ref, username)
+                    and await forgejo.is_same_person(username, email))
     except Exception as e:  # fail closed
         logger.warning("workspace admin check failed for %s: %s", workspace_ref, e)
         return False
