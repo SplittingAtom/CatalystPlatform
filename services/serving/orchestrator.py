@@ -90,7 +90,8 @@ class DeployOrchestrator:
                 "workspace). Delete a Model Deployment first, or ask an "
                 "operator to raise max_model_deployments.")
 
-    def _artifact_env(self, version: dict) -> dict[str, str]:
+    def artifact_env(self, version: dict) -> dict[str, str]:
+        """What compute needs to run a container for ``version``."""
         version_id = str(version["id"])
         return {
             "model_artifact_url": (
@@ -122,7 +123,7 @@ class DeployOrchestrator:
             "cpus": profile["cpus"],
             "memory_mb": profile["memory_mb"],
             "storage_gb": 1,
-            **self._artifact_env(version),
+            **self.artifact_env(version),
         }
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(

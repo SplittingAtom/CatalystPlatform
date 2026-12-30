@@ -12,13 +12,14 @@ token). The token is never logged and never returned.
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from datetime import timedelta
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from urllib.parse import urlsplit
 
 from core.compute.config import get_compute_settings
-from core.compute.forgejo_authz import forgejo_username_for
+from core.compute.forgejo_authz import CLONE_TOKEN_PREFIX, CLONE_TOKEN_SCOPES, forgejo_username_for
 from models.compute import WorkspaceCreate
 from services.compute import workspace_membership as wm
 
@@ -55,7 +56,7 @@ def _wants_token(payload: WorkspaceCreate, user: Any) -> bool:
     return True
 
 
-async def _mint_for(username: str, email: str) -> Optional[str]:
+async def _mint_for(username: str, email: str) -> "Optional[tuple[int, str]]":
     try:
         forgejo = wm.get_forgejo()
         if not (forgejo.enabled and forgejo.basic_enabled):
@@ -66,20 +67,37 @@ async def _mint_for(username: str, email: str) -> Optional[str]:
             logger.warning("clone token skipped: shadow user %s is not active", username)
             return None
         await forgejo.prune_clone_tokens(username, CLONE_TOKEN_MAX_AGE)
-        return await forgejo.mint_clone_token(username)
+        return await forgejo.mint_token(username, prefix=CLONE_TOKEN_PREFIX,
+                                        scopes=CLONE_TOKEN_SCOPES)
     except Exception as e:  # best effort; never echo bodies (may carry tokens)
         logger.warning("clone token mint failed for %s: %s", username, type(e).__name__)
         return None
 
 
-async def with_clone_token(payload: WorkspaceCreate, user: Any) -> WorkspaceCreate:
+async def _revoke(username: str, token_id: int) -> None:
+    try:
+        if await wm.get_forgejo().delete_token(username, token_id):
+            return
+        why = "refused"
+    except Exception as e:
+        why = type(e).__name__
+    logger.warning("clone token of %s not revoked (%s); the next one made for them "
+                   "removes it once it is a day old", username, why)
+
+
+@asynccontextmanager
+async def with_clone_token(payload: WorkspaceCreate, user: Any) -> AsyncIterator[WorkspaceCreate]:
     """``payload`` with a freshly minted ``project_git_token`` when one is
-    needed and obtainable; otherwise ``payload`` unchanged (never mutated)."""
-    if not _wants_token(payload, user):
-        return payload
+    needed and obtainable; otherwise ``payload`` unchanged (never mutated).
+    The token is revoked when the block, which creates the Runtime, fails."""
     email = getattr(user, "email", "") or ""
-    username = forgejo_username_for(email)
-    if not username:
-        return payload
-    token = await _mint_for(username, email)
-    return payload.model_copy(update={"project_git_token": token}) if token else payload
+    username = forgejo_username_for(email) if _wants_token(payload, user) else ""
+    minted = await _mint_for(username, email) if username else None
+    if not minted:
+        yield payload
+        return
+    try:
+        yield payload.model_copy(update={"project_git_token": minted[1]})
+    except BaseException:
+        await _revoke(username, minted[0])
+        raise

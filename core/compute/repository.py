@@ -103,6 +103,13 @@ _TRANSFERRING = (f"status = 'stopping' AND status_message = '{TRANSFER_MESSAGE}'
 _SUBDOMAIN_INDEX = "uq_compute_workspaces_subdomain"
 
 
+BEING_TRANSFERRED = "its owner is being changed; try again in a few minutes"
+
+
+class BeingTransferred(Exception):
+    """Not now: the application is changing owner."""
+
+
 class SubdomainTaken(Exception):
     """The address belongs to another application that is not deleted."""
 
@@ -707,10 +714,17 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                           origin: Optional[dict] = None) -> Optional[dict]:
         """Open a deploy attempt. ``None`` when the application already has one
         queued or running (the partial unique index allows one at a time).
-        ``origin`` is where it came from (core/compute/deploy_origin.py)."""
+        ``origin`` is where it came from (core/compute/deploy_origin.py).
+        Raises :class:`BeingTransferred` while its owner is being changed."""
         said = bounded(origin)
         try:
             with self._get_cursor() as cursor:
+                # The lock makes this and claim_transfer wait for each other.
+                cursor.execute(
+                    "SELECT annotations->'transfer'->>'status' AS transfer "
+                    "FROM compute_workspaces WHERE id = %s FOR UPDATE", (str(workspace_id),))
+                if (cursor.fetchone() or {}).get("transfer") == "running":
+                    raise BeingTransferred(BEING_TRANSFERRED)
                 cursor.execute(
                     "INSERT INTO compute_app_deploys (workspace_id, kind, ref, requested_by, "
                     "client, agent, conversation, connection) "
@@ -722,6 +736,16 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 return dict(cursor.fetchone())
         except psycopg2.errors.UniqueViolation:
             return None
+
+    def commits_that_failed(self, workspace_id: UUID) -> set[str]:
+        """Commits that were deployed, did not start, and never have."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT commit_sha FROM compute_app_deploys "
+                "WHERE workspace_id = %s AND commit_sha IS NOT NULL GROUP BY commit_sha "
+                "HAVING bool_or(status = 'failed') AND NOT bool_or(status = 'succeeded')",
+                (str(workspace_id),))
+            return {r["commit_sha"] for r in cursor.fetchall()}
 
     def get_app_deploy(self, deploy_id: UUID) -> Optional[dict]:
         with self._get_cursor() as cursor:
@@ -1027,6 +1051,10 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         with the status, so every replica can report it and another one can
         finish it. ``beat`` is when its worker was last seen."""
         with self._get_cursor() as cursor:
+            # In a statement of its own, so that the next one sees a deploy
+            # that was opened while this one waited.
+            cursor.execute("SELECT 1 FROM compute_workspaces WHERE id = %s FOR UPDATE",
+                           (str(workspace_id),))
             cursor.execute(
                 """UPDATE compute_workspaces w
                    SET status = 'stopping', status_message = %s, terminated_at = NULL,

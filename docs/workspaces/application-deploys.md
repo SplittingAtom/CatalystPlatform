@@ -15,7 +15,7 @@ One deploy runs per application at a time.
 
 ```
 POST /runtimes/{runtime_id}/deploy      {"ref": "main"}        # branch, tag or sha
-POST /runtimes/{runtime_id}/rollback    {"sha": "abc1234"}     # sha optional: default the previous deploy
+POST /runtimes/{runtime_id}/rollback    {"sha": "abc1234"}     # sha optional, see below
 ```
 
 Both answer **202** in well under a second:
@@ -31,13 +31,15 @@ Both answer **202** in well under a second:
 ```
 
 A rollback goes to the recorded commit itself: a branch or tag that has the
-same name as its short sha is not followed.
+same name as its short sha is not followed. Without a `sha` it goes to the last
+of the five recorded deploys before the current commit that is not known to have
+failed to start.
 
 Refused before anything starts: an unknown runtime or a private one of somebody
 else's (404), a shared one the caller may not change (403),
-a runtime that is not an application or a deploy already in progress (409, the
-message names the running deploy), a ref that is not a valid branch, tag or sha
-(400), and for a rollback no previous deploy (409) or a sha outside the last 5
+a runtime that is not an application, a deploy already in progress (409, the
+message names the running deploy) or a change of owner in progress (409), a ref that is not a valid branch, tag or sha
+(400), and for a rollback no previous deploy to go to (409) or a sha outside the last 5
 (400).
 
 The portal reaches the same routes through the BFF (`/bff/runtimes/...`), and

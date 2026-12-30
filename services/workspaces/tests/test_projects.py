@@ -1,6 +1,8 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from .conftest import _fake_basic
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -125,3 +127,34 @@ async def test_refused_runtime_creates_no_git_account(app, auth_headers, fake_fo
         resp = await client.post("/projects/acme/web/runtimes", headers=auth_headers,
                                  json={"container_id": "c1"})
     assert resp.status_code == 403 and fake_forgejo.shadow_users == {}
+
+
+@pytest.mark.parametrize("body, status, answer, left", [
+    ({"app_port": 0}, 400, None, 0),       # refused here: nothing is minted
+    ({}, 409, 409, 0),                     # refused by compute: revoked
+    ({}, 201, 201, 1)])
+async def test_only_an_accepted_runtime_leaves_a_git_token(
+        app, auth_headers, fake_forgejo, monkeypatch, body, status, answer, left):
+    """CAT-423."""
+    import httpx
+
+    from app.routes import instances
+    sent = []
+
+    async def account(*_a):
+        return True
+
+    async def compute(*_a, json, **_kw):
+        sent.append(json["project_git_token"])
+        return httpx.Response(answer, json={"detail": "x"})
+    monkeypatch.setattr(instances, "_compute", compute)
+    monkeypatch.setattr(app.state.forgejo, "is_account_of", account)
+    monkeypatch.setattr(app.state.forgejo, "admin_basic",
+                        lambda m, p, json=None: _fake_basic(fake_forgejo, m, p, json))
+    async with await client_for(app) as client:
+        resp = await client.post("/projects/acme/web/runtimes", headers=auth_headers,
+                                 json={"container_id": "c1", **body})
+    assert resp.status_code == status
+    assert len(sent) == (answer is not None) and all(sent)
+    assert sum(map(len, fake_forgejo.tokens.values())) == left
+    assert len([c for c in fake_forgejo.basic_calls if c[0] == "POST"]) == len(sent)

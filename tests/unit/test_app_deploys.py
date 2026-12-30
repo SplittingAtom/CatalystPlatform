@@ -13,6 +13,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from core.compute.repository import BEING_TRANSFERRED
 from services.compute import app_deploys
 from services.compute.runtimes import (_do_deploy, deploy_runtime, rollback_runtime,
                                        runtime_deploy_status, runtime_deploys)
@@ -286,6 +287,53 @@ async def test_rollback_is_a_deploy_of_the_previous_sha():
     assert (row["status"], row["ref"], row["commit_sha"]) == ("succeeded", "abc1234", "abc1234")
     assert pod.steps() == ["fetch", "install", "checkout"]
     assert ctx.repo.history[0]["note"] == "rollback"
+
+
+def _attempt(repo, sha, status):
+    row = repo.create_app_deploy(RUNTIME_ID, "deploy", "main", None)
+    repo.update_app_deploy(row["id"], status=status, commit_sha=sha)
+
+
+@pytest.mark.parametrize("wait", [False, True])  # True: as the MCP tool rollback_runtime asks
+async def test_rollback_without_a_sha_skips_commits_that_never_started(wait):
+    repo = FakeRepo([{"sha": s, "ref": "main", "at": "t", "note": ""}
+                     for s in ("ccc3333", "ccc3333", "bbb2222", "aaa1111", "9990000")])
+    for sha, status in (("aaa1111", "failed"), ("aaa1111", "succeeded"),  # started on a retry
+                        ("bbb2222", "failed"), ("ccc3333", "failed")):
+        _attempt(repo, sha, status)
+    with Ctx(repo, FakePod(checkout="SHA:aaa1111")):
+        await rollback_runtime(RUNTIME_ID, {"wait": wait}, user())
+        await settle()
+    assert repo.latest_app_deploy(RUNTIME_ID)["ref"] == "aaa1111"
+
+
+async def test_rollback_without_a_sha_refuses_when_nothing_earlier_started():
+    repo = FakeRepo([{"sha": s, "ref": "main", "at": "t", "note": ""} for s in ("bbb2222", "aaa1111")])
+    _attempt(repo, "aaa1111", "failed")
+    with Ctx(repo) as ctx:
+        with pytest.raises(HTTPException) as exc:
+            await rollback_runtime(RUNTIME_ID, {}, user())
+        assert exc.value.status_code == 409 and len(repo.rows) == 1 and ctx.pod.calls == []
+        # Naming it is still allowed.
+        assert (await rollback_runtime(RUNTIME_ID, {"sha": "aaa1111"}, user())).status_code == 202
+        await settle()
+
+
+@pytest.mark.parametrize("call", [
+    lambda: deploy_runtime(RUNTIME_ID, {"ref": "main"}, user()),
+    lambda: rollback_runtime(RUNTIME_ID, {}, user())], ids=["deploy", "rollback"])
+async def test_no_deploy_while_the_owner_changes(call, monkeypatch):
+    published = []
+    monkeypatch.setattr("core.event_publishers.publish_application_event",
+                        lambda *a, **k: published.append(a))
+    repo = FakeRepo([{"sha": s, "ref": "main", "at": "t", "note": ""} for s in ("bbb2222", "aaa1111")])
+    repo.transferring = True
+    with Ctx(repo) as ctx:
+        with pytest.raises(HTTPException) as exc:
+            await call()
+        await settle()
+    assert (exc.value.status_code, exc.value.detail) == (409, BEING_TRANSFERRED)
+    assert published == [] and repo.rows == {} and ctx.pod.calls == []
 
 
 # ── wait: the response the present MCP tools read ───────────────────────────

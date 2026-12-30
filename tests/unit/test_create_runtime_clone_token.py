@@ -22,6 +22,7 @@ from fastapi import HTTPException
 
 from api.routes import workspaces as ws_routes
 from core.compute.forgejo_authz import ForgejoAuthz, ForgejoUnavailable
+from core.compute.repository import SubdomainTaken
 from models.compute import RuntimeType, WorkspaceCreate
 from services.compute import clone_token, workspace_membership
 from tests.unit.test_create_runtime_membership import SETTINGS, FakeProvisioner, FakeRepo
@@ -184,3 +185,32 @@ class TestCloneToken:
     async def test_no_clone_url_never_mints(self, h):
         await ws_routes.create_workspace(_payload(project_clone_url=None), _user())
         assert h.http.calls == []
+
+
+class TestARefusedCreateLeavesNoToken:
+    """CAT-423: some refusals are only known after the token was needed."""
+
+    @pytest.mark.parametrize("step, error, status", [
+        ("resolve_config", ValueError("bad subdomain"), 400),
+        ("create_workspace", SubdomainTaken("web"), 409),
+        ("create_workspace", RuntimeError("cluster"), 500)])
+    async def test_it_is_revoked(self, h, monkeypatch, step, error, status):
+        def refuse(**_kw):
+            raise error
+        monkeypatch.setattr(h.prov, step, refuse)
+        with pytest.raises(HTTPException) as e:
+            await ws_routes.create_workspace(_payload(), _user())
+        assert e.value.status_code == status and len(_mints(h)) == 1
+        assert h.http.calls[-1][:3] == ("DELETE", "/users/alice/tokens/9", True)
+
+    async def test_the_token_of_an_accepted_create_stays(self, h):
+        await ws_routes.create_workspace(_payload(), _user())
+        assert "/users/alice/tokens/9" not in [c[1] for c in h.http.calls]
+
+    async def test_a_token_the_caller_brought_is_not_ours_to_revoke(self, h, monkeypatch):
+        def refuse(**_kw):
+            raise ValueError("no")
+        monkeypatch.setattr(h.prov, "resolve_config", refuse)
+        with pytest.raises(HTTPException):
+            await ws_routes.create_workspace(_payload(project_git_token="mine"), _user())
+        assert [c for c in h.http.calls if "/tokens" in c[1]] == []

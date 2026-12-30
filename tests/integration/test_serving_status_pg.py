@@ -331,3 +331,13 @@ def test_a_deployment_made_private_during_a_deploy_ends_it_privately(
     _promote(world, d, v1, o)
     assert sent == [("serving.deployment.deployed" if ready else "serving.deployment.failed",
                      "private")]
+
+
+def test_the_version_a_container_serves(world):
+    """CAT-423: what compute asks for before it starts a stopped model again."""
+    rt = world.container("stopped")
+    _model, v1, d = world.deployment("stopped", rt)
+    assert {k: str(v) for k, v in world.repo.version_served_by(rt).items()} == {"id": v1["id"], "version": "1"}
+    assert world.repo.version_served_by(str(uuid4())) is None
+    world.repo.soft_delete(str(d["id"]))
+    assert world.repo.version_served_by(rt) is None

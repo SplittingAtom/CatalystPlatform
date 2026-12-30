@@ -168,8 +168,6 @@ async def test_creating_an_application_with_a_taken_name_answers_409(monkeypatch
     monkeypatch.setattr(ws_routes, "get_repository", lambda: repo)
     monkeypatch.setattr(ws_routes, "_require_module_edit", lambda _u: None)
     monkeypatch.setattr(ws_routes, "_require_scope_membership", AsyncMock())
-    monkeypatch.setattr("services.compute.clone_token.with_clone_token",
-                        AsyncMock(side_effect=lambda payload, *a, **k: payload))
     from models.compute import WorkspaceCreate
     payload = WorkspaceCreate(name="shop", type="application", runtime_id=uuid4(),
                               subdomain="shop", access_tier="private",

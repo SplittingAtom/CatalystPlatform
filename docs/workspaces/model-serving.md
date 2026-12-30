@@ -347,7 +347,8 @@ deployment with its container every 30 seconds
 (`SERVING_RECONCILE_INTERVAL_SECONDS`; `0` turns this off). A deployment whose
 container stopped shows **Stopped**, one whose container crashed or no longer
 exists shows **Failed**, and it returns to **Healthy** when the container is
-ready again. Each change publishes `serving.deployment.status_changed`. Compute
+ready again. A stopped container can be started; it serves the version it had.
+Each change publishes `serving.deployment.status_changed`. Compute
 updates container states once a minute, so a change shows within about two
 minutes.
 

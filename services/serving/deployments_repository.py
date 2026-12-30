@@ -144,6 +144,17 @@ class DeploymentsRepository(DeploymentUseMixin, BaseRepository):
             )
             return [dict(r) for r in cursor.fetchall()]
 
+    def version_served_by(self, runtime_id: str) -> Optional[dict[str, Any]]:
+        """The version a container serves (id, version), or None when no
+        deployment points at it."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT v.id, v.version FROM serving.deployments d
+                   JOIN serving.model_versions v ON v.id = d.active_version_id
+                   WHERE d.runtime_id = %s AND d.deleted_at IS NULL""", (runtime_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def list_all_for_router(self) -> list[dict[str, Any]]:
         """Router config snapshot: every deployment with its path parts,
         active version metadata, and target URL."""

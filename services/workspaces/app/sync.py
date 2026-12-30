@@ -145,6 +145,18 @@ class ForgeSync:
                 "scopes": MANAGED_PAT_SCOPES,
                 "expires_note": f"rotated after {self._pat_max_age.days} days"}
 
+    async def revoke_managed_pat(self, username: str, name: str) -> None:
+        """Delete a PAT that was minted for nothing. A failure is logged: the
+        rotation removes it later."""
+        try:
+            resp = await self._forgejo.admin_basic("DELETE", f"/users/{username}/tokens/{name}")
+            if resp.status_code in (204, 404):
+                return
+            why = resp.status_code
+        except Exception as e:
+            why = type(e).__name__
+        logger.warning("managed PAT %s of %s not revoked: %s", name, username, why)
+
     async def list_managed_pats(self, username: str) -> list[dict]:
         resp = await self._forgejo.admin_basic("GET", f"/users/{username}/tokens")
         if resp.status_code != 200:
