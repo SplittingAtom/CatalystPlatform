@@ -47,6 +47,7 @@ EXCEPTIONS = {
         POST /auth/refresh
         POST /auth/webhook/password-changed
         POST /auth/introspect
+        POST /ingest/events/s3
         GET /auth/sso/providers
         GET /auth/sso/start/{slug}
         GET /auth/sso/callback/{slug}

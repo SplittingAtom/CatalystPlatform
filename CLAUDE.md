@@ -526,6 +526,7 @@ All data endpoints return JSON with columnar data:
 | [docs/workspaces/automl.md](docs/workspaces/automl.md) | AutoML: per-project no-code model building (automl-studio workload) — CSV/Feature Store in, in-container training, artifacts to repo `/models`, one-click deploy to Model Serving |
 | [docs/workspaces/ssh-access.md](docs/workspaces/ssh-access.md) | SSH into running development Runtimes (terminal / VS Code Remote-SSH): key registration, endpoint discovery, troubleshooting |
 | [docs/workspaces/container-builds.md](docs/workspaces/container-builds.md) | How runtime images are built (Kaniko pipeline, no-context Dockerfile rules, executor pinning + refresh runbook) |
+| [docs/ingestion/dropzone.md](docs/ingestion/dropzone.md) | S3 drop-zone: files under `landing/{catalog}/{ns}/{table}/` load into tables (webhook, standing job per table, `dropzone_rules`); off until `dropzone_enabled` |
 | [docs/views.md](docs/views.md) | Saved SQL queries as reusable views |
 | [docs/feature-store.md](docs/feature-store.md) | Feature Store: entities, feature views, table-property projection |
 | [docs/health-monitor.md](docs/health-monitor.md) | Health monitor with self-healing and sparkline history |
