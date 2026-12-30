@@ -52,6 +52,9 @@ class EventMetadata(BaseModel):
     workspace: str = ""
     visibility: str = ""
     owner_id: str = ""
+    # True on a sample event somebody sent to their own subscription to try it
+    # (CAT-398). Such an event is never on a stream, so nobody else gets it.
+    test: bool = False
 
 
 class EventEnvelope(BaseModel):

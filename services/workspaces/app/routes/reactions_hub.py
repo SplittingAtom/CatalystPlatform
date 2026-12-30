@@ -2,7 +2,8 @@
 
 Browser → /bff/... (JWT) → this BFF → the right backend:
   * /reactions/*   → compute service (Reaction CRUD/arm/disarm/dry-run/usage)
-  * /event-hub/*   → the Data Lake API (streams, live SSE firehose)
+  * /event-hub/*   → the Data Lake API (streams, live SSE firehose, catalog,
+                     filter trial and test event)
   * /event-hub/cascade/{cid} → the durable Iceberg event log via /query/sql
 """
 
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -74,6 +76,28 @@ async def event_hub_streams(request: Request, user: CatalystUser = Depends(requi
 @router.get("/event-hub/events")
 async def event_hub_events(request: Request, user: CatalystUser = Depends(require_user)):
     return _relay(await _proxy(request, CATALYST_API_URL, "/event-hub/events"))
+
+
+@router.get("/event-hub/catalog")
+async def event_hub_catalog(request: Request, user: CatalystUser = Depends(require_user)):
+    return _relay(await _proxy(request, CATALYST_API_URL, "/event-hub/catalog"))
+
+
+@router.post("/event-hub/filter-trial")
+async def event_hub_filter_trial(request: Request, user: CatalystUser = Depends(require_user)):
+    return _relay(await _proxy(request, CATALYST_API_URL, "/event-hub/filter-trial"))
+
+
+@router.get("/event-hub/subscriptions")
+async def event_hub_subscriptions(request: Request, user: CatalystUser = Depends(require_user)):
+    return _relay(await _proxy(request, CATALYST_API_URL, "/event-hub/subscriptions"))
+
+
+@router.post("/event-hub/subscriptions/{subscription_id}/test")
+async def event_hub_test_subscription(subscription_id: UUID, request: Request,
+                                      user: CatalystUser = Depends(require_user)):
+    return _relay(await _proxy(
+        request, CATALYST_API_URL, f"/event-hub/subscriptions/{subscription_id}/test"))
 
 
 @router.get("/event-hub/sse")

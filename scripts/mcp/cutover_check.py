@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-GO_TOOL_COUNT = 23
+GO_TOOL_COUNT = 29
 PYTHON_TOOL_COUNT = 18
 UI_TOOL = "open_lakehouse_explorer"
 LEGACY = "2025-11-25"

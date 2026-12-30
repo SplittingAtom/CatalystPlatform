@@ -64,6 +64,10 @@ def _deliver_single(delivery: dict[str, Any]) -> None:
         "X-Event-ID": event_id,
     }
 
+    if (payload.get("metadata") or {}).get("test"):
+        # A sample its owner sent to try the subscription (CAT-398).
+        headers["X-Event-Test"] = "true"
+
     if webhook_secret:
         signature = _compute_signature(payload_bytes, webhook_secret)
         headers["X-Webhook-Signature"] = signature
