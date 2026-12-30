@@ -82,7 +82,7 @@ Catalyst runs on a **7-node k3s cluster** at `*.atom.splittingatom.io` (migrated
 
 > **Adding a node:** create `/etc/rancher/k3s/registries.yaml` on it (copy from any existing node) and `systemctl restart k3s-agent` *before* Catalyst pods land there — without it, every `localhost:30500` / `registry.catalyst.local:30500` pull fails (HTTPS vs plain-HTTP registry). Existing pods never move on their own: `kubectl rollout restart` the stateless deployments to rebalance. Give the node its own DNS record too: without one, the `*.atom` wildcard resolves its name to compute1 (.80).
 
-k3s v1.34.6+k3s1 on Ubuntu 24.04. Pre-installed: Longhorn (default StorageClass), Traefik, cert-manager, Rancher (`rancher.atom.splittingatom.io`), wildcard TLS for `*.atom.splittingatom.io`.
+k3s v1.35.12+k3s1 on Ubuntu 24.04 (upgraded from 1.34.6 on 2026-12-30). Pre-installed: Longhorn (default StorageClass), Traefik, cert-manager, Rancher (`rancher.atom.splittingatom.io`), wildcard TLS for `*.atom.splittingatom.io`.
 
 ### Hybrid Rust + Python Architecture
 
@@ -495,7 +495,7 @@ All data endpoints return JSON with columnar data:
 | [k3sdocs/architecture.md](k3sdocs/architecture.md) | Service topology, resource allocation, networking, secrets |
 | [k3sdocs/deployment-guide.md](k3sdocs/deployment-guide.md) | Step-by-step deploy from scratch |
 | [k3sdocs/operations.md](k3sdocs/operations.md) | Day-to-day runbook (logs, restarts, backups, secret rotation) |
-| [k3sdocs/k3s-1.35-upgrade.md](k3sdocs/k3s-1.35-upgrade.md) | Upgrade to k3s 1.35 and then 1.36 (CAT-328): live versions, compatibility of each component, what must be upgraded first, runbook and rollback. cert-manager, Longhorn and Rancher were upgraded on 2026-12-29; k3s 1.35 is planned for 2026-12-30 |
+| [k3sdocs/k3s-1.35-upgrade.md](k3sdocs/k3s-1.35-upgrade.md) | Upgrade to k3s 1.35 and then 1.36 (CAT-328): live versions, compatibility of each component, what must be upgraded first, runbook and rollback. On 1.35.12 since 2026-12-30; read section 5a before the step to 1.36 |
 | [k3sdocs/troubleshooting.md](k3sdocs/troubleshooting.md) | Known issues and fixes encountered during the migration |
 | [k3sdocs/dockerfiles.md](k3sdocs/dockerfiles.md) | API + UI Dockerfile details and required build args |
 | [k3sdocs/environment-variables.md](k3sdocs/environment-variables.md) | Env var mapping from Docker Compose to k8s |
