@@ -15,40 +15,57 @@ The same helper serves a Reaction whose dispatch names a definition.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
 from typing import Any, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+import httpx
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from api.middleware.auth import get_current_user
-from api.routes.workspaces import require_workspaces_enabled
+from api.routes.workspaces import get_provisioner, get_repository, require_workspaces_enabled
 from core.compute.agent_freeze import refuse_if_frozen
-from core.compute import agent_approvals as approvals
 from core.compute import agent_headless as hl
 from core.compute import env_crypto
-from models.agents import AgentDefinition, ApprovalMode, Principal, Scope
+from core.compute.agent_wake import AgentWakeError, wake_agent
+from core.compute.agents_repository import AgentsRepository
+from models.agents import AgentDefinition, Principal, Scope
 from models.auth import CurrentUser
-from services.compute.agent_definitions_routes import _require_member, _scope
+from services.compute.workspace_membership import is_workspace_member
 
 DEFAULT_SERVICE_ACCOUNT_ROLE = "Viewer"
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/agents/definitions", tags=["agents-headless"])
-INVOKE_TIMEOUT_S = float(os.getenv("AGENTS_HEADLESS_INVOKE_TIMEOUT_SECONDS", "1800"))
+RUN_WALL_CLOCK_S = 1800          # 30-min per-run guard (D15)
+WAKE_TIMEOUT_S = 90
 
 
 # ── wiring (patched in tests) ──────────────────────────────────────────────────
+_agents_repo: Optional[AgentsRepository] = None
+
+
+def get_agents_repository() -> AgentsRepository:
+    """Process-wide repository (compute schema; pool search_path = compute,public)."""
+    global _agents_repo
+    if _agents_repo is None:
+        from config.settings import get_app_db_uri
+        uri = get_app_db_uri()
+        if not uri:
+            raise HTTPException(status_code=500, detail="Application database not configured")
+        _agents_repo = AgentsRepository(uri)
+    return _agents_repo
+
+
 def _record():
-    from services.compute.agents import get_agents_repository
     return get_agents_repository()
 
 
 def _compute_repo():
-    from services.compute.agents import get_repository
     return get_repository()
 
 
@@ -59,8 +76,40 @@ def _auth_repo():
 
 
 def _wrapping_key() -> bytes:
-    from services.compute.agent_mcp_routes import get_mcp_key
-    return get_mcp_key()
+    """The envelope wrapping key (shared with env-var secrets); missing = secret storage disabled."""
+    from core.compute.config import get_compute_settings
+    raw = get_compute_settings().env_wrapping_key
+    if not raw:
+        raise HTTPException(status_code=503, detail="secret storage is disabled: no COMPUTE_ENV_WRAPPING_KEY configured")
+    try:
+        return env_crypto.normalize_key(raw)
+    except env_crypto.EnvCryptoError as e:
+        raise HTTPException(status_code=503, detail=f"wrapping key invalid: {e}")
+
+
+def _scope(workspace_ref: Optional[str], user: CurrentUser) -> Scope:
+    if not workspace_ref:
+        raise HTTPException(status_code=422, detail="workspace_ref is required")
+    try:
+        return Scope(workspace_ref=workspace_ref.strip().lower(), principal=Principal(user_id=user.id))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+async def _require_member(workspace_ref: str, user: CurrentUser) -> None:
+    """Running a Workspace's agents needs membership (D2 tenancy)."""
+    if not await is_workspace_member(workspace_ref, user):
+        raise HTTPException(status_code=403, detail="not a member of this Workspace")
+
+
+def _approval_ttl_seconds() -> int:
+    """Sent to the pod with the policy. Nobody can answer an unattended run, so it never waits this long."""
+    return max(30, int(os.getenv("AGENTS_APPROVAL_TTL_SECONDS") or 3600))
+
+
+def _default_model(record, user_id: UUID, workspace_ref: str) -> str:
+    return (record.stored_default_model(user_id, workspace_ref)
+            or (os.getenv("AGENTS_DEFAULT_MODEL") or "catalyst/code").strip())
 
 
 async def _create_pod(payload, user: CurrentUser, service_account_id: UUID):
@@ -93,12 +142,30 @@ async def _ensure_pod(workspace_ref: str, user: CurrentUser, service_account_id:
 
 
 async def _wake(ws, owner_id):
-    from services.compute.agents import _wake as wake
-    return await wake(ws, owner_id, reason="headless")
+    """Wake-on-invoke (D14): start a hibernated agent, poll until
+    ready, emit ``agent.runtime.woke``. Raises 503 when it cannot."""
+    try:
+        result = await wake_agent(get_repository(), get_provisioner(), ws, owner_id,
+                                  timeout_s=WAKE_TIMEOUT_S, reason="headless")
+    except AgentWakeError as e:
+        logger.warning("agent wake failed: %s", e)
+        raise HTTPException(status_code=503, detail=str(e)) from e
+    return result.workspace
+
+
+async def _proxy(ws, path: str, body: dict) -> httpx.Response:
+    from core.compute import names
+
+    # The workspace ClusterIP Service exposes port 80 -> the pod's protocol_port.
+    svc = names.workspace_app_name(ws.slug)
+    url = f"http://{svc}.{ws.namespace}.svc.cluster.local:80{path}"
+    # Fail fast on connect (10s); allow a long read for the 30-min run guard.
+    timeout = httpx.Timeout(RUN_WALL_CLOCK_S, connect=10.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        return await client.post(url, json=body)
 
 
 async def _pod_invoke(ws, body: dict) -> dict:
-    from services.compute.agents import _proxy
     resp = await _proxy(ws, "/invoke", body)
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=f"agent returned {resp.status_code}")
@@ -106,18 +173,64 @@ async def _pod_invoke(ws, body: dict) -> dict:
 
 
 def _emit_tool_denied(ws, data: dict) -> None:
-    from services.compute.agents import _emit_tool_event
-    _emit_tool_event("denied", ws, data)
+    try:
+        from core.event_publishers import publish_agent_tool_event
+        publish_agent_tool_event("denied", ws.slug, ws.id, data=data)
+    except Exception as e:  # events are best-effort
+        logger.warning("agent.tool.denied event not published: %s", e)
 
 
 def _emit_run(event: str, ws, run_id, data: dict) -> None:
-    from services.compute.agents import _emit
-    _emit(event, ws, run_id, data)
+    try:
+        from core.event_publishers import publish_runtime_event
+        publish_runtime_event(
+            event.replace("agent.run.", "run_"), ws.slug, ws.id, runtime=ws,
+            runtime_type="agent",
+            data={"run_id": str(run_id), "event": event, **data})
+    except Exception:
+        pass
 
 
-def _upload_transcript(run_id: str, payload: dict) -> Optional[str]:
-    from services.compute.agents import _upload_transcript
-    return _upload_transcript(run_id, payload)
+def _upload_transcript(run_id: str, payload: dict) -> "str | None":
+    """Best-effort transcript upload to MinIO (D16, 30-day lifecycle managed on
+    the bucket). Returns the object key or None."""
+    endpoint = os.getenv("MINIO_ENDPOINT") or os.getenv("S3_ENDPOINT")
+    access = os.getenv("MINIO_ACCESS_KEY") or os.getenv("S3_ACCESS_KEY")
+    secret = os.getenv("MINIO_SECRET_KEY") or os.getenv("S3_SECRET_KEY")
+    bucket = os.getenv("FOUNDRY_TRANSCRIPT_BUCKET", "foundry-transcripts")
+    if not (endpoint and access and secret):
+        return None
+    try:
+        import boto3  # type: ignore
+        from botocore.config import Config  # type: ignore
+
+        # MinIO requires PATH-style addressing (bucket in the path, not the host).
+        s3 = boto3.client("s3", endpoint_url=endpoint,
+                          aws_access_key_id=access, aws_secret_access_key=secret,
+                          region_name=os.getenv("S3_REGION", "us-east-1"),
+                          config=Config(s3={"addressing_style": "path"}))
+        try:
+            s3.head_bucket(Bucket=bucket)
+        except Exception:
+            s3.create_bucket(Bucket=bucket)
+            # 30-day transcript lifecycle (D16). Best-effort.
+            try:
+                s3.put_bucket_lifecycle_configuration(
+                    Bucket=bucket,
+                    LifecycleConfiguration={"Rules": [{
+                        "ID": "expire-transcripts", "Status": "Enabled",
+                        "Filter": {"Prefix": "transcripts/"},
+                        "Expiration": {"Days": 30}}]})
+            except Exception:
+                pass
+        key = f"transcripts/{run_id}.json"
+        s3.put_object(Bucket=bucket, Key=key,
+                      Body=json.dumps(payload, default=str).encode(),
+                      ContentType="application/json")
+        return key
+    except Exception as e:
+        logger.debug("transcript upload failed: %s", e)
+        return None
 
 
 # ── service account ────────────────────────────────────────────────────────────
@@ -184,8 +297,8 @@ def headless_agent_spec(definition: AgentDefinition, rules, *, ttl_seconds: int,
     spec: dict[str, Any] = {
         "definition_id": str(definition.id), "version": definition.version, "name": fm.get("name") or definition.slug,
         "system_prompt": definition.system_prompt, "model": fm.get("model") or default_model, "tools": fm.get("tools") or {},
-        "approval": ApprovalMode.AUTO.value, "skills": [s for s in declared if isinstance(s, str)],
-        "policy": approvals.build_policy(ApprovalMode.AUTO, rules, headless=True, ttl_seconds=ttl_seconds),
+        "approval": hl.APPROVAL_MODE, "skills": [s for s in declared if isinstance(s, str)],
+        "policy": hl.build_policy(rules, ttl_seconds=ttl_seconds),
     }
     if mcp:
         spec["mcp"] = [m for m in mcp if isinstance(m, str)]
@@ -202,8 +315,6 @@ class InvokeIn(BaseModel):
 async def invoke_definition_headless(*, definition_id: UUID, workspace_ref: str, input_text: str, user: CurrentUser,
                                      correlation_id: Optional[str] = None, source: str = "manual") -> dict[str, Any]:
     """The whole headless run; shared by the route and the Reactions dispatcher."""
-    from services.compute.agents import get_approval_config
-    from services.compute.agent_settings_routes import effective_settings_for
     refuse_if_frozen()
     record, repo = _record(), _compute_repo()
     scope_ws = _scope(workspace_ref, user).workspace_ref
@@ -212,7 +323,7 @@ async def invoke_definition_headless(*, definition_id: UUID, workspace_ref: str,
     await _require_member(scope_ws, user)
     definition = await asyncio.to_thread(record.get_published_definition, definition_id)
     if definition is None:
-        raise HTTPException(status_code=404, detail="published agent definition not found (personal agents must be published first)")
+        raise HTTPException(status_code=404, detail="published agent definition not found (personal agents cannot run headlessly)")
     if definition.scope.value == "workspace" and definition.workspace_ref != scope_ws:
         raise HTTPException(status_code=404, detail="published agent definition not found in this workspace")
     key = _wrapping_key()
@@ -220,10 +331,10 @@ async def invoke_definition_headless(*, definition_id: UUID, workspace_ref: str,
     sa_scope = Scope(workspace_ref=scope_ws, principal=Principal(service_account_id=sa_id))
     rules = await asyncio.to_thread(record.list_rules, sa_scope)
     try:
-        default_model = (await effective_settings_for(record, user.id, scope_ws)).default_model
+        default_model = await asyncio.to_thread(_default_model, record, user.id, scope_ws)
     except Exception:
         default_model = None
-    spec = headless_agent_spec(definition, rules, ttl_seconds=get_approval_config().ttl_seconds, default_model=default_model)
+    spec = headless_agent_spec(definition, rules, ttl_seconds=_approval_ttl_seconds(), default_model=default_model)
     ws = await _ensure_pod(scope_ws, user, sa_id)
     run_id = repo.create_agent_run(ws.id, ws.slug, sa_id, "invoke")
     _emit_run("agent.run.started", ws, run_id, {"kind": "invoke", "source": source, "principal": "service_account",

@@ -9,6 +9,8 @@ dispatcher:
 * lookup — the shared pod is owned by whichever user first created it (the
   ``compute_workspaces.owner_id`` FK needs a user), so it is found by name
   across owners, never by owner;
+* policy — the tool rules the pod enforces, always unattended: nobody can
+  answer an approval, so what is not allow-listed is denied;
 * run status — a headless run that denied tool calls completes with a status
   that says so (``completed_denied``) instead of pretending nothing happened.
 """
@@ -20,8 +22,10 @@ from typing import Any, Iterable, Optional
 from uuid import UUID
 
 from core.compute.agent_pods import agent_pod_name
+from models.agents import RuleScope, ToolRule
 from models.compute import WorkspaceStatus
 
+APPROVAL_MODE = "auto"
 SERVICE_ACCOUNT_PREFIX = "foundry-agent-"
 PRINCIPAL_TAG_PREFIX = "sa:"
 RUN_COMPLETED = "completed"
@@ -72,6 +76,14 @@ def find_shared_agent_runtime(repo: Any, workspace_ref: str, service_account_id:
             continue
         return ws
     return None
+
+
+def build_policy(rules: Iterable[ToolRule], *, ttl_seconds: int) -> dict[str, Any]:
+    """The policy document the pod's extension evaluates (D9 order: platform, Workspace, user)."""
+    order = {RuleScope.PLATFORM: 0, RuleScope.WORKSPACE: 1, RuleScope.USER: 2}
+    return {"v": 1, "mode": APPROVAL_MODE, "headless": True, "ask_floor": True, "ttl_ms": ttl_seconds * 1000,
+            "rules": [{"scope": r.scope.value, "effect": r.effect.value, "tool_glob": r.tool_glob, "arg_pattern": r.arg_pattern}
+                      for r in sorted(rules, key=lambda r: (order[r.scope], r.created_at))]}
 
 
 def run_status(denials: Iterable[str]) -> str:

@@ -242,27 +242,12 @@ spec:
               name: catalyst-models-secrets
               key: MODELS_INTERNAL_TOKEN
               optional: true
-        # Catalyst Agents (spec fc2ee8af D9): approval integrity + TTL. The HMAC
-        # key signs every approval request's args; a decision whose hash does
-        # not match is rejected. Secret `catalyst-agents` (see k8s/secrets/).
-        - name: AGENTS_APPROVAL_HMAC_KEY
-          valueFrom:
-            secretKeyRef:
-              name: catalyst-agents
-              key: AGENTS_APPROVAL_HMAC_KEY
+        # Headless agent runs, until Reactions are removed (CAT-401): the TTL sent
+        # to the pod with its tool policy, and the model of a definition without one.
         - name: AGENTS_APPROVAL_TTL_SECONDS
           value: "3600"
         - name: AGENTS_DEFAULT_MODEL
           value: catalyst/code
-        - name: AGENTS_DEFAULT_APPROVAL_MODE
-          value: ask-on-write
-        # Catalyst Agents D7 (MCP connections): the public Foundry URL the control-plane
-        # OAuth client advertises (redirect_uri + CIMD document), and the lab allow-list for
-        # the SSRF filter (public names here resolve to RFC-1918 ingress addresses).
-        - name: AGENTS_PUBLIC_FOUNDRY_URL
-          value: https://foundry.atom.splittingatom.io
-        - name: AGENTS_MCP_ALLOWED_HOSTS
-          value: "*.atom.splittingatom.io"
         # Env-var subsystem (WS 2e20b90c). Compute owns ALL authz, so it needs
         # its own Forgejo admin token to check workspace-admin (org Owners) and
         # project-admin (repo admin). Reuses the BFF's token + Forgejo service.

@@ -450,31 +450,6 @@ class WorkspaceProvisioner:
 
         return cm_names, secret_names, sorted([*plain, *secret])
 
-    async def _apply_mcp_tokens(
-        self, *, namespace: str, slug: str, owner_id: "UUID | None", workspace_ref: "str | None",
-        labels: dict, runtime_type: str,
-    ) -> list[str]:
-        """Catalyst Agents D7: (re)write the per-instance Secret holding the owner's
-        enabled MCP connection tokens (``CATALYST_MCP_TOKEN_<id8>``) for a
-        conversational agent pod, rotated on every spin-up/resume so a token
-        refreshed or a connection revoked while hibernated takes effect now.
-        Returns the Secret names for ``envFrom``. Fail-soft and value-free in logs."""
-        name = names.workspace_mcp_secret_name(slug)
-        env: dict[str, str] = {}
-        if runtime_type == "agent" and owner_id is not None and workspace_ref:
-            try:
-                from services.compute.agent_mcp_wake import mcp_env_for_pod
-                env = await mcp_env_for_pod(owner_id, workspace_ref)
-            except Exception as e:  # never block a wake on MCP
-                logger.warning("mcp token injection skipped for %s: %s", slug, e)
-                env = {}
-        if env:
-            await self._k8s.apply_secret(namespace=namespace, name=name, string_data=env, labels=labels)
-            logger.info("mcp tokens injected for %s: %s", slug, ", ".join(sorted(env)))
-            return [name]
-        await self._k8s.delete_secret(namespace, name)
-        return []
-
     def _emit_injected(
         self, slug: str, workspace_id: UUID, owner_id: "UUID | None", keys: list[str]
     ) -> None:
@@ -562,7 +537,7 @@ class WorkspaceProvisioner:
         (every lake call then fails loudly as unauthenticated)."""
         try:
             from core.compute import env_crypto
-            from services.compute.agents import get_agents_repository
+            from services.compute.agent_headless import get_agents_repository
             row = get_agents_repository().get_agent_service_account_by_id(service_account_id)
             if row is None:
                 logger.warning("headless pod %s: service account %s has no sealed key", slug, service_account_id)
@@ -1451,9 +1426,6 @@ class WorkspaceProvisioner:
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(slug, workspace.id, owner_id, injected)
-            secret_names = [*secret_names, *await self._apply_mcp_tokens(
-                namespace=namespace, slug=slug, owner_id=owner_id, workspace_ref=ws_scope,
-                labels=labels, runtime_type=("agent" if is_agent else "other"))]
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
                 app_command=cfg.app_command, app_health_path=cfg.app_health_path,
@@ -1543,11 +1515,6 @@ class WorkspaceProvisioner:
         )
         try:
             await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
-            # Catalyst Agents D7: no process uses the MCP tokens while hibernated — drop them from etcd.
-            try:
-                await self._k8s.delete_secret(workspace.namespace, names.workspace_mcp_secret_name(workspace.slug))
-            except Exception as e:  # pragma: no cover - best-effort hygiene
-                logger.warning("mcp token Secret not deleted on stop for %s: %s", workspace.slug, e)
         except Exception as e:
             logger.exception("Workspace stop failed for slug=%s", workspace.slug)
             self._repo.update_workspace_status(
@@ -1778,9 +1745,6 @@ class WorkspaceProvisioner:
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(workspace.slug, workspace.id, workspace.owner_id, injected)
-            secret_names = [*secret_names, *await self._apply_mcp_tokens(
-                namespace=workspace.namespace, slug=workspace.slug, owner_id=workspace.owner_id,
-                workspace_ref=ws_scope, labels=labels, runtime_type=_wtype)]
             _resume_is_app = _wtype == "application" and bool(workspace.subdomain)
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
@@ -1937,9 +1901,6 @@ class WorkspaceProvisioner:
         try:
             await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
             gone = await self._workload_gone(workspace)
-            if gone:
-                await self._k8s.delete_secret(
-                    workspace.namespace, names.workspace_mcp_secret_name(workspace.slug))
         except Exception as e:
             logger.exception("transfer: teardown of %s failed", workspace.slug)
             raise give_up(before, "its container could not be stopped") from e

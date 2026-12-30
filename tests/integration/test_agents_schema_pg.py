@@ -1,16 +1,14 @@
 """Catalyst Agents schema on a real Postgres (518a13c8 ac-1/ac-2/ac-3).
 
 Runs only when ``AGENTS_TEST_DATABASE_URL`` points at a database that has the
-init chain (or the migration) applied — e.g. the disposable postgres:15-alpine
-on compute1. For every table it inserts rows for two principals in two
-Workspaces and proves a read as A never returns a B row (cross-tenant probe =
-0), plus the GIN tsvector index and the tenancy constraints.
+init chain (or the migration) applied, for example a disposable postgres:15-alpine.
+The tables of the removed conversational agents are still part of the schema
+(CAT-401 drops them); the reads tested are the headless path's.
 """
 
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -23,8 +21,7 @@ if DB:
     from psycopg2.extras import RealDictCursor
 
     from core.compute.agents_repository import AgentsRepository
-    from models.agents import (ApprovalStatus, DefinitionScope, MessageKind, Principal, RuleEffect, RuleScope, Scope,
-                               SkillScope, AgentSettings, ApprovalMode)
+    from models.agents import Principal, Scope
 
 
 def _conn():
@@ -72,57 +69,58 @@ def test_schema_present_and_tsv_gin_index():
         assert "gin" in cur.fetchone()["indexdef"].lower()
 
 
-def test_cross_tenant_probe_is_zero_for_every_table(repo, scopes, principals):
-    A, B, SA = scopes["A"], scopes["B"], scopes["SA"]
-    sid_a, sid_b, sid_sa = uuid4(), uuid4(), uuid4()
-    exp = datetime.now(timezone.utc) + timedelta(hours=1)
-    for s, sid in ((A, sid_a), (B, sid_b), (SA, sid_sa)):
-        tag = s.workspace_ref + "-" + str(s.principal.id)[:8]
-        repo.create_definition(s, definition_scope=DefinitionScope.PERSONAL, slug="mine", frontmatter={"name": tag}, system_prompt=tag)
-        repo.create_session(s, session_id=sid, runtime_id=None, title=tag)
-        repo.append_message(s, session_id=sid, seq=1, role="user", kind=MessageKind.TEXT, content={"text": f"secret {tag} walrus"})
-        repo.create_skill(s, skill_scope=SkillScope.PERSONAL, slug="sk", frontmatter={"name": tag}, bundle_ref=None)
-        reg = repo.create_registration(s, registration_scope="personal", name="srv", url="https://example.com/mcp")
-        repo.upsert_connection(s, registration_id=reg.id, access_token_enc="enc-" + tag)
-        repo.create_rule(s, rule_scope=RuleScope.USER, effect=RuleEffect.ALLOW, tool_glob="read-" + tag)
-        repo.create_approval(s, session_id=sid, request_id="r1", tool="bash", args_hash_hmac="h", args={"t": tag}, risk={}, expires_at=exp)
-        repo.upsert_memory_file(s, path="MEMORY.md", body_ref="agents-memory/" + tag)
-    repo.upsert_user_settings(principals["A"].user_id, "ws-a", AgentSettings(default_model="a-model"))
-    repo.upsert_user_settings(principals["B"].user_id, "ws-b", AgentSettings(default_model="b-model"))
-    repo.upsert_workspace_defaults("ws-a", AgentSettings(approval_mode=ApprovalMode.ASK_ALL), set_by=principals["A"].user_id)
-    repo.upsert_workspace_defaults("ws-b", AgentSettings(approval_mode=ApprovalMode.AUTO), set_by=principals["B"].user_id)
+def test_rules_of_another_tenant_never_reach_a_policy(repo, scopes, principals):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SET search_path TO compute, public")
+        for ws, who, glob in (("ws-a", "A", "a"), ("ws-b", "B", "b"), ("ws-a", "SA", "sa"), ("ws-b", "A", "a-in-b")):
+            p = principals[who]
+            cur.execute("INSERT INTO tool_rules (scope, effect, scope_ref, tool_glob, workspace_ref, user_id, service_account_id) "
+                        "VALUES ('user', 'allow', %s, %s, %s, %s, %s)",
+                        (str(p.id), f"read-{glob}", ws, *(str(i) if i else None for i in (p.user_id, p.service_account_id))))
+    own = lambda s: [r.tool_glob for r in repo.list_rules(scopes[s]) if r.scope.value == "user"]
+    assert (own("A"), own("B"), own("SA"), own("A_in_B")) == (["read-a"], ["read-b"], ["read-sa"], ["read-a-in-b"])
 
-    def foreign(rows, attr="user_id"):
-        return [r for r in rows if getattr(r, attr, None) not in (None, principals["A"].user_id)]
 
-    # Reads as A (ws-a): B's and the service account's rows never appear.
-    assert foreign(repo.list_definitions(A)) == [] and all(d.scope.value != "personal" or d.user_id == principals["A"].user_id for d in repo.list_definitions(A))
-    assert [s.id for s in repo.list_sessions(A)] == [sid_a]
-    assert repo.get_session(A, sid_b) is None and repo.get_session(A, sid_sa) is None
-    assert repo.list_messages(A, sid_b) == [] and [m.session_id for m in repo.list_messages(A, sid_a)] == [sid_a]
-    hits = repo.search_messages(A, "walrus")
-    assert hits and all(h.session_id == sid_a for h in hits)
-    assert foreign(repo.list_skills(A)) == []
-    assert all(r.owner_ref in ("ws-a", str(principals["A"].user_id)) for r in repo.list_registrations(A))
-    assert foreign(repo.list_connections(A)) == [] and len(repo.list_connections(A)) == 1
-    assert foreign([r for r in repo.list_rules(A) if r.scope.value == "user"]) == []
-    assert repo.get_approval(A, sid_b, "r1") is None and repo.get_approval(A, sid_a, "r1") is not None
-    assert foreign(repo.list_approvals(A)) == []
-    assert [m.body_ref for m in repo.list_memory_files(A)] == ["agents-memory/ws-a-" + str(principals["A"].user_id)[:8]]
-    assert repo.get_user_settings(principals["A"].user_id, "ws-a").default_model == "a-model"
-    assert repo.get_user_settings(principals["A"].user_id, "ws-b") is None
-    # A acting inside ws-b sees none of A's ws-a rows either (workspace is part of the key).
-    assert repo.list_sessions(scopes["A_in_B"]) == [] and repo.list_memory_files(scopes["A_in_B"]) == []
-    # Writes as A cannot touch B's rows.
-    with pytest.raises(LookupError):
-        repo.append_message(A, session_id=sid_b, seq=2, role="user", kind=MessageKind.TEXT, content={"text": "x"})
-    assert repo.decide_approval(A, sid_b, "r1", status=ApprovalStatus.ALLOWED, decided_by=None) is None
-    assert repo.decide_approval(A, sid_a, "r1", status=ApprovalStatus.ALLOWED, decided_by=principals["A"].user_id).status == ApprovalStatus.ALLOWED
-    # Credentials: view is presence-only, ciphertext only through the injection accessor in scope.
-    conn = repo.list_connections(A)[0]
-    assert conn.has_access_token and "enc-" not in conn.model_dump_json()
-    assert repo.connection_ciphertext(B, conn.id) is None
-    assert repo.connection_ciphertext(A, conn.id)["access_token_enc"].startswith("enc-ws-a")
+def test_only_live_published_definitions_are_read(repo, principals):
+    user, ids = str(principals["A"].user_id), {}
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SET search_path TO compute, public")
+        for name, scope, deprecated in (("live", "workspace", False), ("gone", "workspace", True), ("mine", "personal", False)):
+            cur.execute("INSERT INTO agent_definitions (scope, owner_ref, workspace_ref, user_id, slug, version, frontmatter, "
+                        "system_prompt, deprecated_at) VALUES (%s, %s, 'ws-a', %s, %s, 1, '{}', 'x', "
+                        "CASE WHEN %s THEN NOW() END) RETURNING id",
+                        (scope, user if scope == "personal" else "ws-a", user, f"d-{name}-{user[:8]}", deprecated))
+            ids[name] = cur.fetchone()[0]
+    assert repo.get_published_definition(ids["live"]).workspace_ref == "ws-a"
+    assert repo.get_published_definition(ids["gone"]) is None and repo.get_published_definition(ids["mine"]) is None
+
+
+def test_the_saved_default_model_is_the_finest_level_set(repo, principals):
+    a, b = principals["A"].user_id, principals["B"].user_id
+
+    def save(sql, *params):
+        with _conn() as c, c.cursor() as cur:
+            cur.execute("SET search_path TO compute, public")
+            cur.execute(sql, params)
+
+    assert repo.stored_default_model(a, "ws-model") is None
+    save("INSERT INTO agent_workspace_defaults (workspace_ref, default_model) VALUES ('ws-model', 'm-workspace')")
+    assert repo.stored_default_model(a, "ws-model") == "m-workspace"
+    save("INSERT INTO agent_user_settings (user_id, workspace_ref, default_model) VALUES (%s, '', 'm-user')", str(a))
+    assert repo.stored_default_model(a, "ws-model") == "m-user"
+    save("INSERT INTO agent_user_settings (user_id, workspace_ref, default_model) VALUES (%s, 'ws-model', 'm-both')", str(a))
+    assert repo.stored_default_model(a, "ws-model") == "m-both"
+    assert repo.stored_default_model(a, "ws-other") == "m-user" and repo.stored_default_model(b, "ws-model") == "m-workspace"
+    save("DELETE FROM agent_workspace_defaults WHERE workspace_ref = 'ws-model'")
+
+
+def test_a_workspace_service_account_is_sealed_once(repo, principals):
+    sa, ws = principals["SA"].service_account_id, f"ws-{uuid4().hex[:8]}"
+    first = repo.create_agent_service_account(workspace_ref=ws, service_account_id=sa, api_key_enc="gcm1:x", created_by=None)
+    assert first.service_account_id == sa
+    assert repo.create_agent_service_account(workspace_ref=ws, service_account_id=sa, api_key_enc="gcm1:y", created_by=None) is None
+    assert repo.get_agent_service_account(ws).api_key_enc == "gcm1:x"
+    assert repo.get_agent_service_account_by_id(sa).workspace_ref == ws
 
 
 def _rejected(sql, params=None):
@@ -143,17 +141,3 @@ def test_tenancy_constraints_reject_rows_without_principal():
     _rejected("INSERT INTO tool_rules (scope, effect, tool_glob, workspace_ref) VALUES ('platform', 'deny', 'x', 'ws-x')")
     _rejected("INSERT INTO mcp_registrations (scope, owner_ref, workspace_ref, user_id, name, url) "
               "VALUES ('personal', 'u', 'ws', NULL, 'n', 'http://insecure')")
-
-
-def test_expire_sweep_only_touches_past_due(repo, scopes):
-    s = scopes["A"]
-    sid = uuid4()
-    repo.create_session(s, session_id=sid, runtime_id=None)
-    past = datetime.now(timezone.utc) - timedelta(minutes=61)
-    repo.create_approval(s, session_id=sid, request_id="old", tool="bash", args_hash_hmac="h", args={}, risk={}, expires_at=past)
-    repo.create_approval(s, session_id=sid, request_id="new", tool="bash", args_hash_hmac="h", args={}, risk={},
-                         expires_at=datetime.now(timezone.utc) + timedelta(hours=1))
-    expired = repo.expire_pending_approvals()
-    assert [(e.request_id, e.tool) for e in expired] == [("old", "bash")]
-    assert repo.get_approval(s, sid, "old").status == ApprovalStatus.EXPIRED
-    assert repo.get_approval(s, sid, "new").status == ApprovalStatus.PENDING

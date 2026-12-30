@@ -30,13 +30,6 @@ def test_app_query_is_live_v13():
     assert set(APP_QUERIES) == {"app_request_rate", "app_latency", "app_error_rate"}
 
 
-def test_agent_query_is_live_v14():
-    from services.compute.metrics_proxy import AGENT_QUERIES
-    # v1.4: agent_* queries are now valid; nothing is reserved.
-    _validate_query_name("agent_invocations", set(AGENT_QUERIES))
-    assert set(AGENT_QUERIES) == {"agent_invocations", "agent_run_duration", "agent_queue_depth"}
-
-
 def test_raw_promql_rejected_as_unknown():
     # A caller trying to smuggle PromQL as the query name is just "unknown".
     with pytest.raises(HTTPException) as e:

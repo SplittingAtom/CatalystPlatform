@@ -79,7 +79,7 @@ async def _require_definition_target_membership(dispatch, user: CurrentUser) -> 
     rt = getattr(dispatch, "runtime", None)
     if rt is None or getattr(rt, "agent_definition_id", None) is None:
         return
-    from services.compute.agent_definitions_routes import _require_member
+    from services.compute.agent_headless import _require_member
     await _require_member(rt.workspace_ref, user)
 
 

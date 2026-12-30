@@ -1,7 +1,7 @@
 """Foundry Workspace membership — the one compute-side answer to "is this
 caller in Workspace X?" (Forgejo org membership; owners included).
 
-Shared by the agent routes (via ``agent_definitions_routes._is_workspace_member``)
+Shared by the headless agent route (``agent_headless``)
 and the membership-enforced Foundry read routes (``foundry_read.py``), so the
 rule cannot fork. Fail closed: any Forgejo error is "not a member". Super-admins
 short-circuit before Forgejo is touched, so admin access survives an outage.
@@ -70,6 +70,21 @@ async def is_workspace_member(workspace_ref: str, user,
         logger.warning("org membership check failed for %s/%s: %s", workspace_ref, username, e)
         return False
     return status == 204
+
+
+async def is_workspace_admin(workspace_ref: str, user,
+                             forgejo_factory: Callable[[], ForgejoAuthz] = get_forgejo) -> bool:
+    """Workspace admin (an owner of the Forgejo organization). Super-admins always."""
+    if getattr(user, "is_super_admin", False):
+        return True
+    forgejo = forgejo_factory()
+    if not forgejo.enabled:
+        return False
+    try:
+        return await forgejo.is_org_owner(workspace_ref, forgejo_username_for(getattr(user, "email", "") or ""))
+    except Exception as e:  # fail closed
+        logger.warning("workspace admin check failed for %s: %s", workspace_ref, e)
+        return False
 
 
 async def member_workspace_refs(user, forgejo_factory: Callable[[], ForgejoAuthz] = get_forgejo) -> frozenset[str]:

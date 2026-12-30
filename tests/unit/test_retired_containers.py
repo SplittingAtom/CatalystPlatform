@@ -1,4 +1,5 @@
 """CAT-403: Langflow, n8n, opencode and the Claude Code workspace are gone.
+CAT-388 added the foundry-agent reference image to the same rule.
 
 ac-1 — none of the four is seeded on a fresh install, and a request to create
 or start a Runtime on one is refused with a clear message, even where an older
@@ -30,10 +31,11 @@ from models.compute import (
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INIT_DIR = REPO_ROOT / "docker" / "supabase" / "init"
 MIGRATIONS_DIR = REPO_ROOT / "docker" / "supabase" / "migrations"
-RETIRE_MIGRATION = MIGRATIONS_DIR / "retire_agent_containers.sql"
+RETIRE_MIGRATIONS = [MIGRATIONS_DIR / "retire_agent_containers.sql",
+                     MIGRATIONS_DIR / "retire_foundry_agent_container.sql"]  # CAT-388
 
 RETIRED_SLUGS = sorted(RETIRED_CONTAINERS)
-RETIRED_IMAGE_DIRS = ["langflow", "n8n", "opencode", "claude-code"]
+RETIRED_IMAGE_DIRS = ["langflow", "n8n", "opencode", "claude-code", "foundry-agent"]
 KEPT_SLUGS = [
     "jupyterlab", "code-server", "marimo",
     "python-app", "node-app", "automl-studio", "catalyst-mlserver",
@@ -115,10 +117,15 @@ def test_shared_base_image_is_kept():
 # Existing installs: the retirement migration
 # --------------------------------------------------------------------------- #
 
-def test_retire_migration_disables_every_retired_slug_and_deletes_nothing():
-    sql = _COMMENT_RE.sub("", RETIRE_MIGRATION.read_text(encoding="utf-8"))
+def test_every_retired_slug_is_disabled_by_a_migration():
+    sql = "".join(_COMMENT_RE.sub("", m.read_text(encoding="utf-8")) for m in RETIRE_MIGRATIONS)
     for slug in RETIRED_SLUGS:
         assert f"'{slug}'" in sql
+
+
+@pytest.mark.parametrize("migration", RETIRE_MIGRATIONS, ids=lambda m: m.stem)
+def test_retire_migration_disables_and_deletes_nothing(migration):
+    sql = _COMMENT_RE.sub("", migration.read_text(encoding="utf-8"))
     assert re.search(r"SET\s+status\s*=\s*'disabled'", sql, re.IGNORECASE)
     for verb in ("DELETE", "DROP", "TRUNCATE", "INSERT", "ALTER"):
         assert not re.search(rf"\b{verb}\b", sql, re.IGNORECASE), verb
@@ -186,7 +193,7 @@ def _resolve(p, runtime_type="development"):
 def test_creating_a_runtime_on_a_retired_container_is_refused(slug, status):
     """Refused by slug: setting the row back to ``ready`` does not revive it."""
     p = _provisioner(_FakeRepo(_runtime(slug, status)))
-    rtype = "agent" if slug == "opencode-agent" else "development"
+    rtype = "agent" if slug in ("opencode-agent", "foundry-agent") else "development"
     with pytest.raises(ValueError) as exc:
         _resolve(p, rtype)
     msg = str(exc.value)

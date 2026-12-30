@@ -331,9 +331,7 @@ observability:
       folders:
         cluster-overview: Catalyst
       # Dashboards in dashboards/ that are not published to the shared Grafana.
-      # Agents Ops was removed at the owner's request, 2026-12-27.
-      exclude:
-        - agents-ops
+      exclude: []
 
   traefik:
     # Own the k3s Traefik HelmChartConfig (kube-system) from this chart. Turn

@@ -243,3 +243,19 @@ def test_super_admin_may_publish_without_the_flag(make):
     h = make({"tier": "workspace"}, caller=_user(super_admin=True),
              allow_public=False, ws_admin=False)
     assert _patch(h, "public").status_code == 200
+
+
+@pytest.mark.parametrize("enabled,owner,expected", [
+    (True, True, True), (True, False, False), (False, True, False), (True, RuntimeError("git is down"), False)])
+async def test_a_workspace_admin_is_an_owner_of_the_organization_and_a_failure_refuses(enabled, owner, expected):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from services.compute.workspace_membership import is_workspace_admin
+
+    asked = AsyncMock(side_effect=owner if isinstance(owner, Exception) else None, return_value=owner)
+    forgejo = SimpleNamespace(enabled=enabled, is_org_owner=asked)
+    user = SimpleNamespace(email="Alice@example.com", is_super_admin=False)
+    assert await is_workspace_admin("acme", user, lambda: forgejo) is expected
+    if enabled:
+        asked.assert_awaited_once_with("acme", "alice")
