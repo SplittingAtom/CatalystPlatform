@@ -329,6 +329,8 @@ def _deactivate(app, env):
 def _change_password(app, env):
     import asyncio
 
+    from fastapi import Request
+
     import api.routes.auth as auth_routes
     from core.identity import reset_identity_provider, set_identity_provider
     from core.oauth import hooks
@@ -340,12 +342,13 @@ def _change_password(app, env):
     user = CurrentUser(id=UUID(app["user_id"]), supabase_id=UUID(account.external_id), email=account.email,
                        is_super_admin=False, effective_permissions=PermissionMatrix({}))
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(auth_routes, "get_app_db_uri", lambda: None)   # skips only the SSO-only lookup
+        patch.setattr(auth_routes, "get_app_db_uri", lambda: None)   # skips the SSO-only lookup and the API keys
         patch.setattr(hooks, "_repository", lambda repository=None: env["repo"])
         set_identity_provider(provider)
         try:
             assert asyncio.run(auth_routes.change_own_password(ChangePasswordRequest(
-                current_password="old-password-123", new_password="new-password-4567"), user)) == {"success": True}
+                current_password="old-password-123", new_password="new-password-4567"),
+                Request({"type": "http", "headers": []}), user)) == {"success": True, "keys_revoked": 0}
         finally:
             reset_identity_provider()
 
