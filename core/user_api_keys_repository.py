@@ -3,13 +3,19 @@
 import json
 import logging
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Sequence
 from uuid import UUID
 
 from psycopg2.extras import RealDictCursor
 
-from core.api_keys import generate_personal_api_key, verify_api_key
+from core.api_keys import (
+    APP_KEY_PREFIX,
+    generate_api_key,
+    generate_personal_api_key,
+    verify_api_key,
+)
 from core.auth_events import after_commit, record_audit_event
 from core.base_repository import BaseRepository
 from core.permissions import calculate_effective_permissions
@@ -29,6 +35,16 @@ from models.auth import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class AppKeyPrincipal:
+    """Who an application key speaks for, and all it may do: read ``tables``, or
+    deploy models in ``deploy_project`` ("owner/repo")."""
+
+    user: CurrentUser
+    tables: frozenset[str] = frozenset()
+    deploy_project: Optional[str] = None
 
 # Tags instance-bound lake credentials minted for Foundry workspaces; these
 # share user_api_keys with personal keys but never count toward the cap.
@@ -554,6 +570,34 @@ class UserApiKeysRepository(BaseRepository):
 
         return self.restricted_user_context(owner_user_id)
 
+    def validate_app_key(self, api_key: str) -> Optional[AppKeyPrincipal]:
+        """The owner (as a personal key would see them) and the limits
+        of an application key, or None when it is not a live one (CAT-384)."""
+        from core.api_keys import extract_key_prefix, is_app_key
+
+        if not is_app_key(api_key):
+            return None
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, user_id, key_hash, table_scope, deploy_project FROM public.user_api_keys
+                WHERE key_prefix = %s AND is_active
+                  AND (expires_at IS NULL OR expires_at > NOW())
+                """,
+                (extract_key_prefix(api_key),),
+            )
+            row = cursor.fetchone()
+        if not row or not (row["table_scope"] or row["deploy_project"]):
+            return None
+        if not verify_api_key(api_key, row["key_hash"]):
+            return None
+        self.update_last_used(row["id"])
+        user = self.restricted_user_context(row["user_id"])
+        if user is None:
+            return None
+        return AppKeyPrincipal(user=user, tables=frozenset(t.lower() for t in row["table_scope"] or ()),
+                               deploy_project=row["deploy_project"])
+
     def restricted_user_context(self, owner_user_id: UUID | str) -> Optional[CurrentUser]:
         """The principal a credential of this person's gets when it must not
         carry their full rights: never super admin, never ``user_management``.
@@ -709,21 +753,32 @@ class UserApiKeysRepository(BaseRepository):
 
     def create_instance_key(
         self, user_id: UUID, name: str, expires_in_hours: int = 24,
+        tables: Optional[Sequence[str]] = None, deploy_project: Optional[str] = None,
     ) -> tuple[str, UUID]:
-        """Mint a user-bound pk_live_ key for a running instance. Returns
-        (full_key, key_id). Not subject to MAX_PERSONAL_KEYS_PER_USER."""
-        full_key, key_prefix, key_hash = generate_personal_api_key()
+        """Mint a user-bound key for a running instance. Returns
+        (full_key, key_id). Not subject to MAX_PERSONAL_KEYS_PER_USER.
+
+        With ``tables`` it is an application key (ak_live_) that can only read
+        those tables, and with ``deploy_project`` one that can only deploy models
+        there; with neither, a pk_live_ key with the owner's rights."""
+        if tables is not None and not tables:
+            raise ValueError("an application key needs at least one table")
+        full_key, key_prefix, key_hash = (
+            generate_api_key(prefix=APP_KEY_PREFIX) if tables or deploy_project
+            else generate_personal_api_key())
         expires_at = datetime.now(timezone.utc) + timedelta(hours=expires_in_hours)
         with self._get_cursor() as cursor:
             cursor.execute(
                 """
                 INSERT INTO public.user_api_keys
-                    (user_id, name, description, key_prefix, key_hash, expires_at)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                    (user_id, name, description, key_prefix, key_hash, expires_at, table_scope,
+                     deploy_project)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (str(user_id), name, INSTANCE_KEY_DESCRIPTION,
-                 key_prefix, key_hash, expires_at),
+                 key_prefix, key_hash, expires_at, list(tables) if tables else None,
+                 deploy_project),
             )
             key_id = cursor.fetchone()["id"]
         return full_key, key_id

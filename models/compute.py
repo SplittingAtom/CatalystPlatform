@@ -527,6 +527,9 @@ class Workspace(BaseModel):
     project_ref: Optional[str] = None
     workspace_ref: Optional[str] = None
     lake_key_id: Optional[UUID] = None
+    # Tables an application declared in foundry.yaml (CAT-384). NULL on an
+    # application: it still runs with its owner's lake key.
+    lake_tables: Optional[list[str]] = None
     # Headless parity (fc2ee8af D12): the Workspace service account this pod runs as (lake/MCP
     # credential = the SA's key; run/session principal = the SA). NULL for every other Runtime.
     headless_service_account_id: Optional[UUID] = None

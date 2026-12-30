@@ -37,8 +37,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.model_cache = ModelCache(settings.model_cache_size)
     app.state.catalyst_ctx = detect_context()
     logger.info(
-        "Catalyst context: lake=%s repo=%s (%s/%s)",
-        app.state.catalyst_ctx.lake_available,
+        "Catalyst context: deploy=%s repo=%s (%s/%s)",
+        app.state.catalyst_ctx.deploy_available,
         app.state.catalyst_ctx.repo_available,
         app.state.catalyst_ctx.owner,
         app.state.catalyst_ctx.repo,

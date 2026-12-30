@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import re
 import os
 import time
 from typing import Any, Optional
@@ -13,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from config.settings import is_auth_enabled, is_dev_super_admin_bypass, get_app_db_uri
-from core.api_keys import PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX
+from core.api_keys import APP_KEY_PREFIX, PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX
 from core.identity import (
     IdentityProviderError,
     TokenValidation,
@@ -373,14 +374,40 @@ MCP_INTERNAL_FORBIDDEN_PREFIXES = (
 )
 
 
-def _mcp_sign_in_bearer(request: Request) -> Optional[str]:
-    """The bearer value when it belongs to the MCP sign-in token family."""
-    for value in (request.headers.get("Authorization", "")[7:]
-                  if request.headers.get("Authorization", "").startswith("Bearer ") else "",
-                  request.headers.get("X-API-Key", "")):
-        if value.startswith(MCP_TOKEN_FAMILY_PREFIX):
+# An application key (CAT-384) works on these requests and no others. Each route
+# listed must honour ``request.state.app_tables``; /query/sql does.
+APP_KEY_ALLOWED = frozenset({("POST", "/query/sql")})
+# What AutoML Studio's key may do, below its own project's /models. Importing a
+# version from another runtime or repo, deleting and changing the auth mode are
+# left out on purpose.
+_DEPLOY_KEY_ALLOWED = re.compile(
+    r"POST |POST /[a-z0-9-]+/(versions|deployment|deployment/promote|deployment/keys)|GET /[a-z0-9-]+/deployment")
+
+
+def _app_key_allows(principal, method: str, path: str) -> bool:
+    """Whether an application key (AppKeyPrincipal) may make this request."""
+    if principal.tables and (method, path) in APP_KEY_ALLOWED:
+        return True
+    if not principal.deploy_project:
+        return False
+    owner, _, repo = principal.deploy_project.partition("/")
+    base = f"/workspaces/{owner}/projects/{repo}/models"
+    return path.startswith(base) and bool(_DEPLOY_KEY_ALLOWED.fullmatch(f"{method} {path[len(base):]}"))
+
+
+def _credential_with_prefix(request: Request, prefix: str) -> Optional[str]:
+    """The bearer token or X-API-Key value that starts with ``prefix``."""
+    header = request.headers.get("Authorization", "")
+    bearer = header[7:] if header.startswith("Bearer ") else ""
+    for value in (bearer, request.headers.get("X-API-Key", "")):
+        if value.startswith(prefix):
             return value
     return None
+
+
+def _mcp_sign_in_bearer(request: Request) -> Optional[str]:
+    """The bearer value when it belongs to the MCP sign-in token family."""
+    return _credential_with_prefix(request, MCP_TOKEN_FAMILY_PREFIX)
 
 
 def _resolve_mcp_internal(value: str):
@@ -591,8 +618,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         Exactly the resolution an authenticated request gets, through the same
         caches: API keys by prefix, anything else as a JWT.
         """
-        if credential.startswith(MCP_TOKEN_FAMILY_PREFIX):
-            # Never a caller for third-party introspection, never a session.
+        if credential.startswith((MCP_TOKEN_FAMILY_PREFIX, APP_KEY_PREFIX)):
+            # Never a caller for third-party introspection, never a session. An
+            # application key reported active would lose its table limit.
             return None
         if credential.startswith((PERSONAL_KEY_PREFIX, SERVICE_KEY_PREFIX)):
             return await self._validate_api_key(credential, None)
@@ -709,6 +737,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if sign_in_value is not None:
             return await self._dispatch_mcp_internal(sign_in_value, request, call_next)
 
+        # An application key is never a session or a personal key: settled here.
+        app_key = _credential_with_prefix(request, APP_KEY_PREFIX)
+        if app_key is not None:
+            return await self._dispatch_app_key(app_key, request, call_next)
+
         # Try API key authentication first
         api_key = extract_api_key(request)
         if api_key:
@@ -762,6 +795,31 @@ class AuthMiddleware(BaseHTTPMiddleware):
         request.state.authenticated_via = "mcp_internal"
         request.state.oauth_read_only = found.read_only
         request.state.oauth_client_id = found.token.client_id
+        return await call_next(request)
+
+    async def _dispatch_app_key(self, value: str, request: Request, call_next) -> Response:
+        """A request bearing a Foundry application's key (CAT-384): it may run SQL,
+        which the route limits to its declared tables, or deploy AutoML models."""
+        cache_key = self._auth_cache_key("appkey", value)
+        found = self._resolved_auth_cache.get(cache_key) if self._positive_cache_enabled else None
+        if found is None:
+            try:
+                repo = self._get_user_api_keys_repository()
+                found = await asyncio.to_thread(repo.validate_app_key, value) if repo else None
+            except Exception as e:  # fail closed; never echo error text
+                logger.error("Application key check failed closed: %s", type(e).__name__)
+                found = None
+            if found is not None and self._positive_cache_enabled:
+                self._resolved_auth_cache.set(cache_key, found)
+        if found is None:
+            return cors_error_response(401, "Invalid API key", request)
+        if not _app_key_allows(found, request.method, request.url.path):
+            return cors_error_response(
+                403, "An application's key can only run SQL queries (POST /query/sql) on the tables "
+                     "listed in its foundry.yaml, or deploy models if it belongs to AutoML Studio.", request)
+        request.state.user = found.user
+        request.state.authenticated_via = "app_key"
+        request.state.app_tables = found.tables
         return await call_next(request)
 
     async def _validate_api_key(self, api_key: str, request: Request) -> Optional[CurrentUser]:

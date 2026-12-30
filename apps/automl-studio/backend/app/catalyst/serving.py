@@ -1,7 +1,7 @@
 """Deploy a trained studio model to Catalyst Model Serving.
 
-Talks straight to the serving control plane with the pod's user-bound
-X-API-Key, so all authorization is the platform's own. A deploy is:
+Talks straight to the serving control plane with the studio's
+deploy-only key, so all authorization is the platform's own. A deploy is:
 ensure served-model → upload the bare XGBoost booster + signature
 (control plane wraps + sandbox-validates it) → create or promote the
 deployment. Progress is persisted next to the model artifacts as
@@ -35,7 +35,7 @@ def _client(ctx: CatalystContext, timeout: float = REQUEST_TIMEOUT) -> httpx.Cli
         )
     return httpx.Client(
         base_url=f"{ctx.serving_url}/workspaces/{ctx.owner}/projects/{ctx.repo}",
-        headers={"X-API-Key": ctx.api_key or ""},
+        headers={"X-API-Key": ctx.deploy_key or ""},
         timeout=timeout,
     )
 

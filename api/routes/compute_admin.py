@@ -137,6 +137,18 @@ def compute_admin_health():
     }
 
 
+@router.get("/lake-keys/owner-applications")
+def list_owner_key_applications(
+    user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_compute_enabled),
+):
+    """Applications that still read the lake with their owner's key instead of
+    one limited to the tables in their foundry.yaml (CAT-384)."""
+    _require_read(user)
+    applications = get_repository().list_owner_key_applications()
+    return {"applications": applications, "total": len(applications)}
+
+
 # ---------------------------------------------------------------------------
 # Runtimes
 # ---------------------------------------------------------------------------

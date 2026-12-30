@@ -30,6 +30,7 @@ from uuid import UUID
 
 import httpx
 
+from core.api_keys import is_app_key
 from core.compute import names
 from core.compute.config import ComputeSettings, get_compute_settings
 from core.compute.env_errors import EnvInjectionError, EnvVarError
@@ -41,11 +42,13 @@ from core.compute.k8s_client import (
     K8sClient,
     WorkspacePodSpec,
 )
+from core.compute.lake_declaration import DEPLOY_KEY_CONTAINERS, declared_lake_tables
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import ComputeRepository
 from core.compute.ssh_keys import build_authorized_keys
 from models.compute import (
     PackageRequirement,
+    RuntimeType,
     Workspace,
     WorkspaceStatus,
 )
@@ -208,6 +211,8 @@ class ResolvedWorkspaceConfig:
     app_health_path: Optional[str] = None
     access_tier: str = "workspace"
     config_source: Optional[str] = None
+    # Declared lake tables (CAT-384). None: the Runtime gets its owner's key.
+    lake_tables: Optional[tuple[str, ...]] = None
     # Agent-type fields (v1.4).
     protocol_port: Optional[int] = None
     always_on: bool = False
@@ -263,9 +268,16 @@ def _validate_subdomain(subdomain: "str | None") -> str:
 
 def _fetch_foundry_yaml(clone_url: "str | None", token: "str | None",
                         internal_base: "str | None" = None) -> dict:
-    """Best-effort fetch + parse of repo-root foundry.yaml (D5). Returns the
-    ``app`` mapping ({command, port, health_path}) or {} on any failure — a repo
-    without foundry.yaml simply falls back to the panel / Container default.
+    """The ``app`` mapping of repo-root foundry.yaml (D5), or {} on any failure —
+    a repo without foundry.yaml falls back to the panel / Container default."""
+    return _read_foundry_app(clone_url, token, internal_base) or {}
+
+
+def _read_foundry_app(clone_url: "str | None", token: "str | None",
+                      internal_base: "str | None" = None,
+                      auth: "tuple[str, str] | None" = None) -> "dict | None":
+    """Fetch + parse repo-root foundry.yaml. {} when the repo has none or it has
+    no ``app`` mapping; None when it could not be read.
 
     Fetches through the IN-CLUSTER Forgejo service: the external git host
     exposes only the machine surface (/v2, /api/packages, *.git), so the raw
@@ -281,19 +293,21 @@ def _fetch_foundry_yaml(clone_url: "str | None", token: "str | None",
         path = "/".join(base.rstrip("/").split("/")[-2:])
         base = f"{internal_base.rstrip('/')}/{path}"
     headers = {"Authorization": f"token {token}"} if token else {}
+    failed = False
     for ref in ("main", "master"):
         for name in ("foundry.yaml", "foundry.yml"):
             try:
                 r = httpx.get(f"{base}/raw/branch/{ref}/{name}",
-                              headers=headers, timeout=5.0, follow_redirects=True)
+                              headers=headers, auth=auth, timeout=5.0, follow_redirects=True)
+                failed = failed or r.status_code not in (200, 404)
                 if r.status_code == 200 and r.text.strip():
                     data = yaml.safe_load(r.text) or {}
                     app = data.get("app") if isinstance(data, dict) else None
                     if isinstance(app, dict):
                         return app
             except Exception:
-                continue
-    return {}
+                failed = True
+    return None if failed else {}
 
 
 # Parse a Forgejo clone URL (…/{owner}/{repo}.git) into env-var scope refs.
@@ -457,12 +471,45 @@ class WorkspaceProvisioner:
             self._lake_repo = UserApiKeysRepository(self._repo._connection_string)  # noqa: SLF001
         return self._lake_repo
 
-    def _mint_lake_credential(self, owner_id: UUID, slug: str) -> tuple[str, "UUID | None"]:
-        """Mint a user-bound Neutron/lake credential for an instance.
+    async def _lake_tables_on_start(self, workspace: Workspace, runtime_slug: str) -> "tuple[str, ...] | None":
+        """The tables an application may read from this start on (CAT-384).
+
+        foundry.yaml is read again, so an edit takes effect on restart, and an
+        application from before CAT-384 (None: owner's key) moves over once its
+        foundry.yaml has a ``lake_tables`` entry. If the file cannot be read, the
+        last known answer stands."""
+        if workspace.type != RuntimeType.APPLICATION:
+            return None
+        if runtime_slug in DEPLOY_KEY_CONTAINERS:
+            return ()
+        stored = None if workspace.lake_tables is None else tuple(workspace.lake_tables)
+        s = self._settings
+        auth = (s.forgejo_admin_user, s.forgejo_admin_password) if s.forgejo_admin_password else None
+        if not workspace.project_ref or not (s.forgejo_admin_token or auth):
+            return stored
+        app = await asyncio.to_thread(
+            _read_foundry_app, f"{s.forgejo_url.rstrip('/')}/{workspace.project_ref}.git",
+            s.forgejo_admin_token or None, s.forgejo_url, None if s.forgejo_admin_token else auth)
+        if app is None:
+            logger.warning("foundry.yaml of %s could not be read; keeping its lake tables", workspace.slug)
+            return stored
+        declared = declared_lake_tables(app)
+        if declared is None:
+            return None if stored is None else ()
+        return declared
+
+    def _mint_lake_credential(self, owner_id: UUID, slug: str,
+                              tables: "tuple[str, ...] | None" = None,
+                              deploy_project: "str | None" = None) -> tuple[str, "UUID | None"]:
+        """Mint a user-bound Neutron/lake credential for an instance: limited to
+        ``tables`` for an application (none declared: no key), to deploying in
+        ``deploy_project`` for AutoML Studio, else (None) with the owner's rights.
 
         Returns (full_key, key_id). Fail-soft: if the key store is
         unavailable, provisioning proceeds without lake creds rather than
         failing the whole instance."""
+        if tables is not None and not tables and not deploy_project:
+            return "", None
         try:
             # Unique suffix so a rotated key doesn't collide with the
             # still-present (deactivated) old row on the (user, name) unique
@@ -471,7 +518,9 @@ class WorkspaceProvisioner:
             from core.user_api_keys_repository import LAKE_KEY_TTL_HOURS
             return self._lake_keys().create_instance_key(
                 owner_id, name=f"workspace-lake-{slug}-{suffix}",
-                expires_in_hours=LAKE_KEY_TTL_HOURS)
+                expires_in_hours=LAKE_KEY_TTL_HOURS,
+                **({"deploy_project": deploy_project} if deploy_project
+                   else {"tables": tables} if tables else {}))
         except Exception as e:
             logger.warning("lake credential mint failed for %s: %s", slug, e)
             return "", None
@@ -515,12 +564,16 @@ class WorkspaceProvisioner:
         except Exception as e:
             logger.warning("lake credential revoke failed (%s): %s", key_id, e)
 
-    def _lake_env(self, lake_key: str) -> dict[str, str]:
+    def _lake_env(self, lake_key: str, runtime_slug: str = "") -> dict[str, str]:
         """Env vars a container uses to query the lake AS the provisioning
         user, so Shield applies that user's masking/row policies."""
         if not lake_key:
             return {}
+        if runtime_slug in DEPLOY_KEY_CONTAINERS:
+            return {"CATALYST_DEPLOY_KEY": lake_key}
         api_base = self._settings.api_internal_url
+        if is_app_key(lake_key):  # SQL only: the Iceberg catalog refuses it
+            return {"CATALYST_API_URL": api_base, "CATALYST_API_KEY": lake_key}
         return {
             "CATALYST_API_URL": api_base,
             "CATALYST_API_KEY": lake_key,
@@ -794,11 +847,13 @@ class WorkspaceProvisioner:
         eff_app_health = app_health_path
         eff_config_source: Optional[str] = None
         eff_serving_port = int(runtime.app_port)
+        eff_lake_tables: Optional[tuple[str, ...]] = None
         if req_type == "application":
             eff_subdomain = _validate_subdomain(subdomain)
             foundry = _fetch_foundry_yaml(
                 project_clone_url, project_git_token,
                 internal_base=self._settings.forgejo_url)
+            eff_lake_tables = () if runtime.slug in DEPLOY_KEY_CONTAINERS else declared_lake_tables(foundry) or ()
             f_cmd = foundry.get("command")
             f_port = foundry.get("port")
             f_health = foundry.get("health_path") or foundry.get("health")
@@ -937,6 +992,7 @@ class WorkspaceProvisioner:
             app_health_path=eff_app_health,
             access_tier=str(getattr(access_tier, "value", access_tier) or "workspace"),
             config_source=eff_config_source,
+            lake_tables=eff_lake_tables,
             protocol_port=(eff_serving_port if (req_type == "agent" and not is_batch_agent) else None),
             # Model Deployments are always-on by default (D14); everything
             # else defaults off.
@@ -975,7 +1031,7 @@ class WorkspaceProvisioner:
         # it directly. Generic + harmless to runtimes that ignore them.
         env_vars["CATALYST_RUNTIME"] = cfg.runtime_slug
         env_vars["CATALYST_EDITOR_PORT"] = str(cfg.runtime_app_port)
-        env_vars.update(self._lake_env(lake_key))
+        env_vars.update(self._lake_env(lake_key, cfg.runtime_slug))
         env_vars.update(self._model_env(model_key))
         env_vars.update(self._serving_env(serving_token))
         env_vars.update(self._agent_env())
@@ -1138,6 +1194,7 @@ class WorkspaceProvisioner:
             app_health_path=cfg.app_health_path,
             access_tier=cfg.access_tier,
             config_source=cfg.config_source,
+            lake_tables=cfg.lake_tables,
             protocol_port=cfg.protocol_port,
             always_on=cfg.always_on,
             idle_timeout_minutes=cfg.idle_timeout_minutes,
@@ -1296,7 +1353,10 @@ class WorkspaceProvisioner:
                 self._repo.update_workspace_headless_sa(workspace.id, cfg.headless_service_account_id)
             else:
                 lake_key, lake_key_id = ("", None) if is_model else \
-                    self._mint_lake_credential(owner_id, slug)
+                    self._mint_lake_credential(
+                        owner_id, slug, cfg.lake_tables,
+                        _project_scope(cfg.project_clone_url)[1]
+                        if cfg.runtime_slug in DEPLOY_KEY_CONTAINERS else None)
             if lake_key_id is not None:
                 self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 
@@ -1525,6 +1585,7 @@ class WorkspaceProvisioner:
             access_tier=str(getattr(workspace.access_tier, "value",
                                     workspace.access_tier) or "workspace"),
             config_source=workspace.config_source,
+            lake_tables=await self._lake_tables_on_start(workspace, runtime.slug),
             protocol_port=workspace.protocol_port,
             always_on=bool(getattr(workspace, "always_on", False)),
             idle_timeout_minutes=int(getattr(workspace, "idle_timeout_minutes", 30) or 30),
@@ -1613,6 +1674,8 @@ class WorkspaceProvisioner:
                     data={"requirements.txt": "\n".join(req_lines) + "\n"},
                     labels=labels,
                 )
+            if cfg.lake_tables is not None:
+                self._repo.update_workspace_lake_tables(workspace.id, cfg.lake_tables)
             # Rotate the lake credential on resume (decision 8): the
             # pre-hibernate key is revoked and a fresh one injected.
             self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
@@ -1620,7 +1683,9 @@ class WorkspaceProvisioner:
                 lake_key, lake_key_id = self._headless_lake_key(workspace.headless_service_account_id, workspace.slug,
                                                                 getattr(workspace, "workspace_ref", None)), None
             else:
-                lake_key, lake_key_id = self._mint_lake_credential(workspace.owner_id, workspace.slug)
+                lake_key, lake_key_id = self._mint_lake_credential(
+                    workspace.owner_id, workspace.slug, cfg.lake_tables,
+                    workspace.project_ref if runtime.slug in DEPLOY_KEY_CONTAINERS else None)
             # a headless pod records no instance key (the revoked pre-hibernate id must not linger)
             self._repo.update_workspace_lake_key(workspace.id, lake_key_id)
 

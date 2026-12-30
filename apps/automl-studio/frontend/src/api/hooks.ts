@@ -189,28 +189,12 @@ export function useForecast(modelId: string, steps: number, enabled: boolean) {
 
 // ── Catalyst Foundry integration ────────────────────────────────────────────
 
-/** What this studio is connected to (lake / project repo / deploy). */
+/** What this studio is connected to (project repo / deploy). */
 export function useCatalystStatus() {
   return useQuery({
     queryKey: ['catalyst', 'status'],
     queryFn: api.catalystStatus,
     staleTime: Infinity,
-  })
-}
-
-export function useFeatureSources(enabled: boolean) {
-  return useQuery({
-    queryKey: ['catalyst', 'feature-sources'],
-    queryFn: api.listFeatureSources,
-    enabled,
-  })
-}
-
-export function useImportFeatureSource() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: api.importFeatureSource,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['datasets'] }),
   })
 }
 

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 from typing import Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -62,6 +64,42 @@ def _auth_header(request: Request) -> str:
     if api_key:
         return api_key
     raise HTTPException(status_code=401, detail="missing Authorization")
+
+
+# Longer than any deployment takes; the key is revoked when the deployment ends.
+_DEPLOY_CREDENTIAL_HOURS = 2
+
+
+async def _compute_credential(request: Request, user: CurrentUser) -> "tuple[str, Optional[UUID]]":
+    """The credential for compute, and the key to revoke afterwards, if any.
+
+    AutoML Studio's key (CAT-384) may start a deployment but is refused by
+    compute, so this service makes a short-lived key of the owner's for its own
+    calls. The studio never sees it."""
+    if getattr(request.state, "authenticated_via", None) != "app_key":
+        return _auth_header(request), None
+    from config.settings import get_app_db_uri
+    from core.user_api_keys_repository import UserApiKeysRepository
+
+    return await asyncio.to_thread(
+        lambda: UserApiKeysRepository(get_app_db_uri()).create_instance_key(
+            user.id, name=f"model-deploy-{secrets.token_hex(6)}",
+            expires_in_hours=_DEPLOY_CREDENTIAL_HOURS))
+
+
+async def _then_revoke(coro, key_id: Optional[UUID]) -> None:
+    try:
+        await coro
+    finally:
+        if key_id is not None:
+            from config.settings import get_app_db_uri
+            from core.user_api_keys_repository import UserApiKeysRepository
+
+            try:
+                await asyncio.to_thread(
+                    lambda: UserApiKeysRepository(get_app_db_uri()).deactivate_key_by_id(key_id))
+            except Exception as e:  # it still expires by itself
+                logger.error("could not revoke deploy key %s: %s", key_id, type(e).__name__)
 
 
 def _deployment_or_404(state, model: dict) -> dict:
@@ -144,6 +182,7 @@ async def create_deployment(
     except QuotaExceededError as e:
         raise HTTPException(status_code=429, detail=str(e))
 
+    credential, temporary_key = await _compute_credential(request, user)
     deployment = state.deployments.create_deployment(
         model_id=str(model["id"]), auth_mode=body.auth_mode,
         resource_profile=body.resource_profile, created_by=str(user.id))
@@ -155,9 +194,9 @@ async def create_deployment(
         {"workspace": workspace, "project": project, "model": slug,
          "version": version["version"], "auth_mode": body.auth_mode},
         actor_id=str(user.id), actor_name=user.email)
-    _spawn_watch(state, state.orchestrator.run_deploy(
+    _spawn_watch(state, _then_revoke(state.orchestrator.run_deploy(
         model=model, version=version, deployment=deployment, history=history,
-        jwt=_auth_header(request), actor=str(user.id)))
+        jwt=credential, actor=str(user.id)), temporary_key))
     return deployment
 
 
@@ -209,6 +248,7 @@ async def _promote_impl(request, workspace, project, slug, version_number,
             status_code=409,
             detail=f"a {deployment['status']} operation is already in flight")
     version = _resolve_version(state, model, version_number)
+    credential, temporary_key = await _compute_credential(request, user)
     previous_runtime = deployment.get("runtime_id")
     updated = state.deployments.set_status(
         str(deployment["id"]), status="promoting",
@@ -216,10 +256,10 @@ async def _promote_impl(request, workspace, project, slug, version_number,
     history = state.deployments.history_start(
         deployment_id=str(deployment["id"]), version_id=str(version["id"]),
         version=version["version"], action=action, actor=str(user.id))
-    _spawn_watch(state, state.orchestrator.run_deploy(
+    _spawn_watch(state, _then_revoke(state.orchestrator.run_deploy(
         model=model, version=version, deployment=deployment, history=history,
-        jwt=_auth_header(request), actor=str(user.id), action=action,
-        previous_runtime_id=previous_runtime))
+        jwt=credential, actor=str(user.id), action=action,
+        previous_runtime_id=previous_runtime), temporary_key))
     return updated
 
 

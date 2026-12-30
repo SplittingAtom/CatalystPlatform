@@ -295,7 +295,7 @@ WHERE model = 'my-model' GROUP BY 1, 2;
     title: "Build a model with AutoML",
     body: `# Build a model with AutoML
 
-Go from a spreadsheet or Feature Store dataset to a live prediction endpoint
+Go from a spreadsheet to a live prediction endpoint
 without writing code. Project page → **Build → AutoML** in the left rail.
 
 ## Launch the studio
@@ -308,9 +308,8 @@ in your project (first launch ≈ a minute); after that the page shows
 
 - **Drop a CSV or Excel file** on the studio home page. It's profiled
   automatically, and a copy is committed to the project repo under \`/data\`.
-- **Or pick from the Feature Store** — the studio lists every feature view
-  and ready training dataset *your account* can read (data policies apply).
-  One click imports it as a dataset.
+- **To train on lake data**, export it to a CSV first and drop that in. The
+  studio cannot read the lake itself.
 
 ## Train
 
@@ -354,9 +353,8 @@ zero secrets in the repo (\`apps/diabetes-risk/app.py\`).
 
 ## If something 403s
 
-The studio acts with your user-bound workload credential, which needs
-\`features: reader\` (Feature Store) and \`workspaces: contributor\`
-(deploys). Ask an admin to add you to the **automl-runtime-access** group.
+Deploying a model needs write access to the project and
+\`workspaces: contributor\`. Ask an admin to add you to the **automl-runtime-access** group.
 One more caveat: don't add a \`foundry.yaml\` to a project running AutoML —
 it overrides every Application workload's start command, including the
 studio's. Full doc: \`docs/workspaces/automl.md\` in the platform repo.`,

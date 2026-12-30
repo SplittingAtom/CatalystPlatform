@@ -350,21 +350,10 @@ export type WhatIfValues = Record<string, number | string>
 // ── Catalyst Foundry integration ────────────────────────────────────────────
 
 export const CatalystStatusSchema = z.object({
-  lake_available: z.boolean(),
   repo_available: z.boolean(),
   deploy_available: z.boolean(),
   owner: z.string().nullable(),
   repo: z.string().nullable(),
-})
-
-export const FeatureSourceSchema = z.object({
-  id: z.string(),
-  kind: z.enum(['feature_view', 'training_dataset']),
-  name: z.string(),
-  entity: z.string().nullable(),
-  table: z.string(),
-  columns: z.array(z.string()),
-  description: z.string().nullable(),
 })
 
 export const SaveResultSchema = z.object({
@@ -388,7 +377,6 @@ export const DeployabilitySchema = z.object({
 })
 
 export type CatalystStatus = z.infer<typeof CatalystStatusSchema>
-export type FeatureSource = z.infer<typeof FeatureSourceSchema>
 export type SaveResult = z.infer<typeof SaveResultSchema>
 export type DeploymentInfo = z.infer<typeof DeploymentInfoSchema>
 export type Deployability = z.infer<typeof DeployabilitySchema>

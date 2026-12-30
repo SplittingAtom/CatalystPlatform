@@ -6,8 +6,9 @@ any process running in an instance).
 
 ## Credentials are injected — never hardcode any
 
-Every provisioned container carries user-bound credentials as environment
-variables:
+Every development container carries user-bound credentials as environment
+variables. **Applications are different**: see
+[Lake access for applications](#lake-access-for-applications).
 
 | Variable | Meaning |
 |---|---|
@@ -22,6 +23,51 @@ it stays revoked until you stop and start the container.
 
 The **Lake access** button on any instance row shows these names, starter
 snippets, and a live table/column browser.
+
+## Lake access for applications
+
+Everyone who can open an application sees what it shows, so an application does
+not get your lake access. It reads only the tables it lists in the
+`foundry.yaml` at the root of its project:
+
+```yaml
+app:
+  command: foundry-app-run --ensure flask -- python app.py
+  port: 8080
+  lake_tables:
+    - baseball.mlb.batting
+    - baseball.mlb.pitching
+```
+
+- **No `lake_tables`, or an empty list:** the application gets no lake key.
+  `CATALYST_API_KEY` and `CATALYST_API_URL` are not set.
+- **With tables:** `CATALYST_API_KEY` can only call `POST /query/sql`, only with a
+  single `SELECT`, and only on those tables. Every other endpoint answers 403,
+  and so does a query on any other table. The Iceberg catalog, Arrow Flight and
+  the DataFusion engine are not available to applications.
+- **Never more than you can read.** The key belongs to the application's owner,
+  and the owner's permissions, row filters and masks are checked on every query.
+  If the owner loses access to a table, so does the application.
+- **Views** work when every table behind the view is listed.
+- **Names** are written in full (`catalog.namespace.table`), at most 50, no
+  wildcards. A malformed list stops the application from being created or started.
+- **Changes** take effect when the application is stopped and started. The file is
+  read from the project's `main` (or `master`) branch, so push first.
+
+`foundry.yaml` applies to every application in the project.
+
+### Applications created before this rule
+
+They keep running with their owner's key until they are moved. To move one, add
+`lake_tables` to its `foundry.yaml` (`lake_tables: []` if it does not read the
+lake), push, then stop and start it. `GET /compute/lake-keys/owner-applications`
+lists the ones that are left.
+
+### AutoML Studio
+
+AutoML Studio has no lake access. It gets `CATALYST_DEPLOY_KEY` instead, which can
+only create, deploy and promote models in its own project and read a deployment's
+status.
 
 ## Python: `catalyst_lake` (preinstalled in JupyterLab & Marimo)
 

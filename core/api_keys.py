@@ -10,6 +10,8 @@ from config.settings import get_auth_config
 # Key prefixes for different key types
 SERVICE_KEY_PREFIX = "sk_live_"
 PERSONAL_KEY_PREFIX = "pk_live_"
+# A Foundry application's key: reads its declared tables and nothing else (CAT-384).
+APP_KEY_PREFIX = "ak_live_"
 
 
 def generate_api_key(prefix: Optional[str] = None) -> Tuple[str, str, str]:
@@ -83,6 +85,9 @@ def extract_key_prefix(key: str) -> str:
     Returns:
         Prefix portion of the key
     """
+    if key.startswith(APP_KEY_PREFIX):
+        return key[:len(APP_KEY_PREFIX) + 12]
+
     # Check for personal key prefix first
     if key.startswith(PERSONAL_KEY_PREFIX):
         random_part = key[len(PERSONAL_KEY_PREFIX):]
@@ -147,6 +152,11 @@ def is_personal_key(key: str) -> bool:
         True if personal key, False otherwise
     """
     return key.startswith(PERSONAL_KEY_PREFIX)
+
+
+def is_app_key(key: str) -> bool:
+    """Whether this is an application key (ak_live_ prefix)."""
+    return key.startswith(APP_KEY_PREFIX)
 
 
 def is_service_key(key: str) -> bool:
