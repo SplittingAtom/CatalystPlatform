@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from "react";
 import { usePolling } from "@/lib/use-polling";
 import { Plus, Cpu, FileText, X, RefreshCw, Database, Braces, Lock } from "lucide-react";
 import { RuntimeMetricsModal } from "@/components/runtime-metrics-modal";
-import { AgentConsoleModal } from "@/components/agent-console-modal";
 import { DialogClose, DialogTitle, Modal, Card, CardAction, CardContent, CardHeader, CardTitle, EmptyState, useConfirm, useToast } from "@catalyst/ui";
 import {
   connectUrl, deleteWorkload, getContainers, getInjectedEnv, getServedModels,
@@ -210,8 +209,10 @@ export function WorkloadsSection({ owner, repo, onError }:
   // SIGSTOP — both needed before a Pause button may light up (D12).
   const [quota, setQuota] = useState<WorkloadQuota | null>(null);
   const [noPauseContainers, setNoPauseContainers] = useState<Set<string>>(new Set());
-  const [tab, setTab] = usePersistentState<WorkloadType>(
+  const [storedTab, setTab] = usePersistentState<WorkloadType>(
     `foundry.workloads.tab.${owner}/${repo}`, "development");
+  // A browser can still hold a tab that no longer exists (the retired "agent").
+  const tab: WorkloadType = WORKLOAD_TYPES.some((t) => t.id === storedTab) ? storedTab : "development";
 
   useEffect(() => {
     getWorkloadQuota().then(setQuota).catch(() => setQuota(null));
@@ -220,7 +221,6 @@ export function WorkloadsSection({ owner, repo, onError }:
         new Set(rows.filter((c) => c.supports_pause === false).map((c) => c.id))))
       .catch(() => { /* pause simply stays unavailable */ });
   }, []);
-  const [consoleFor, setConsoleFor] = useState<Workload | null>(null);
   const [terminalFor, setTerminalFor] = useState<Workload | null>(null);
   const [sshFor, setSshFor] = useState<Workload | null>(null);
   const [logsFor, setLogsFor] = useState<Workload | null>(null);
@@ -322,7 +322,6 @@ export function WorkloadsSection({ owner, repo, onError }:
     lake: setLakeFor,
     share: (w) => share(w.id),
     manage: setManageFor,
-    console: setConsoleFor,
     publish: (w) => setDialog({ type: "application", subdomain: slugify(w.name || "app") }),
     remove,
   };
@@ -390,7 +389,6 @@ export function WorkloadsSection({ owner, repo, onError }:
       {envFor && <EnvInjectedModal owner={owner} repo={repo} workload={envFor} onClose={() => setEnvFor(null)} />}
       {metricsFor && <RuntimeMetricsModal workload={metricsFor} onClose={() => setMetricsFor(null)} />}
       {manageFor && <AppManageModal workload={manageFor} onClose={() => setManageFor(null)} onError={onError} />}
-      {consoleFor && <AgentConsoleModal workload={consoleFor} onClose={() => setConsoleFor(null)} onError={onError} />}
       {dialog && (
         <NewWorkloadDialog owner={owner} repo={repo} prefill={dialog}
           existingNames={(workloads ?? []).map((w) => w.name)}

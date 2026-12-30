@@ -39,7 +39,8 @@ export const createProject = (org: string, name: string) =>
 export interface TreeEntry { path: string; type: string; }
 
 // Foundry Runtime types (spec 1f94d8b3). "development" (v1), "application"
-// (v1.3), "agent" (v1.4). "model" is Model Serving: it is a TYPE TAB, not a
+// (v1.3), "agent" (v1.4, retired: the API can still return it, the portal
+// does not show it — see lib/workload.ts). "model" is Model Serving: it is a TYPE TAB, not a
 // provisionable runtime — Deployed Models live in the serving registry and
 // never appear in `/runtimes` responses.
 export type RuntimeType = "development" | "application" | "agent" | "model";
@@ -124,7 +125,6 @@ export const provisionWorkload = (
     container_id: string; type?: RuntimeType; label?: string; storage_gb?: number;
     cpus?: number; memory_mb?: number; package_id?: string;
     subdomain?: string; access_tier?: AccessTier;
-    always_on?: boolean; token_quota_monthly?: number;
     /** Run-from-repo apps: panel process config (foundry.yaml still wins). */
     app_command?: string; app_port?: number; app_health_path?: string;
   },
@@ -303,7 +303,7 @@ export interface WorkspaceRollup {
   quota: { cpu_cores: number; memory_bytes: number };
   top_runtimes: { namespace: string; cpu_cores: number }[];
 }
-export const getRuntimeSeries = (id: string, query: MetricQuery | AppMetricQuery | AgentMetricQuery, window: MetricWindow = "1h") =>
+export const getRuntimeSeries = (id: string, query: MetricQuery | AppMetricQuery, window: MetricWindow = "1h") =>
   bff<MetricSeries>(`/runtimes/${id}/metrics/series?query=${query}&window=${window}`);
 
 // ── Application management (v1.3): health, git-ref deploys, rollback ──
@@ -345,25 +345,6 @@ export const upgradeRuntime = (id: string) =>
   bff<{ upgraded: boolean; version_number?: number; image: string }>(
     `/runtimes/${id}/upgrade`, { method: "POST", body: "{}" });
 
-// ── Agent invocation (v1.4) ──
-export type AgentMetricQuery = "agent_invocations" | "agent_run_duration" | "agent_queue_depth";
-export interface AgentRun {
-  id: string; kind: string; status: string; tokens_in: number; tokens_out: number;
-  transcript_key?: string | null; error?: string | null;
-  started_at?: string; finished_at?: string; duration_ms?: number | null;
-}
-export interface AgentInvokeResult {
-  output?: string; sql?: string; rows?: unknown; row_count?: number;
-  tokens_in?: number; tokens_out?: number; run_id?: string;
-  message?: { role: string; content: string };
-}
-export const invokeAgent = (id: string, body: Record<string, unknown>) =>
-  bff<AgentInvokeResult>(`/runtimes/${id}/invoke`, { method: "POST", body: JSON.stringify(body) });
-export const chatAgent = (id: string, messages: { role: string; content: string }[]) =>
-  bff<AgentInvokeResult>(`/runtimes/${id}/chat`, { method: "POST", body: JSON.stringify({ messages }) });
-export const getAgentRuns = (id: string) =>
-  bff<{ runs: AgentRun[]; month_tokens: number; token_quota_monthly: number | null; always_on: boolean }>(
-    `/runtimes/${id}/runs`);
 export const getWorkspaceRollup = (org: string) =>
   bff<WorkspaceRollup>(`/metrics/query?query=workspace_rollup&workspace=${encodeURIComponent(org)}`);
 

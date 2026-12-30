@@ -229,7 +229,7 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
           <Boxes className="h-5 w-5 text-primary" /> Welcome to Catalyst Foundry
         </CardTitle>
         <CardDescription>
-          Notebooks, agents, and apps on the Catalyst platform. Four steps to your first Workload:
+          Notebooks, models, and apps on the Catalyst platform. Four steps to your first Workload:
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">

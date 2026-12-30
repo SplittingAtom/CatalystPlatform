@@ -63,7 +63,7 @@ export function SampleCode({ owner, repo, slug, version }: {
         {target === "cluster" && (
           <p className="text-xs text-muted-foreground">
             The in-cluster URL only resolves from workloads running inside cluster
-            (Development, Application, and Agent Workloads).
+            (Development and Application Workloads).
           </p>
         )}
         <div className="rounded-lg border bg-background/60">

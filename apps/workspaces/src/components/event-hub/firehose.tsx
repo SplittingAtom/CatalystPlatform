@@ -7,7 +7,7 @@ import { Bot, Pause, Play, Radio, Search, X } from "lucide-react";
 import { Card, EmptyState } from "@catalyst/ui";
 import { streamMetric } from "@/lib/metrics-stream";
 import { ageFrom } from "@/lib/age";
-import { KNOWN_STREAMS } from "@/lib/reactions";
+import { KNOWN_STREAMS } from "@/lib/event-hub";
 
 const CAP = 200;
 const ALL = "events:all";
@@ -59,12 +59,11 @@ const STREAM_STYLES: Record<string, string> = {
   "events:config": "border-status-info text-status-info",
   "events:storage": "border-status-warning text-status-warning",
   "events:system": "border-muted-foreground text-muted-foreground",
-  "agents:results": "border-status-success text-status-success",
 };
 const streamStyle = (s: string) => STREAM_STYLES[s] ?? "border-border text-muted-foreground";
 
 function streamLabel(s: string): string {
-  return s.replace(/^events:/, "").replace(/^agents:/, "agents·");
+  return s.replace(/^events:/, "");
 }
 
 export function Firehose() {

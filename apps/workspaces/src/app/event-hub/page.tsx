@@ -1,37 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { Activity, Boxes, GitBranch, Radio, Workflow, Zap } from "lucide-react";
-import { useToast } from "@catalyst/ui";
+import { GitBranch, Radio, Zap } from "lucide-react";
 import { SettingsShell } from "@/components/settings-nav";
 import { Firehose } from "@/components/event-hub/firehose";
-import { ReactionCanvas } from "@/components/event-hub/reaction-canvas";
-import { ReactionGallery } from "@/components/event-hub/reaction-gallery";
 import { CascadeView } from "@/components/event-hub/cascade-view";
-import { FleetPanel } from "@/components/event-hub/fleet-panel";
-import type { ReactionCreate } from "@/lib/reactions";
 
-type Tab = "firehose" | "reactions" | "gallery" | "cascade" | "fleet";
+type Tab = "firehose" | "cascade";
 
 const TABS: Array<{ key: Tab; label: string; icon: typeof Zap }> = [
   { key: "firehose", label: "Firehose", icon: Radio },
-  { key: "reactions", label: "Reactions", icon: Workflow },
-  { key: "gallery", label: "Gallery", icon: Boxes },
   { key: "cascade", label: "Cascade", icon: GitBranch },
-  { key: "fleet", label: "Fleet & Budget", icon: Activity },
 ];
 
 export default function EventHubPage() {
   const [tab, setTab] = useState<Tab>("firehose");
-  // A recipe forked from the gallery seeds the canvas builder.
-  const [draft, setDraft] = useState<ReactionCreate | null>(null);
-  const toast = useToast();
-
-  const fork = (recipe: ReactionCreate) => {
-    setDraft(recipe);
-    setTab("reactions");
-    toast.success(`Forked “${recipe.name}” into the builder`);
-  };
 
   return (
     <SettingsShell active="event-hub">
@@ -40,7 +23,7 @@ export default function EventHubPage() {
           <Zap className="h-6 w-6 text-primary" /> Event Hub Console
         </h1>
         <p className="text-sm text-muted-foreground hidden md:block">
-          when this event happens, wake this agent — event-driven agents, made visible
+          live platform events, and the chain behind any one of them
         </p>
       </div>
 
@@ -61,12 +44,7 @@ export default function EventHubPage() {
       </div>
 
       {tab === "firehose" && <Firehose />}
-      {tab === "reactions" && (
-        <ReactionCanvas seed={draft} onSeedConsumed={() => setDraft(null)} />
-      )}
-      {tab === "gallery" && <ReactionGallery onFork={fork} />}
       {tab === "cascade" && <CascadeView />}
-      {tab === "fleet" && <FleetPanel />}
     </SettingsShell>
   );
 }
