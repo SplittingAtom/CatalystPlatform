@@ -21,8 +21,19 @@ The model has three levels:
 | **Project** | a Git repository inside a workspace | `project_ref`, the repo name such as `hello-app` |
 | **Runtime** | a workload running a Project: an **application** (long-running service with a URL) or a **development** environment (JupyterLab, code-server, Marimo, Claude Code) | `runtime_id`, a UUID |
 
-Only `development` and `application` Runtimes can be created here. `agent` and
-`model` Runtimes belong to other surfaces; if asked for one, say so.
+Only `development` and `application` Runtimes can be created with the Runtime
+tools this skill describes. `agent` Runtimes belong to another surface; if asked
+for one, say so.
+
+**Models, and the usual path for an application, are a different set of tools.**
+The Foundry MCP server also has task tools: `deploy_model`, `test_model`,
+`deploy_app`, `get_deployment`, `rollback_deployment`, `share_deployment`,
+`release_update` and `delete_deployment`. They need no Container id, port or
+subdomain, create everything private, and return at once so that the caller
+polls `get_deployment`. To deploy a model, or a model with an application that
+calls it, use those; the "Deploy to Foundry" skill (`skills/deploy-to-foundry/`
+in the platform repository) says how. Use the Runtime tools below for
+development Runtimes and where you need their finer control.
 
 ## Before you change anything
 
@@ -78,12 +89,18 @@ Rules for the app itself:
   versions you know exist.
 - **Have a cheap health endpoint** that returns 200 once the app is up; it
   becomes `app_health_path`. Streamlit already has `/_stcore/health`.
-- Lake access from inside the Runtime: `CATALYST_API_URL` and `CATALYST_API_KEY`
-  are injected (a key bound to the owner). Never write keys into the repo.
-- **Do not add a `foundry.yaml`** unless the user asks for one. A repo-root
-  `foundry.yaml` (`app: {command, port, health_path}`) overrides the command,
-  port and health path of **every** application Runtime created from that
-  Project, and silently breaks projects that also run AutoML Studio.
+- Lake access is opt-in for an application. It gets `CATALYST_API_URL` and
+  `CATALYST_API_KEY` only when the repo-root `foundry.yaml` lists the tables it
+  reads under `app.lake_tables` (`catalog.namespace.table`); the key can then
+  run a single `SELECT` on those tables through `POST /query/sql` and nothing
+  else. With no list there is no key. Development Runtimes still get the
+  owner's key. Never write keys into the repo.
+- **Do not add `command`, `port` or `health_path` to a `foundry.yaml`** unless
+  the user asks. A repo-root `foundry.yaml` (`app: {command, port,
+  health_path}`) overrides them for **every** application Runtime created from
+  that Project, and silently breaks projects that also run AutoML Studio. A
+  `foundry.yaml` holding only `app.lake_tables` does not change how the
+  application starts.
 
 ### 3. Create the Runtime
 
