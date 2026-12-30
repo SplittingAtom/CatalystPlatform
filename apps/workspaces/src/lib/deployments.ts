@@ -122,6 +122,15 @@ export interface DeployEntry extends DeployOrigin {
 const originOf = (o: DeployOrigin): DeployOrigin =>
   ({ client: o.client, agent: o.agent, conversation: o.conversation, connection: o.connection });
 
+/** The commit a rollback goes back to: the last one before the current that is not known to have
+ * failed to start. */
+export function rollbackTarget(d: RuntimeDeploys): string | null {
+  const ended = (sha: string, status: string) => (d.attempts ?? []).some((a) =>
+    a.commit_sha === sha && a.status === status);
+  return d.deploys.slice(1).find((r) => r.sha !== d.deploys[0].sha
+    && (!ended(r.sha, "failed") || ended(r.sha, "succeeded")))?.sha ?? null;
+}
+
 /** Newest first; the creation of the application is its first deploy. */
 export function applicationDeploys(d: RuntimeDeploys, createdAt: string): DeployEntry[] {
   const attempts = d.attempts ?? [];

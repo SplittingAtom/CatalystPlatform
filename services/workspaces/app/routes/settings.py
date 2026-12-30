@@ -84,7 +84,7 @@ async def add_member(org: str, payload: MemberAdd, request: Request,
                      user: CatalystUser = Depends(require_user)):
     fj = request.app.state.forgejo
     # caller must be an Owner of the org
-    if not await _is_owner(request, org, user.forgejo_username):
+    if not await _is_owner(request, org, user):
         raise HTTPException(status_code=403, detail="only workspace Owners can add members")
     record = await request.app.state.identity.get_user_by_email(payload.email)
     if record is None:
@@ -110,7 +110,7 @@ async def delete_workspace(org: str, request: Request, cascade: bool = False,
                            user: CatalystUser = Depends(require_user)):
     """Delete a Workspace (org). Blocked if it still has projects unless
     cascade=true (then repos + their instances are torn down first)."""
-    if not await _is_owner(request, org, user.forgejo_username):
+    if not await _is_owner(request, org, user):
         raise HTTPException(status_code=403, detail="only workspace Owners can delete it")
     fj = request.app.state.forgejo
     repos = await fj.list_org_repos(org, user.forgejo_username)
@@ -135,7 +135,7 @@ async def delete_workspace(org: str, request: Request, cascade: bool = False,
 @router.delete("/workspaces/{org}/members/{username}", status_code=204)
 async def remove_member(org: str, username: str, request: Request,
                         user: CatalystUser = Depends(require_user)):
-    if not await _is_owner(request, org, user.forgejo_username):
+    if not await _is_owner(request, org, user):
         raise HTTPException(status_code=403, detail="only workspace Owners can remove members")
     fj = request.app.state.forgejo
     for name in ("Owners", "members"):
@@ -144,12 +144,17 @@ async def remove_member(org: str, username: str, request: Request,
             await fj.remove_team_member(tid, username)
 
 
-async def _is_owner(request: Request, org: str, username: str) -> bool:
+async def _is_owner(request: Request, org: str, user: CatalystUser) -> bool:
+    """An Owner by the caller's own git account. Two people can derive the same
+    username, and the look-alike must not manage somebody else's Workspace."""
+    fj, username = request.app.state.forgejo, user.forgejo_username
+    if not _WORKSPACE_REF.fullmatch(org):
+        return False
     owners_id = await _team_id(request, org, "Owners")
     if owners_id is None:
         return False
-    return any(m.get("login") == username
-               for m in await request.app.state.forgejo.team_members(owners_id))
+    return (any(m.get("login") == username for m in await fj.team_members(owners_id))
+            and await fj.is_account_of(username, user.email))
 
 
 # ── project (repo) collaborators ────────────────────────────────────────

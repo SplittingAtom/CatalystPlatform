@@ -181,3 +181,16 @@ def test_only_owners_add_or_remove_and_create_no_team(client, org):
         assert client.put(path, json=NEWCOMER).status_code == 403
         assert client.delete(f"{path}/dora").status_code == 403
     assert org.team_bodies == [] and not [c for c in org.calls if c[0] != "GET"]
+
+
+def test_a_look_alike_of_an_owner_manages_nothing(app, auth_headers, org):
+    """alice@other.example derives the same username as the Owner alice."""
+    org.teams["acme"] = {"Owners": ["alice"], "members": ["bob"]}
+    org.emails["alice"] = "alice@other.example"
+    client = TestClient(app)
+    answers = [client.put(ACME, json=NEWCOMER, headers=auth_headers),
+               client.delete(f"{ACME}/bob", headers=auth_headers),
+               client.delete("/workspaces/acme", headers=auth_headers)]
+    assert [r.status_code for r in answers] == [403, 403, 403]
+    assert org.teams["acme"] == {"Owners": ["alice"], "members": ["bob"]}
+    assert not [c for c in org.calls if c[0] in ("PUT", "DELETE", "POST")]

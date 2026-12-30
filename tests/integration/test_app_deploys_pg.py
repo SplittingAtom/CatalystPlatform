@@ -139,9 +139,18 @@ async def test_fixing_an_application_that_never_started_changes_only_its_deploys
     before = kept()
     row = repo.create_app_deploy(runtime, "deploy", "main", None)
     pod = FakePod(status=CRASH_LOOP)
+    seen = []
+
+    async def refresh(id_):
+        seen.append(repo.get_app_deploy(row["id"])["status"])
+        raise RuntimeError("the cluster did not answer")
+
     await app_deploys.run_app_deploy(
-        repo, pod, pod.health, repo.get_workspace(runtime), row["id"], "main")
+        repo, pod, pod.health, repo.get_workspace(runtime), row["id"], "main", refresh=refresh)
     assert repo.get_app_deploy(row["id"])["status"] == "succeeded"
+    assert seen == ["running"]  # before the deploy shows as done
+    # The first commit never ran, so it is not offered for a rollback.
+    assert [d["sha"] for d in repo.get_deploys(runtime)] == ["def5678"]
     assert "create deploy pod" in pod.calls
     assert kept() == before
     assert repo.get_deploys(runtime)[0]["sha"] == "def5678"

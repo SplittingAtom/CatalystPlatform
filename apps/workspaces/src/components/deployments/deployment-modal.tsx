@@ -10,7 +10,7 @@ import {
   type AccessTier, type DeploymentRow, type RuntimeHealth,
 } from "@/lib/api";
 import {
-  accessChoices, accessLabel, applicationDeploys, callersOf, can, healthOf, lossOf, modelDeploys,
+  accessChoices, accessLabel, applicationDeploys, callersOf, can, healthOf, lossOf, modelDeploys, rollbackTarget,
   resourcesLabel, urlOf, useLabel, type DeployEntry,
 } from "@/lib/deployments";
 import { transferApplication } from "@/lib/transfer";
@@ -55,7 +55,7 @@ export function DeploymentModal({ row, rows, onClose, onChanged }: {
       if (isApp) {
         const d = await getRuntimeDeploys(row.id);
         setEntries(applicationDeploys(d, row.created_at));
-        setPrevious(d.deploys[1]?.sha ?? null);
+        setPrevious(rollbackTarget(d));
       } else {
         const { history } = await getDeploymentHistory(ws, proj, slug);
         setEntries(modelDeploys(history));
@@ -95,7 +95,7 @@ export function DeploymentModal({ row, rows, onClose, onChanged }: {
       description: isApp ? "The application restarts with the code of that commit."
         : "The endpoint serves the previous version again.",
       confirmLabel: "Roll back",
-    })) await run(() => (isApp ? rollbackRuntime(row.id) : rollbackDeployment(ws, proj, slug)),
+    })) await run(() => (isApp ? rollbackRuntime(row.id, previous ?? undefined) : rollbackDeployment(ws, proj, slug)),
       "Rollback started");
   };
   const transfer = async () => {

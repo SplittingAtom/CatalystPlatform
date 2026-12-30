@@ -35,7 +35,8 @@ def user(user_id: UUID = OWNER_ID, super_admin: bool = False) -> CurrentUser:
 def workspace(type_: str = "application"):
     return SimpleNamespace(
         id=RUNTIME_ID, slug="ws-abc", name="proj--web", status="ready", type=type_,
-        namespace="catalyst-ws-abc", owner_id=OWNER_ID, ready_at=None, last_started_at=None,
+        namespace="catalyst-ws-abc", owner_id=OWNER_ID, last_started_at=None,
+        ready_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         access_tier="private", workspace_ref=None, project_ref="acme/web",
     )
 

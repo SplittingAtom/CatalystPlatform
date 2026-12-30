@@ -74,6 +74,21 @@ def test_a_deploy_says_which_client_it_came_from(app, auth_headers, compute, act
     assert calls[1]["headers"]["Authorization"] == auth_headers["Authorization"]
 
 
+@pytest.mark.parametrize("action", ["deploy", "rollback"])
+def test_a_client_name_that_is_not_ascii_arrives_as_it_was_sent(app, auth_headers, compute, action):  # noqa: F811
+    import httpx
+
+    calls, answer = compute
+    answer["value"] = (202, {"deploy_id": "d"})
+    name = "Zo\u00eb \u732b".encode()
+    r = TestClient(app).post(f"/runtimes/{RUNTIME}/{action}", json={"ref": "main"},
+                             headers={**auth_headers, "X-Foundry-Agent": name})
+    assert r.status_code == 202
+    # httpx is what refused the text; it has to accept what it is given now.
+    sent = httpx.Request("POST", "http://compute", headers=calls[0]["headers"])
+    assert dict(sent.headers.raw)[b"X-Foundry-Agent"] == name
+
+
 def test_stop_and_delete_pass_computes_refusal_through(app, auth_headers, compute):  # noqa: F811
     calls, answer = compute
     client = TestClient(app)
