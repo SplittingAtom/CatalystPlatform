@@ -358,10 +358,9 @@ The compute reconciler (60s sweep) enforces admin-tunable rules stored in
 `compute_reaper_config`: hibernate instances idle beyond N hours (idle =
 sustained low CPU via metrics-server; fail-safe when metrics are missing),
 optionally delete instances hibernated beyond M days (off by default).
-Neither the delete rule nor the 48-hour clean-up of failed instances touches an
-application, and the delete rule leaves model containers alone (CAT-400): a
-deployment is only removed by a person. The volume of an application somebody
-deleted is still removed after `orphan_retention_hours`.
+The delete rule leaves applications and model containers alone (CAT-400). The
+volume of an application somebody deleted is removed after
+`orphan_retention_hours`.
 Reaped instances are stamped `Auto-hibernated (idle)`. Admin UI on the
 **Instances** page: rules editor, dry-run preview, bulk actions.
 

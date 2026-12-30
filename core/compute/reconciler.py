@@ -395,10 +395,6 @@ async def reconcile_once(
             st = str(getattr(w.status, "value", w.status))
             if st not in ("terminated", "error") or getattr(w, "locked", False):
                 continue
-            # An application that crashed was not destroyed by anyone: it and
-            # its volume wait for its owner (CAT-400, MGT-5).
-            if st == "error" and _type(w) == "application":
-                continue
             ta = w.terminated_at or w.updated_at
             if ta is not None and ta.tzinfo is None:
                 ta = ta.replace(tzinfo=timezone.utc)

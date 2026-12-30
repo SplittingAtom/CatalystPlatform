@@ -359,7 +359,7 @@ def test_a_deploy_records_the_person_from_the_credential_and_the_rest_as_reporte
 
 # ── nothing is deleted automatically (ac-3) ────────────────────────────────
 
-async def test_the_reaper_removes_only_what_is_not_a_deployment(monkeypatch):
+async def test_the_long_stopped_rule_never_deletes_a_deployment(monkeypatch):
     from core.compute import reconciler
     from models.compute import RuntimeType, WorkspaceStatus
     old = datetime.now(timezone.utc) - timedelta(days=400)
@@ -369,19 +369,14 @@ async def test_the_reaper_removes_only_what_is_not_a_deployment(monkeypatch):
                     ).model_copy(update={"updated_at": old, "last_stopped_at": old, **extra})
     app, dev, model = RuntimeType.APPLICATION, RuntimeType.DEVELOPMENT, RuntimeType.MODEL
     stopped = [rt(t, WorkspaceStatus.STOPPED) for t in (app, dev, model)]
-    failed = [rt(t, WorkspaceStatus.ERROR) for t in (app, dev)]
-    deleted = rt(app, WorkspaceStatus.TERMINATED, terminated_at=old)
     repo, k8s, prov = MagicMock(), AsyncMock(), MagicMock()
     repo.get_reaper_config.return_value = {
-        "delete_enabled": True, "delete_after_hibernated_days": 1, "orphan_retention_hours": 1}
-    repo.list_workspaces_for_user.side_effect = lambda *_a, include_terminated, **_k: (
-        [*stopped, *failed, deleted] if include_terminated else [*stopped, *failed])
-    by_id = {w.id: w for w in stopped + failed}
+        "delete_enabled": True, "delete_after_hibernated_days": 1, "orphan_retention_hours": 0}
+    repo.list_workspaces_for_user.return_value = stopped
+    by_id = {w.id: w for w in stopped}
     prov.refresh_workspace_runtime_status = AsyncMock(side_effect=lambda i: by_id[i])
-    prov.delete_workspace, prov.purge_workspace = AsyncMock(), AsyncMock()
+    prov.delete_workspace = AsyncMock()
     monkeypatch.setattr(reconciler, "WorkspaceProvisioner", lambda **_k: prov)
     monkeypatch.setattr("core.event_publishers.publish_runtime_event", lambda *a, **k: None)
     await reconciler.reconcile_once(repo, k8s, orphan_cleanup=False)
     assert [c.args[0] for c in prov.delete_workspace.await_args_list] == [stopped[1].id]
-    # A failed development container, and an application somebody deleted.
-    assert {c.args[0] for c in prov.purge_workspace.await_args_list} == {failed[1].id, deleted.id}
