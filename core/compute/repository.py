@@ -797,6 +797,94 @@ class ComputeRepository(BaseRepository):
             )
         return history
 
+    # -- Application deploy attempts (CAT-390) ------------------------------
+    # One row per deploy or rollback attempt, so any replica can report the
+    # step a background deploy is on. The last-5 history above records only
+    # what was actually deployed.
+
+    _APP_DEPLOY_COLUMNS = (
+        "id, workspace_id, kind, ref, status, step, commit_sha, previous_sha, "
+        "reason, log_tail, requested_by, created_at, updated_at, finished_at"
+    )
+    _APP_DEPLOY_FIELDS = frozenset(
+        {"status", "step", "commit_sha", "previous_sha", "reason", "log_tail"})
+
+    def create_app_deploy(self, workspace_id: UUID, kind: str, ref: str,
+                          requested_by: Optional[UUID]) -> Optional[dict]:
+        """Open a deploy attempt. ``None`` when the application already has one
+        queued or running (the partial unique index allows one at a time)."""
+        try:
+            with self._get_cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO compute_app_deploys (workspace_id, kind, ref, requested_by) "
+                    f"VALUES (%s, %s, %s, %s) RETURNING {self._APP_DEPLOY_COLUMNS}",
+                    (str(workspace_id), kind, ref,
+                     str(requested_by) if requested_by else None),
+                )
+                return dict(cursor.fetchone())
+        except psycopg2.errors.UniqueViolation:
+            return None
+
+    def get_app_deploy(self, deploy_id: UUID) -> Optional[dict]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"SELECT {self._APP_DEPLOY_COLUMNS} FROM compute_app_deploys WHERE id = %s",
+                (str(deploy_id),),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def latest_app_deploy(self, workspace_id: UUID, active_only: bool = False) -> Optional[dict]:
+        """The newest attempt for an application (or its queued/running one)."""
+        active = "AND status IN ('queued', 'running') " if active_only else ""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"SELECT {self._APP_DEPLOY_COLUMNS} FROM compute_app_deploys "
+                f"WHERE workspace_id = %s {active}ORDER BY created_at DESC LIMIT 1",
+                (str(workspace_id),),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def update_app_deploy(self, deploy_id: UUID, **fields) -> bool:
+        """Advance a queued/running attempt and refresh its heartbeat. With no
+        fields this is the heartbeat alone. A terminal status stamps
+        ``finished_at``. False when the attempt is no longer queued or running
+        (it was failed as stale, so the caller must stop)."""
+        unknown = set(fields) - self._APP_DEPLOY_FIELDS
+        if unknown:
+            raise ValueError(f"unknown deploy fields: {sorted(unknown)}")
+        sets = ["updated_at = NOW()"]
+        params: list = []
+        for name, value in fields.items():
+            sets.append(f"{name} = %s")
+            params.append(value)
+        if fields.get("status") in ("succeeded", "failed"):
+            sets.append("finished_at = NOW()")
+        params.append(str(deploy_id))
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"UPDATE compute_app_deploys SET {', '.join(sets)} "
+                "WHERE id = %s AND status IN ('queued', 'running')",
+                params,
+            )
+            return cursor.rowcount > 0
+
+    def fail_stale_app_deploys(self, workspace_id: UUID, stale_seconds: int,
+                               reason: str) -> int:
+        """Fail attempts whose worker stopped sending a heartbeat (the compute
+        pod that ran them restarted), so they neither report "running" for
+        ever nor block the next deploy."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_app_deploys "
+                "SET status = 'failed', reason = %s, finished_at = NOW(), updated_at = NOW() "
+                "WHERE workspace_id = %s AND status IN ('queued', 'running') "
+                "AND updated_at < NOW() - make_interval(secs => %s)",
+                (reason, str(workspace_id), int(stale_seconds)),
+            )
+            return cursor.rowcount
+
     def delete_workspace_row(self, workspace_id: UUID) -> None:
         """Hard-delete the workspace row (only for orphan cleanup)."""
         with self._get_cursor() as cursor:

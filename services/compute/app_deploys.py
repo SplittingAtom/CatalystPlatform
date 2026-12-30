@@ -1,0 +1,408 @@
+"""Application deploys that run after the HTTP response (CAT-390).
+
+``POST /runtimes/{id}/deploy`` and ``/rollback`` open a row in
+``compute_app_deploys`` and answer at once with its id; :func:`run_app_deploy`
+then does the work as a task and writes each step to that row, so any compute
+replica can answer ``GET /runtimes/{id}/deploys/{deploy_id}``.
+
+Steps, in order:
+
+  fetch     git fetch, and resolve the ref to a commit. Nothing is changed.
+  install   install that commit's requirements.txt. The working copy still
+            holds the version that is serving.
+  checkout  switch the working copy to the ref and record the deploy.
+  restart   roll the pod.
+  start     wait for the new pod to become ready.
+
+A failure in fetch or install leaves the working copy and the running pod as
+they were, so the previous version keeps serving and still serves after a
+later restart. The pod is restarted only once the install has succeeded.
+"""
+
+import asyncio
+import logging
+import re
+import shlex
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Optional
+
+logger = logging.getLogger(__name__)
+
+# A git ref as deploy accepts it: starts with a letter/digit (never "-", so it
+# cannot read as an option), then letters, digits, "." "_" "/" "-"; 1-200 chars.
+_DEPLOY_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
+_ID_RE = re.compile(r"^[0-9a-f-]{1,64}$")
+# user:token@ in a remote URL that git may echo in an error.
+_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^/@\s]+@")
+
+FETCH_TIMEOUT_SECONDS = 180
+INSTALL_TIMEOUT_SECONDS = 900
+CHECKOUT_TIMEOUT_SECONDS = 180
+START_TIMEOUT_SECONDS = 300
+# A new pod counts as started once it has stayed ready this long without a
+# restart: an app without a readiness probe is "ready" the moment it launches.
+START_SETTLE_SECONDS = 10
+START_POLL_SECONDS = 3
+HEARTBEAT_SECONDS = 10
+# No heartbeat for this long means the compute pod running the deploy is gone.
+STALE_SECONDS = 120
+LOG_TAIL_LINES = 40
+LOG_TAIL_CHARS = 4000
+
+STALE_REASON = ("the deploy stopped before it finished because the compute service "
+                "restarted; check the application and deploy again")
+
+RESTART_ANNOTATION = "catalyst.io/restartedAt"
+
+_MARKERS = ("PREV:", "PREVREF:", "SHA:", "TARGET:", "REQS:", "INSTALL_OK", "INSTALL_FAIL",
+            "CHECKOUT_FAIL", "FETCH_FAIL", "NOGIT", "NOREF", "NOWORKDIR")
+
+
+class DeployFailed(Exception):
+    """A deploy step failed. ``reason`` is for the person or agent to read;
+    ``http_status`` is what a caller that waited (``wait: true``) receives."""
+
+    def __init__(self, reason: str, log_tail: str = "", http_status: int = 400):
+        super().__init__(reason)
+        self.reason = reason
+        self.log_tail = log_tail
+        self.http_status = http_status
+
+
+class _Superseded(Exception):
+    """The row is no longer queued/running (failed as stale): stop quietly."""
+
+
+def valid_ref(ref: str) -> bool:
+    return bool(_DEPLOY_REF_RE.fullmatch(ref)) and ".." not in ref \
+        and not ref.endswith("/") and not ref.endswith(".lock")
+
+
+def _marker(out: str, name: str) -> str:
+    """The value of an `echo NAME:value` line in a deploy script's output ("" when absent)."""
+    for line in out.splitlines():
+        if line.startswith(f"{name}:"):
+            return line[len(name) + 1:].strip()
+    return ""
+
+
+def _redact(text: str) -> str:
+    return _URL_CREDENTIALS_RE.sub("***@", text or "")
+
+
+def _without_markers(out: str) -> str:
+    """The script output minus the bookkeeping lines, for a message a caller reads."""
+    return "\n".join(line for line in out.splitlines()
+                     if not line.startswith(_MARKERS)).strip()
+
+
+def _tail(out: str) -> str:
+    """The last lines of a step's output, without markers or URL credentials."""
+    lines = _redact(_without_markers(out)).splitlines()[-LOG_TAIL_LINES:]
+    return "\n".join(lines)[-LOG_TAIL_CHARS:]
+
+
+def _record_deploy_baseline(repo, ws, out: str, new_sha: str, at: str) -> None:
+    """Record the commit that was running before this deploy when the history
+    does not already head at it. The provisioned clone is never recorded by
+    itself, so without this the first rollback finds a one-entry history and
+    refuses; a working copy moved by hand is captured the same way. A deploy
+    that lands on the commit already running records nothing extra."""
+    prev = _marker(out, "PREV")
+    if not prev or prev == new_sha:
+        return
+    history = repo.get_deploys(ws.id)
+    if history and history[0].get("sha") == prev:
+        return
+    note = "provision" if not history else "baseline"
+    started = getattr(ws, "ready_at", None) or getattr(ws, "last_started_at", None)
+    baseline_at = started.isoformat() if hasattr(started, "isoformat") else at
+    repo.append_deploy(ws.id, prev, _marker(out, "PREVREF") or "HEAD", baseline_at, note)
+
+
+# ── The three scripts run in the application's pod ──────────────────────────
+
+def _fetch_script(ref: str) -> str:
+    remote = shlex.quote(f"refs/remotes/origin/{ref}^{{commit}}")
+    local = shlex.quote(f"{ref}^{{commit}}")
+    return (
+        "cd /home/workspace 2>/dev/null || { echo NOWORKDIR; exit 3; }; "
+        "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
+        "if [ ! -d .git ]; then echo NOGIT; exit 4; fi; "
+        # The commit running NOW, read before anything moves: it becomes the
+        # history baseline when it is not recorded yet (the provisioned clone
+        # never is), so the first rollback has somewhere to go (WS abde2124).
+        "echo PREV:$(git rev-parse --short HEAD 2>/dev/null); "
+        "echo PREVREF:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
+        "git fetch --all --tags --quiet 2>&1 || { echo FETCH_FAIL; exit 5; }; "
+        # A branch deploys its tip on the remote (what checkout + pull lands
+        # on); a tag or sha deploys itself.
+        f"T=$(git rev-parse -q --verify {remote} 2>/dev/null "
+        f"|| git rev-parse -q --verify {local} 2>/dev/null); "
+        'if [ -z "$T" ]; then echo NOREF; exit 6; fi; '
+        "echo TARGET:$T; "
+        'if git cat-file -e "$T:requirements.txt" 2>/dev/null; '
+        "then echo REQS:yes; else echo REQS:no; fi"
+    )
+
+
+def _install_script(target: str, deploy_id: str) -> str:
+    """Install the TARGET commit's requirements.txt while the working copy still
+    holds the serving version. The file is read out of git, so nothing the
+    running app uses is touched before the install has succeeded.
+
+    Apps started by ``foundry-app-run`` import from the venv on the volume, so
+    the install goes there (the same install the pod runs when it starts);
+    other apps keep the ``--target .packages`` install they had.
+    """
+    req = f"/home/workspace/.foundry-deploy-req-{deploy_id}.txt"
+    log = f"/tmp/foundry-deploy-{deploy_id}.log"
+    return (
+        "cd /home/workspace 2>/dev/null || { echo NOWORKDIR; exit 3; }; "
+        "rm -f /home/workspace/.foundry-deploy-req-*.txt; "
+        f"git show {target}:requirements.txt > {req} 2>{log} || FAILED=1; "
+        'if [ -z "${FAILED:-}" ]; then '
+        "  if [ -x .foundry-venv/bin/python ]; then "
+        f"    .foundry-venv/bin/python -m pip install --disable-pip-version-check -r {req} >{log} 2>&1 || FAILED=1; "
+        "  else "
+        f"    pip install -q --target /home/workspace/.packages -r {req} >{log} 2>&1 "
+        f"    || python3 -m pip install -q --target /home/workspace/.packages -r {req} >>{log} 2>&1 "
+        "    || FAILED=1; "
+        "  fi; "
+        "fi; "
+        f'if [ -n "${{FAILED:-}}" ]; then echo INSTALL_FAIL; tail -n {LOG_TAIL_LINES} {log}; '
+        f"rm -f {req} {log}; exit 7; fi; "
+        f"rm -f {req} {log}; echo INSTALL_OK"
+    )
+
+
+def _checkout_script(ref: str) -> str:
+    safe_ref = shlex.quote(ref)
+    return (
+        "cd /home/workspace 2>/dev/null || { echo NOWORKDIR; exit 3; }; "
+        # `--` keeps git from reading the ref as a path (a path checkout would
+        # silently discard working-copy changes instead of switching commits).
+        f"git checkout --quiet {safe_ref} -- 2>&1 || {{ echo CHECKOUT_FAIL; exit 5; }}; "
+        "git pull --quiet 2>/dev/null || true; "
+        "echo SHA:$(git rev-parse --short HEAD)"
+    )
+
+
+# ── The worker ──────────────────────────────────────────────────────────────
+
+_TASKS: set = set()
+
+
+def spawn(coro) -> "asyncio.Task":
+    """Run a deploy as a task the event loop keeps a reference to."""
+    task = asyncio.get_running_loop().create_task(coro)
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return task
+
+
+def deploy_view(row: dict) -> dict:
+    """A deploy attempt as the API returns it."""
+    def stamp(v):
+        return v.isoformat() if hasattr(v, "isoformat") else v
+    status = row.get("status")
+    return {
+        "deploy_id": str(row.get("id")),
+        "runtime_id": str(row.get("workspace_id")),
+        "kind": row.get("kind"),
+        "ref": row.get("ref"),
+        "status": status,
+        "step": row.get("step"),
+        "done": status in ("succeeded", "failed"),
+        "commit_sha": row.get("commit_sha"),
+        "previous_sha": row.get("previous_sha"),
+        "reason": row.get("reason"),
+        "log_tail": row.get("log_tail"),
+        "created_at": stamp(row.get("created_at")),
+        "updated_at": stamp(row.get("updated_at")),
+        "finished_at": stamp(row.get("finished_at")),
+    }
+
+
+async def _heartbeat(repo, deploy_id) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            repo.update_app_deploy(deploy_id)
+        except Exception as e:  # a missed beat is not a failed deploy
+            logger.warning("deploy %s heartbeat failed: %s", deploy_id, type(e).__name__)
+
+
+def _advance(repo, deploy_id, **fields) -> None:
+    if not repo.update_app_deploy(deploy_id, **fields):
+        raise _Superseded()
+
+
+async def _exec(k8s, ws, script: str, timeout: int, what: str) -> str:
+    try:
+        out = await asyncio.wait_for(
+            k8s.exec_in_workspace(ws.namespace, ws.slug, ["sh", "-c", script]), timeout)
+    except asyncio.TimeoutError:
+        raise DeployFailed(f"{what} took longer than {timeout} seconds and was abandoned")
+    except RuntimeError as e:
+        # exec_in_workspace: "Workspace pod is not running".
+        raise DeployFailed(str(e), http_status=409)
+    return (out or "").strip()
+
+
+async def _watch_start(k8s, health: Callable[[str, str], Awaitable[dict]], ws,
+                       stamp: str, sha: str) -> None:
+    """Wait for the pod created by this deploy's restart to become ready."""
+    if getattr(getattr(k8s, "_settings", None), "dry_run", False):
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + START_TIMEOUT_SECONDS
+    ready_since: Optional[float] = None
+    while True:
+        pod = await k8s.read_workspace_pod(ws.namespace, ws.slug)
+        meta = getattr(pod, "metadata", None)
+        ours = (pod is not None
+                and (getattr(meta, "annotations", None) or {}).get(RESTART_ANNOTATION) == stamp
+                and getattr(meta, "deletion_timestamp", None) is None)
+        if ours:
+            h = await health(ws.namespace, ws.slug)
+            crashed = h.get("crash_reason") or int(h.get("restart_count") or 0) > 0
+            if crashed:
+                raise DeployFailed(
+                    f"{sha} was deployed but the application did not start: "
+                    f"{h.get('crash_reason') or 'the app process exited'}. The previous version "
+                    "is no longer running; fix the code and deploy again, or roll back.",
+                    log_tail=await _start_logs(k8s, ws))
+            if h.get("ready"):
+                ready_since = ready_since if ready_since is not None else loop.time()
+                if loop.time() - ready_since >= START_SETTLE_SECONDS:
+                    return
+            else:
+                ready_since = None
+        if loop.time() >= deadline:
+            raise DeployFailed(
+                f"{sha} was deployed but the application was not ready after "
+                f"{START_TIMEOUT_SECONDS} seconds. Check its logs; roll back to restore the "
+                "previous version.",
+                log_tail=await _start_logs(k8s, ws))
+        await asyncio.sleep(START_POLL_SECONDS)
+
+
+async def _start_logs(k8s, ws) -> str:
+    for previous in (True, False):
+        try:
+            logs = await k8s.read_workspace_logs(
+                ws.namespace, ws.slug, tail_lines=LOG_TAIL_LINES, previous=previous)
+        except Exception:
+            logs = ""
+        if logs and logs.strip():
+            return _redact(logs.strip())[-LOG_TAIL_CHARS:]
+    return ""
+
+
+async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]], ws,
+                         deploy_id, ref: str, note: str = "",
+                         rolled: "Optional[asyncio.Future]" = None) -> None:
+    """Run one deploy attempt to its end, writing each step to its row.
+
+    ``rolled`` (for a caller that waits) resolves with the legacy deploy
+    response once the new commit is checked out and the restart requested, or
+    with :class:`DeployFailed`.
+    """
+    step = "fetch"
+    beat = asyncio.get_running_loop().create_task(_heartbeat(repo, deploy_id))
+
+    def settle(result: Any = None, error: Optional[BaseException] = None) -> None:
+        if rolled is not None and not rolled.done():
+            if error is not None:
+                rolled.set_exception(error)
+            else:
+                rolled.set_result(result)
+
+    try:
+        _advance(repo, deploy_id, status="running", step=step)
+        out = await _exec(k8s, ws, _fetch_script(ref), FETCH_TIMEOUT_SECONDS, "git fetch")
+        if "NOGIT" in out or "NOWORKDIR" in out:
+            raise DeployFailed("no git repo in this app", http_status=409)
+        target = _marker(out, "TARGET")
+        if "FETCH_FAIL" in out:
+            raise DeployFailed("git fetch failed; the project could not be reached from the "
+                               "application", log_tail=_tail(out))
+        if "NOREF" in out or not _SHA_RE.fullmatch(target):
+            raise DeployFailed(f"'{ref}' is not a branch, tag or commit in this project",
+                               log_tail=_tail(out))
+        fetch_out = out
+        _advance(repo, deploy_id, previous_sha=_marker(out, "PREV") or None)
+
+        if _marker(out, "REQS") == "yes":
+            step = "install"
+            _advance(repo, deploy_id, step=step)
+            if not _ID_RE.fullmatch(str(deploy_id)):
+                raise DeployFailed("internal error: bad deploy id")
+            out = await _exec(k8s, ws, _install_script(target, str(deploy_id)),
+                              INSTALL_TIMEOUT_SECONDS, "the dependency install")
+            if "INSTALL_OK" not in out:
+                raise DeployFailed(
+                    "the dependency install failed (requirements.txt). Nothing was deployed "
+                    "and the previous version is still running.", log_tail=_tail(out))
+
+        step = "checkout"
+        _advance(repo, deploy_id, step=step)
+        out = await _exec(k8s, ws, _checkout_script(ref), CHECKOUT_TIMEOUT_SECONDS, "git checkout")
+        sha = _marker(out, "SHA")
+        if "CHECKOUT_FAIL" in out or not sha:
+            raise DeployFailed(f"git could not check out '{ref}'. Nothing was deployed and the "
+                               "previous version is still running.", log_tail=_tail(out))
+        now = datetime.now(timezone.utc).isoformat()
+        _record_deploy_baseline(repo, ws, fetch_out, sha, now)
+        history = repo.append_deploy(ws.id, sha, ref, now, note)
+
+        step = "restart"
+        _advance(repo, deploy_id, step=step, commit_sha=sha)
+        try:
+            await k8s.restart_workspace_deployment(ws.namespace, ws.slug, now)
+        except Exception as e:
+            logger.warning("deploy restart failed for %s: %s", ws.slug, e)
+            raise DeployFailed(
+                f"{sha} is checked out but the restart could not be requested "
+                f"({type(e).__name__}); the previous version is still running. Deploy again.",
+                http_status=502)
+        settle({"deployed": True, "ref": ref, "commit_sha": sha, "history": history,
+                "deploy_id": str(deploy_id)})
+
+        step = "start"
+        _advance(repo, deploy_id, step=step)
+        await _watch_start(k8s, health, ws, now, sha)
+        repo.update_app_deploy(deploy_id, status="succeeded", step="done")
+    except DeployFailed as f:
+        logger.info("deploy %s of %s failed at %s: %s", deploy_id, ws.slug, step, f.reason)
+        repo.update_app_deploy(deploy_id, status="failed", reason=f.reason,
+                               log_tail=f.log_tail or None)
+        settle(error=f)
+    except _Superseded:
+        logger.warning("deploy %s of %s was failed as stale; stopping at %s",
+                       deploy_id, ws.slug, step)
+        settle(error=DeployFailed(STALE_REASON, http_status=409))
+    except asyncio.CancelledError:
+        # The compute process is stopping. Say so now instead of leaving the
+        # row to be failed as stale two minutes later.
+        try:
+            repo.update_app_deploy(
+                deploy_id, status="failed",
+                reason=f"{STALE_REASON} (it stopped at the {step} step)")
+        except Exception:
+            pass
+        settle(error=DeployFailed(STALE_REASON, http_status=503))
+        raise
+    except Exception as e:
+        logger.exception("deploy %s of %s crashed at %s", deploy_id, ws.slug, step)
+        failure = DeployFailed(f"the deploy failed at the {step} step with an internal error "
+                               f"({type(e).__name__})", http_status=500)
+        try:
+            repo.update_app_deploy(deploy_id, status="failed", reason=failure.reason)
+        except Exception:
+            pass
+        settle(error=failure)
+    finally:
+        beat.cancel()

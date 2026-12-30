@@ -99,8 +99,9 @@ runs must declare that type in its `supported_types`:
   it, with no restart; a change to or from `public` restarts the application,
   because a public application has no forward-auth on its Ingress, and going
   public needs `apps.allow_public` and a Workspace admin. Never idle-hibernated;
-  supports git-ref deploy/rollback, health, image upgrade, and Longhorn
-  snapshot/revert. Cap: `max_application_runtimes`.
+  supports git-ref deploy/rollback (in the background, with a status to
+  poll: [application-deploys.md](application-deploys.md)), health, image
+  upgrade, and Longhorn snapshot/revert. Cap: `max_application_runtimes`.
 - **agent** — a **headless** service implementing the Foundry Agent Protocol
   (`POST /invoke`, `POST /chat`, `GET /runs`, `GET /healthz`). Agents get **no
   Ingress** and are reachable only through the invocation choke point (below).

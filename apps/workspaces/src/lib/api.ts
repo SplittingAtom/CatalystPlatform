@@ -316,14 +316,24 @@ export interface RuntimeHealth {
 }
 export interface DeployRecord { sha: string; ref: string; at: string; note?: string; }
 export const getRuntimeHealth = (id: string) => bff<RuntimeHealth>(`/runtimes/${id}/health`);
+/** One deploy or rollback attempt. It runs in the background: poll it until `done`. */
+export type DeployStep = "queued" | "fetch" | "install" | "checkout" | "restart" | "start" | "done";
+export interface DeployAttempt {
+  deploy_id: string; runtime_id: string; kind: "deploy" | "rollback"; ref: string;
+  status: "queued" | "running" | "succeeded" | "failed"; step: DeployStep; done: boolean;
+  commit_sha: string | null; previous_sha: string | null;
+  reason: string | null; log_tail: string | null;
+  created_at: string; updated_at: string; finished_at: string | null;
+}
 export const getRuntimeDeploys = (id: string) =>
-  bff<{ deploys: DeployRecord[] }>(`/runtimes/${id}/deploys`);
+  bff<{ deploys: DeployRecord[]; latest?: DeployAttempt | null }>(`/runtimes/${id}/deploys`);
+export const getRuntimeDeploy = (id: string, deployId: string) =>
+  bff<DeployAttempt>(`/runtimes/${id}/deploys/${deployId}`);
+/** Starts a deploy and returns at once; follow it with getRuntimeDeploy. */
 export const deployRuntime = (id: string, ref: string) =>
-  bff<{ commit_sha: string; history: DeployRecord[] }>(
-    `/runtimes/${id}/deploy`, { method: "POST", body: JSON.stringify({ ref }) });
+  bff<DeployAttempt>(`/runtimes/${id}/deploy`, { method: "POST", body: JSON.stringify({ ref }) });
 export const rollbackRuntime = (id: string, sha?: string) =>
-  bff<{ commit_sha: string }>(
-    `/runtimes/${id}/rollback`, { method: "POST", body: JSON.stringify(sha ? { sha } : {}) });
+  bff<DeployAttempt>(`/runtimes/${id}/rollback`, { method: "POST", body: JSON.stringify(sha ? { sha } : {}) });
 
 export interface Snapshot { name: string; created?: string; size?: string; usercreated?: boolean; }
 export const getSnapshots = (id: string) =>

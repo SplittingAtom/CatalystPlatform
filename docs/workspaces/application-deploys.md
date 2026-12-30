@@ -1,0 +1,122 @@
+# Application deploys
+
+Deploying a git ref to a running **Application Runtime**, and rolling it back.
+A deploy runs in the background: the call that starts it returns at once with
+an id, and the status of that id says which step it is on and, when it fails,
+why (CAT-390; spec "Foundry for Kaiju Agents", MCP-1, MCP-4 and MCP-7).
+
+Only the application's owner or a super-admin may deploy, roll back or read
+its deploys. One deploy runs per application at a time.
+
+## Start a deploy
+
+```
+POST /runtimes/{runtime_id}/deploy      {"ref": "main"}        # branch, tag or sha
+POST /runtimes/{runtime_id}/rollback    {"sha": "abc1234"}     # sha optional: default the previous deploy
+```
+
+Both answer **202** in well under a second:
+
+```json
+{
+  "deploy_id": "5b1f…", "runtime_id": "22b4…", "kind": "deploy", "ref": "main",
+  "status": "queued", "step": "queued", "done": false,
+  "commit_sha": null, "previous_sha": null, "reason": null, "log_tail": null,
+  "created_at": "…", "updated_at": "…", "finished_at": null,
+  "status_url": "/runtimes/22b4…/deploys/5b1f…"
+}
+```
+
+Refused before anything starts: an unknown runtime (404), not the owner (403),
+a runtime that is not an application or a deploy already in progress (409, the
+message names the running deploy), a ref that is not a valid branch, tag or sha
+(400), and for a rollback no previous deploy (409) or a sha outside the last 5
+(400).
+
+The portal reaches the same routes through the BFF (`/api/runtimes/...`), and
+the Manage dialog of an application shows the step while a deploy runs and the
+reason and log lines when it failed.
+
+## Follow it
+
+```
+GET /runtimes/{runtime_id}/deploys/{deploy_id}
+```
+
+Poll every 2 to 5 seconds until `done` is true.
+
+| Field | Meaning |
+|---|---|
+| `status` | `queued`, `running`, `succeeded` or `failed` |
+| `step` | The step it is on, or the step it failed at |
+| `done` | True for `succeeded` and `failed` |
+| `commit_sha` | The commit now checked out; set once the checkout has succeeded |
+| `previous_sha` | The commit that was running when the deploy began |
+| `reason` | On failure, what went wrong and what state the application is in |
+| `log_tail` | On failure, the last 40 lines of the failed step's output (pip, git, or the application's own log) |
+
+`GET /runtimes/{runtime_id}/deploys` returns `deploys` (the last 5 deploys that
+landed, newest first, as before) and `latest` (the newest attempt in the shape
+above, or null), so a client that lost the id can still find a running or
+failed deploy.
+
+## Steps
+
+| Step | What happens | If it fails |
+|---|---|---|
+| `fetch` | `git fetch`, and the ref is resolved to a commit. A branch resolves to its tip on the remote. | Nothing changed. The previous version keeps serving. |
+| `install` | That commit's `requirements.txt` is read out of git and installed. Skipped when the commit has none. | Nothing was checked out and the pod was not restarted. The previous version keeps serving, and still does after a later restart. `log_tail` holds pip's last lines. |
+| `checkout` | The working copy switches to the ref; the deploy is added to the history. | The working copy is unchanged. The previous version keeps serving. |
+| `restart` | The pod is rolled. | The new commit is checked out but the old pod keeps serving. Deploy again. |
+| `start` | Waits up to 5 minutes for the new pod to be ready, and to stay ready for 10 seconds. | **The previous version is no longer running** (an application has one replica and its volume cannot be shared by two pods). `log_tail` holds the application's last log lines. Fix and deploy again, or roll back. |
+
+The install runs **before** the checkout so that a failed install leaves the
+running version whole. Applications started by `foundry-app-run` import from
+the venv on their volume (`/home/workspace/.foundry-venv`), so the install goes
+there, the same `pip install -r requirements.txt` the pod runs when it starts.
+Other applications keep `pip install --target /home/workspace/.packages`.
+
+Limits to know:
+
+- pip resolves and builds every package before it changes the venv, so a
+  missing package, a version conflict or a build error changes nothing. A
+  failure while pip is copying files (a full volume) can leave the venv partly
+  updated.
+- `requirements.txt` is installed from the new commit, but a file it includes
+  with `-r other.txt` is read from the working copy, which is still the
+  previous commit at that point. The pod installs the whole set again when it
+  starts.
+- A failed start is reported, not undone. Roll back to restore the previous
+  version.
+
+## When the compute service restarts mid-deploy
+
+The deploy runs inside the compute pod that accepted it and sends a heartbeat
+every 10 seconds. If that pod stops, the deploy is marked `failed` with a
+reason that says the compute service restarted (at once on a clean shutdown,
+otherwise after 2 minutes without a heartbeat), and the next deploy is no
+longer blocked. Check the application, then deploy again: a deploy is safe to
+repeat.
+
+## Callers that wait
+
+`{"wait": true}` in the body of either POST holds the call until the commit is
+checked out and the restart requested, then answers **200** in the shape these
+routes had before deploys ran in the background:
+
+```json
+{"deployed": true, "ref": "main", "commit_sha": "abc1234", "history": [...], "deploy_id": "5b1f…"}
+```
+
+A failure answers 400 `deploy failed: <reason>` with the last log lines (409
+when the application is not running or has no git repo). After 100 seconds the
+call stops waiting and answers 202 with the deploy id. The Foundry MCP tools
+`deploy_runtime` and `rollback_runtime` use this, because their result carries
+the commit. New clients should not: start the deploy and poll.
+
+## Storage
+
+One row per attempt in `compute.compute_app_deploys`
+(`docker/supabase/migrations/app_deploys.sql`). The last-5 history stays in
+`compute_workspaces.annotations->'deploys'`. Code: `services/compute/app_deploys.py`
+(the worker) and `services/compute/runtimes.py` (the routes).

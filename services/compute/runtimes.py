@@ -18,13 +18,12 @@ Capacity) stay in ``native.py`` unchanged.
 import asyncio
 import json
 import logging
-import re
 import shlex
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
@@ -813,13 +812,8 @@ async def runtime_git(runtime_id: str, files: bool = False,
     return await _runtime_git_status(runtime_id, files, user)
 
 
-# A git ref as deploy accepts it: starts with a letter/digit (never "-", so it
-# cannot read as an option), then letters, digits, "." "_" "/" "-"; 1-200 chars.
-_DEPLOY_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
-
-
 def _marker(out: str, name: str) -> str:
-    """The value of an `echo NAME:value` line in a deploy script's output ("" when absent)."""
+    """The value of an `echo NAME:value` line in a script's output ("" when absent)."""
     for line in out.splitlines():
         if line.startswith(f"{name}:"):
             return line[len(name) + 1:].strip()
@@ -832,119 +826,138 @@ def _without_markers(out: str) -> str:
                      if not line.startswith(("PREV:", "PREVREF:", "SHA:"))).strip()
 
 
-def _record_deploy_baseline(repo, ws, out: str, new_sha: str, at: str) -> None:
-    """Record the commit that was running before this deploy when the history
-    does not already head at it. The provisioned clone is never recorded by
-    itself, so without this the first rollback finds a one-entry history and
-    refuses; a working copy moved by hand is captured the same way. A deploy
-    that lands on the commit already running records nothing extra."""
-    prev = _marker(out, "PREV")
-    if not prev or prev == new_sha:
-        return
-    history = repo.get_deploys(ws.id)
-    if history and history[0].get("sha") == prev:
-        return
-    note = "provision" if not history else "baseline"
-    started = getattr(ws, "ready_at", None) or getattr(ws, "last_started_at", None)
-    baseline_at = started.isoformat() if hasattr(started, "isoformat") else at
-    repo.append_deploy(ws.id, prev, _marker(out, "PREVREF") or "HEAD", baseline_at, note)
+# ── Application deploys: answer at once, work in the background (CAT-390) ───
+
+# How long a caller that asked to wait (`"wait": true`) is held before it gets
+# the deploy id instead. Under the BFF's 120 s proxy timeout.
+_DEPLOY_WAIT_SECONDS = 100
 
 
-async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = ""):
-    """Check out a git ref in the app's PV working copy, sync deps into the PV
-    venv, record the SHA (last-5 history), and roll the Deployment (D6)."""
-    from datetime import datetime, timezone
-
-    from core.compute.k8s_client import get_k8s_client
-
-    repo = get_repository()
-    ws = repo.get_workspace(runtime_id)
+def _deploy_target(runtime_id: UUID, user: CurrentUser):
+    """The Application Runtime a deploy call names, for its owner or a super-admin."""
+    ws = get_repository().get_workspace(runtime_id)
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
     if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
         raise HTTPException(status_code=403, detail="not your runtime")
+    return ws
+
+
+async def _runtime_health(namespace: str, slug: str) -> dict:
+    from api.routes.workspaces import get_provisioner
+    return await get_provisioner().runtime_health(namespace, slug)
+
+
+async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = "",
+                     wait: bool = False):
+    """Start a deploy of a git ref and answer with its id (202).
+
+    The fetch, dependency install, checkout, restart and start check run in
+    ``app_deploys.run_app_deploy`` after the response; follow them at
+    ``GET /runtimes/{id}/deploys/{deploy_id}``. With ``wait`` the call is held
+    until the new commit is checked out and the restart requested, and answers
+    the way it did before deploys were asynchronous (for the `deploy_runtime`
+    and `rollback_runtime` MCP tools, whose result carries the commit).
+    """
+    from core.compute.k8s_client import get_k8s_client
+    from services.compute import app_deploys
+
+    repo = get_repository()
+    ws = _deploy_target(runtime_id, user)
     if getattr(ws.type, "value", ws.type) != "application":
         raise HTTPException(status_code=409, detail="deploys apply to Application Runtimes only")
-    if not _DEPLOY_REF_RE.fullmatch(ref) or ".." in ref or ref.endswith("/") or ref.endswith(".lock"):
+    if not app_deploys.valid_ref(ref):
         raise HTTPException(status_code=400, detail="'ref' is not a valid branch, tag or sha")
-    safe_ref = shlex.quote(ref)
-    script = (
-        "cd /home/workspace 2>/dev/null || exit 3; "
-        "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
-        "if [ ! -d .git ]; then echo NOGIT; exit 4; fi; "
-        # The commit running NOW, read before anything moves: it becomes the
-        # history baseline when it is not recorded yet (the provisioned clone
-        # never is), so the first rollback has somewhere to go (WS abde2124).
-        "echo PREV:$(git rev-parse --short HEAD 2>/dev/null); "
-        "echo PREVREF:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
-        # `--` keeps git from reading the ref as a path (a path checkout would
-        # silently discard working-copy changes instead of switching commits).
-        f"git fetch --all --tags --quiet && git checkout --quiet {safe_ref} -- 2>&1 || {{ echo CHECKOUT_FAIL; exit 5; }}; "
-        "git pull --quiet 2>/dev/null || true; "
-        # Dependency sync into the PV venv (D6). Python apps only; no-op otherwise.
-        "if [ -f requirements.txt ]; then "
-        "  pip install -q --target /home/workspace/.packages -r requirements.txt >/dev/null 2>&1 "
-        "  || python3 -m pip install -q --target /home/workspace/.packages -r requirements.txt >/dev/null 2>&1 "
-        "  || echo DEPS_WARN; fi; "
-        "echo SHA:$(git rev-parse --short HEAD)"
-    )
-    try:
-        out = await get_k8s_client().exec_in_workspace(
-            ws.namespace, ws.slug, ["sh", "-c", script])
-    except RuntimeError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    out = (out or "").strip()
-    if "NOGIT" in out:
-        raise HTTPException(status_code=409, detail="no git repo in this app")
-    if "CHECKOUT_FAIL" in out or "SHA:" not in out:
-        raise HTTPException(status_code=400, detail=f"deploy failed: {_without_markers(out)[-300:]}")
-    sha = out.rsplit("SHA:", 1)[1].strip().splitlines()[0]
-    now = datetime.now(timezone.utc)
-    _record_deploy_baseline(repo, ws, out, sha, now.isoformat())
-    history = repo.append_deploy(runtime_id, sha, ref, now.isoformat(), note)
-    try:
-        await get_k8s_client().restart_workspace_deployment(
-            ws.namespace, ws.slug, now.isoformat())
-    except Exception as e:
-        logger.warning("deploy restart failed for %s: %s", ws.slug, e)
-    return {"deployed": True, "ref": ref, "commit_sha": sha, "history": history}
+    repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
+    row = repo.create_app_deploy(ws.id, "rollback" if note == "rollback" else "deploy",
+                                 ref, user.id)
+    if row is None:
+        active = repo.latest_app_deploy(ws.id, active_only=True) or {}
+        raise HTTPException(
+            status_code=409,
+            detail=f"a deploy of this application is already in progress (deploy "
+                   f"{active.get('id')}, step {active.get('step')}); wait for it to finish")
+    rolled = asyncio.get_running_loop().create_future() if wait else None
+    if rolled is not None:
+        # Retrieved here so a caller that stopped waiting leaves no warning.
+        rolled.add_done_callback(lambda f: f.cancelled() or f.exception())
+    app_deploys.spawn(app_deploys.run_app_deploy(
+        repo, get_k8s_client(), _runtime_health, ws, row["id"], ref, note, rolled))
+    if rolled is not None:
+        try:
+            done = await asyncio.wait_for(asyncio.shield(rolled), _DEPLOY_WAIT_SECONDS)
+            return JSONResponse(status_code=200, content=done)
+        except asyncio.TimeoutError:
+            row = repo.get_app_deploy(row["id"]) or row
+        except app_deploys.DeployFailed as f:
+            detail = f.reason if f.http_status == 409 else f"deploy failed: {f.reason}"
+            if f.log_tail:
+                detail = f"{detail}\n{f.log_tail[-300:]}"
+            raise HTTPException(status_code=f.http_status, detail=detail)
+    view = app_deploys.deploy_view(row)
+    view["status_url"] = f"/runtimes/{runtime_id}/deploys/{view['deploy_id']}"
+    return JSONResponse(status_code=202, content=view)
 
 
-@router.post("/{runtime_id}/deploy")
+@router.post("/{runtime_id}/deploy", status_code=202)
 async def deploy_runtime(runtime_id: UUID, body: dict = Body(default={}),
                          user: CurrentUser = Depends(get_current_user),
                          _: None = Depends(require_workspaces_enabled)):
+    """Deploy a branch, tag or sha. Answers 202 with a `deploy_id` at once."""
     ref = str(body.get("ref") or "").strip()
     if not ref:
         raise HTTPException(status_code=400, detail="'ref' (branch/tag/sha) is required")
-    return await _do_deploy(runtime_id, ref, user)
+    return await _do_deploy(runtime_id, ref, user, wait=body.get("wait") is True)
 
 
 @router.get("/{runtime_id}/deploys")
 async def runtime_deploys(runtime_id: UUID,
                           user: CurrentUser = Depends(get_current_user),
                           _: None = Depends(require_workspaces_enabled)):
-    ws = get_repository().get_workspace(runtime_id)
-    if ws is None:
-        raise HTTPException(status_code=404, detail="runtime not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your runtime")
-    return {"deploys": get_repository().get_deploys(runtime_id)}
+    """The last 5 deploys that landed, and the newest attempt (which may be
+    running or have failed)."""
+    from services.compute import app_deploys
+
+    repo = get_repository()
+    ws = _deploy_target(runtime_id, user)
+    repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
+    latest = repo.latest_app_deploy(ws.id)
+    return {"deploys": repo.get_deploys(runtime_id),
+            "latest": app_deploys.deploy_view(latest) if latest else None}
 
 
-@router.post("/{runtime_id}/rollback")
+@router.get("/{runtime_id}/deploys/{deploy_id}")
+async def runtime_deploy_status(runtime_id: UUID, deploy_id: UUID,
+                                user: CurrentUser = Depends(get_current_user),
+                                _: None = Depends(require_workspaces_enabled)):
+    """One deploy attempt: status, the step it is on and, when it failed, the
+    reason and the last log lines."""
+    from services.compute import app_deploys
+
+    repo = get_repository()
+    ws = _deploy_target(runtime_id, user)
+    repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
+    row = repo.get_app_deploy(deploy_id)
+    if row is None or str(row.get("workspace_id")) != str(ws.id):
+        raise HTTPException(status_code=404, detail="deploy not found")
+    return app_deploys.deploy_view(row)
+
+
+@router.post("/{runtime_id}/rollback", status_code=202)
 async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
                            user: CurrentUser = Depends(get_current_user),
                            _: None = Depends(require_workspaces_enabled)):
     """Roll back to a prior deployed SHA (any of the last 5). Defaults to the
-    previous deploy when no sha is given (D6)."""
+    previous deploy when no sha is given (D6). Answers like a deploy."""
+    _deploy_target(runtime_id, user)
     history = get_repository().get_deploys(runtime_id)
     if len(history) < 2:
         raise HTTPException(status_code=409, detail="no previous deploy to roll back to")
     target = str(body.get("sha") or history[1]["sha"])
     if target not in [h["sha"] for h in history]:
         raise HTTPException(status_code=400, detail="sha not in the last 5 deploys")
-    return await _do_deploy(runtime_id, target, user, note="rollback")
+    return await _do_deploy(runtime_id, target, user, note="rollback",
+                            wait=body.get("wait") is True)
 
 
 def _owned_or_403(runtime_id: UUID, user: CurrentUser):

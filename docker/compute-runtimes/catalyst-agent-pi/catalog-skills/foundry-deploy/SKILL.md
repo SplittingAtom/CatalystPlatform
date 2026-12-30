@@ -153,8 +153,11 @@ deployed.
 A running application keeps serving the commit it was started from. After
 `write_project_files`:
 
-1. `deploy_runtime` with `ref` = `main`, a tag or a commit sha. Compute checks
-   the ref out, reinstalls dependencies, records the deploy and restarts the pod.
+1. `deploy_runtime` with `ref` = `main`, a tag or a commit sha. Compute
+   installs the commit's dependencies, checks the ref out, records the deploy
+   and restarts the pod. If the install fails the call fails with pip's last
+   lines, nothing is deployed and the previous version keeps running: fix
+   `requirements.txt`, commit and deploy again.
 2. Wait for ready as above (every roll passes through `starting`).
 3. Check `get_app_url` and, if the user asked for a behaviour change, verify it
    from the logs or by describing what to check.

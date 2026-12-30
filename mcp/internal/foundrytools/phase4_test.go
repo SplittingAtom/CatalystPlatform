@@ -50,7 +50,7 @@ func TestDeployRuntime(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("%v %s", err, resultText(res))
 	}
-	if b := oneCall(t, f, http.MethodPost, "/runtimes/"+idA+"/deploy").Body; b != `{"ref":"main"}` {
+	if b := oneCall(t, f, http.MethodPost, "/runtimes/"+idA+"/deploy").Body; b != `{"ref":"main","wait":true}` {
 		t.Fatalf("body %s", b)
 	}
 	var out DeployOutput
@@ -60,6 +60,20 @@ func TestDeployRuntime(t *testing.T) {
 	}
 	if !strings.Contains(resultText(res), "Deployed main (abc1234) to Runtime "+idA+"; the pod is restarting.") {
 		t.Fatalf("summary %s", resultText(res))
+	}
+}
+
+// Compute answers 202 with the deploy id when it stops holding a waited call.
+func TestDeployStillRunning(t *testing.T) {
+	f := newFakeCompute(t)
+	gated(t, f)
+	f.reply("/runtimes/"+idA+"/deploy", 202, `{"deploy_id":"d-1","status":"running","step":"install","done":false}`)
+	res, err := call(t, mutSession(t, f), "deploy_runtime", map[string]any{"workspace_ref": "acme", "runtime_id": idA, "ref": "main"})
+	if err != nil || !res.IsError {
+		t.Fatalf("want a tool error, got %v %s", err, resultText(res))
+	}
+	if got := resultText(res); !strings.Contains(got, "still running (deploy d-1, step install)") {
+		t.Fatalf("text %s", got)
 	}
 }
 
@@ -93,7 +107,7 @@ func TestListDeploys(t *testing.T) {
 }
 
 func TestRollbackRuntime(t *testing.T) {
-	for body, args := range map[string]map[string]any{`{}`: {}, `{"sha":"def5678"}`: {"sha": "def5678"}} {
+	for body, args := range map[string]map[string]any{`{"wait":true}`: {}, `{"sha":"def5678","wait":true}`: {"sha": "def5678"}} {
 		f := newFakeCompute(t)
 		gated(t, f)
 		f.reply("/runtimes/"+idA+"/rollback", 200, deployResp)
