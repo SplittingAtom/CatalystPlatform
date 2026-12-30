@@ -21,6 +21,7 @@ a tile wall of every deployed Application) and
 | [automl.md](automl.md) | Analysts / all users | **AutoML**: no-code model building per project — launch the studio workload, drop a CSV or Excel file, train in-container, save the scoring kit to repo `/models`, one-click deploy to Model Serving |
 | [ssh-access.md](ssh-access.md) | All users | **SSH access**: register a public key, connect to a running development Runtime with a terminal or VS Code Remote-SSH, key revocation, troubleshooting |
 | [container-builds.md](container-builds.md) | Operators / contributors | **Container builds**: how runtime images are built (import/build/fork → Kaniko Job → registry → version activation), no-context Dockerfile rules, builder-image pinning & refresh runbook |
+| [kaiju-git-connection.md](kaiju-git-connection.md) | Operators | **Kaiju git connection**: which API paths `git.` exposes for Kaiju, creating and limiting the bot account and its token, connecting, rotating and revoking |
 
 ## In-product How-to guides
 

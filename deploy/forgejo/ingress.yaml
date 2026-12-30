@@ -4,6 +4,16 @@
 #   /v2/**                      container registry (docker login/push/pull)
 #   /api/packages/**            package registries (pip, npm, ...)
 #   /{owner}/{repo}.git/**      git smart-HTTP + LFS (clone URLs include .git)
+#   /api/v1/...                 ONLY the calls Kaiju's git connection makes
+#                               (CAT-389), GET and POST: version, user, the
+#                               bot's organization permissions, one
+#                               organization and its repositories, and in a
+#                               repository only pulls, issues, branches,
+#                               contents and git/trees. Not /api/v1/admin,
+#                               not tokens, keys, users, hooks, transfers or
+#                               settings. Every call
+#                               needs an access token (REQUIRE_SIGNIN_VIEW).
+#                               See docs/workspaces/kaiju-git-connection.md.
 #
 # git-admin.atom.splittingatom.io is the operator-only full UI (unlinked,
 # password sign-in; flips to forward-auth with the identity ticket).
@@ -20,6 +30,16 @@ spec:
       match: >-
         Host(`git.atom.splittingatom.io`) &&
         (PathPrefix(`/v2`) || PathPrefix(`/api/packages`) || PathRegexp(`^/[^/]+/[^/]+\.git(/.*)?$`))
+      middlewares:
+        - name: strip-webauth
+      services:
+        - name: forgejo-http
+          port: 3000
+    - kind: Rule
+      match: >-
+        Host(`git.atom.splittingatom.io`) &&
+        (Method(`GET`) || Method(`POST`)) &&
+        PathRegexp(`^/api/v1/(version|user|users/[^/]+/orgs/[^/]+/permissions|orgs/[^/]+(/repos)?|repositories/[0-9]+|repos/[^/]+/[^/]+(/(pulls|issues|branches|contents|git/trees)(/.*)?)?)$`)
       middlewares:
         - name: strip-webauth
       services:
