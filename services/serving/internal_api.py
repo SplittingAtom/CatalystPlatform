@@ -45,12 +45,16 @@ async def router_config(
         keys_by_deployment.setdefault(str(k["deployment_id"]), []).append({
             "id": str(k["id"]), "prefix": k["prefix"],
             "key_hash": k["key_hash"], "rps_limit": k["rps_limit"],
+            # Who made the key: a private deployment answers only its owner's.
+            "created_by": str(k.get("created_by") or ""),
         })
     instance_tokens = state.keys.active_instance_tokens()
     return {
         "instance_tokens": [
             {"id": str(t["id"]), "token_hash": t["token_hash"],
              "workspace": t["workspace"], "instance_slug": t["instance_slug"],
+             # The owner of the Runtime the token was made for (CAT-391).
+             "owner_id": str(t.get("owner_id") or ""),
              "owner_name": t["owner_name"] or ""}
             for t in instance_tokens
         ],
@@ -61,6 +65,10 @@ async def router_config(
                 "workspace": d["workspace"], "project": d["project"],
                 "model": d["slug"], "model_id": str(d["model_id"]),
                 "status": d["status"], "auth_mode": d["auth_mode"],
+                # Sent on every deployment. A row without a value is sent as
+                # private: the router then refuses, which is the safe error.
+                "access": d.get("access") or "private",
+                "owner_id": str(d.get("owner_id") or ""),
                 "runtime_id": d["runtime_id"], "runtime_url": d["runtime_url"],
                 "active_version": d["active_version"], "flavor": d["flavor"],
                 "signature": d["signature"],

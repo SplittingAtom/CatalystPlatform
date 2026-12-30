@@ -78,7 +78,8 @@ class ServingKeysRepository(BaseRepository):
             return []
         with self._get_cursor() as cursor:
             cursor.execute(
-                """SELECT id, deployment_id, prefix, key_hash, rps_limit
+                """SELECT id, deployment_id, prefix, key_hash, rps_limit,
+                          created_by
                    FROM serving.keys
                    WHERE deployment_id = ANY(%s::uuid[]) AND revoked_at IS NULL""",
                 (deployment_ids,),
@@ -129,7 +130,7 @@ class ServingKeysRepository(BaseRepository):
         with self._get_cursor() as cursor:
             cursor.execute(
                 """SELECT id, token_hash, prefix, workspace, instance_slug,
-                          owner_name
+                          owner_id, owner_name
                    FROM serving.instance_tokens WHERE revoked_at IS NULL""")
             return [dict(r) for r in cursor.fetchall()]
 

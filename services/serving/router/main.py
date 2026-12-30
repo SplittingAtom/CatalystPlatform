@@ -129,17 +129,53 @@ def _error(status: int, detail: str, request_id: str, **headers: str) -> JSONRes
         headers={"X-Request-Id": request_id, **headers})
 
 
+def _is_private(deployment: dict) -> bool:
+    """Whether only the owner may call this deployment (CAT-391).
+
+    Only the exact value ``workspace`` is open to the Workspace: ``private``,
+    an empty value and a value this router does not know are all private. A
+    snapshot with no ``access`` field at all comes from a control plane older
+    than the setting, where no deployment can be private."""
+    return deployment.get("access", "workspace") != "workspace"
+
+
+def _owned_by(deployment: dict, principal_id) -> bool:
+    """True only when both ids are known and equal. A private deployment with
+    no recorded owner answers nobody."""
+    owner = str(deployment.get("owner_id") or "")
+    return bool(owner) and str(principal_id or "") == owner
+
+
+def _not_owner(request_id: str) -> JSONResponse:
+    if _METRICS:
+        AUTH_FAILURES.labels(reason="private_not_owner").inc()
+    return _error(
+        403, "this model is private: only its owner can call it, with the "
+             "test tool or from a Runtime the owner owns", request_id)
+
+
 async def _authenticate(request: Request, deployment: dict, request_id: str,
                         config) -> "tuple[Optional[dict], Optional[JSONResponse]]":
     """Returns (key_info, error). Public deployments pass with no key;
-    everything else needs a live csk_ key belonging to THIS deployment."""
+    everything else needs a live csk_ key belonging to THIS deployment.
+
+    A private deployment (CAT-391) adds one condition to every credential:
+    it must be the owner's. Nothing passes it without one, public mode
+    included."""
+    private = _is_private(deployment)
     # Platform test credential (D19): the BFF's test-console route calls with
     # the internal token — keyless in BOTH auth modes, attributed via
     # X-Serving-User, logged source:test. Never reachable from the edge
     # (Traefik strips nothing, but external callers don't hold the token).
     if INTERNAL_TOKEN and request.headers.get("x-internal-token") == INTERNAL_TOKEN:
+        # The BFF states which signed-in person is testing. Only a holder of
+        # the internal token can state it, so it is trusted here and nowhere
+        # else.
+        if private and not _owned_by(
+                deployment, request.headers.get("x-serving-user-id")):
+            return None, _not_owner(request_id)
         return None, None
-    if deployment["auth_mode"] == "public":
+    if deployment["auth_mode"] == "public" and not private:
         return None, None
     presented = request.headers.get("x-api-key", "")
     if not presented:
@@ -161,6 +197,9 @@ async def _authenticate(request: Request, deployment: dict, request_id: str,
                 AUTH_FAILURES.labels(reason="token_wrong_workspace").inc()
             return None, _error(
                 401, "this serving token is scoped to another workspace", request_id)
+        # The token belongs to one Runtime; the Runtime's owner is the caller.
+        if private and not _owned_by(deployment, token.get("owner_id")):
+            return None, _not_owner(request_id)
         return {"id": token["id"], "rps_limit": 50,
                 "kind": "instance_token",
                 "principal": f"instance:{token['instance_slug']}"}, None
@@ -169,6 +208,9 @@ async def _authenticate(request: Request, deployment: dict, request_id: str,
         if _METRICS:
             AUTH_FAILURES.labels(reason="invalid_key").inc()
         return None, _error(401, "invalid API key", request_id)
+    # A deployment key is the owner's own credential only if the owner made it.
+    if private and not _owned_by(deployment, key.get("created_by")):
+        return None, _not_owner(request_id)
     return key, None
 
 

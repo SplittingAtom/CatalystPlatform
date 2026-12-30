@@ -133,11 +133,24 @@ ALTER TABLE serving.deployments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE serving.deployments DROP CONSTRAINT IF EXISTS deployments_model_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_serving_deployments_live_model
     ON serving.deployments (model_id) WHERE deleted_at IS NULL;
+
+-- Who can call a deployment (CAT-391). 'workspace' is the behaviour every
+-- deployment had before the column existed; 'private' answers only its owner.
+-- Same statements as docker/supabase/migrations/serving_private_models.sql.
+ALTER TABLE serving.deployments
+    ADD COLUMN IF NOT EXISTS access TEXT NOT NULL DEFAULT 'workspace';
+ALTER TABLE serving.deployments ADD COLUMN IF NOT EXISTS owner_id TEXT;
+UPDATE serving.deployments SET owner_id = created_by WHERE owner_id IS NULL;
 """
 
 VALIDATION_STATUSES = {"pending", "validating", "valid", "rejected"}
 DEPLOYMENT_STATUSES = {"deploying", "healthy", "failed", "promoting", "idle", "stopped"}
 AUTH_MODES = {"api_key", "public"}
+# Who can call a deployment (CAT-391). The router treats every value other
+# than "workspace" as private, so a new value is closed until it is taught.
+ACCESS_WORKSPACE = "workspace"
+ACCESS_PRIVATE = "private"
+ACCESS_LEVELS = {ACCESS_WORKSPACE, ACCESS_PRIVATE}
 VERSION_SOURCES = {"upload", "repo", "runtime_pv", "forgejo_package"}
 
 

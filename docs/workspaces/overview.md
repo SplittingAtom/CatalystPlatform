@@ -93,7 +93,12 @@ runs must declare that type in its `supported_types`:
 - **application** — a long-running service published at
   `<subdomain>.app.foundry.atom.splittingatom.io` behind a per-app **access
   tier** (`authenticated` / `workspace` / `private` / `public`, enforced by
-  Traefik forward-auth → BFF `/auth/forward-app`). Never idle-hibernated;
+  Traefik forward-auth → BFF `/auth/forward-app`). The owner can change the
+  tier after creation with `PATCH /runtimes/{id}/access
+  {"access_tier": "private"}`: between the first three the next request sees
+  it, with no restart; a change to or from `public` restarts the application,
+  because a public application has no forward-auth on its Ingress, and going
+  public needs `apps.allow_public` and a Workspace admin. Never idle-hibernated;
   supports git-ref deploy/rollback, health, image upgrade, and Longhorn
   snapshot/revert. Cap: `max_application_runtimes`.
 - **agent** — a **headless** service implementing the Foundry Agent Protocol

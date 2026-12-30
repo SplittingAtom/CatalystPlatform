@@ -149,7 +149,9 @@ requests.post(
 
 These tokens are workspace-scoped, rotate when a Runtime resumes, and are
 revoked when it's deleted. Both variable names are reserved — you cannot
-shadow them with your own environment variables.
+shadow them with your own environment variables. A token also carries the
+owner of its Runtime, which is what a [private model](#private-models)
+checks.
 
 **Public mode** is double-gated: an operator must enable
 `serving.allow_public` *and* a workspace admin must confirm it per
@@ -158,6 +160,56 @@ audited.
 
 The model pods themselves accept traffic **only from the router** (enforced
 by NetworkPolicy), so nothing in the cluster can bypass this.
+
+### Private models
+
+A deployment has an **access** setting that says who can call it:
+
+| Access | Who can call the model |
+|---|---|
+| `workspace` (default) | A key of this deployment, or the instance token of any Runtime in the Workspace. This is how every deployment behaved before the setting existed. |
+| `private` | Only the owner, who is the person that created the deployment. |
+
+For a private model the router accepts three credentials and refuses every
+other with `403`:
+
+- the **test console**, when the signed-in person using it is the owner;
+- the **instance token of a Runtime the owner owns**, so the owner's
+  application or notebook can call it, and nobody else's can, in the same
+  Workspace or not;
+- a **deployment key the owner minted**. A key that another project member
+  minted stops working while the model is private and works again when it is
+  opened.
+
+The people who use the owner's application are not checked: the application
+calls the model with its own token, so a private model behind a shared
+application answers for everyone who can open that application.
+
+Choose it when deploying, or change it later:
+
+```bash
+# deploy privately
+POST /workspaces/{ws}/projects/{project}/models/{slug}/deployment
+     {"access": "private"}
+
+# read it, or change it after creation
+GET  /workspaces/{ws}/projects/{project}/models/{slug}/deployment/access
+PUT  /workspaces/{ws}/projects/{project}/models/{slug}/deployment/access
+     {"access": "workspace"}        # or "private"
+```
+
+Only the owner, or a platform super-admin, can change it, in either
+direction, and needs write access to the project as for any other change.
+The change reaches the router within seconds (an event refreshes its
+configuration; without the event it is picked up within 30 seconds).
+
+Private and public exclude each other: a private model cannot be made
+public, and a public one must go back to API keys before it can be made
+private. Each request is refused with `409` and says which step comes first.
+
+The setting governs who can **call** the model. Project members with write
+access can still see a private deployment, and promote, roll back or delete
+it.
 
 ---
 
@@ -205,7 +257,8 @@ delete.
   router under a platform test credential, in both auth modes. Shows the
   prediction, latency, model version and request id; "copy as curl" emits
   the *real* external call. These requests are logged as `source: test` and
-  attributed to you.
+  attributed to you. On a [private model](#private-models) it works for the
+  owner only.
 - **Sample code** — curl, Python and JavaScript generated from the signature,
   with an **External / In-cluster** toggle. In-cluster snippets use
   `$CATALYST_SERVING_TOKEN` and carry no key.
@@ -305,7 +358,10 @@ can act on them.
 - **Schema.** The `serving` schema is created at service startup;
   `model` was added to the `runtime_type` enum and `serving_token_id` to
   `compute_workspaces` by hand-applied migrations in
-  `docker/supabase/migrations/`.
+  `docker/supabase/migrations/`. The `access` and `owner_id` columns of
+  `serving.deployments` (private models) are added at service startup too;
+  `serving_private_models.sql` holds the same statements for applying them
+  ahead of a rollout.
 
 ### When something's wrong
 
@@ -315,6 +371,7 @@ can act on them.
 | Deploy goes Failed | `status_message` on the deployment carries compute's fault (`ImagePullBackOff`, crash, deadline) |
 | Promote aborted | Expected for a bad version — the old one is still serving; check the deploy history row |
 | `401` from the endpoint | Key revoked, wrong deployment's key, or missing `X-API-Key` |
+| `403` "this model is private" | The credential is valid but is not the owner's: see [Private models](#private-models). From an application, check that the application's owner is the model's owner |
 | `429` | Per-key rate limit; back off using `Retry-After` |
 | `503` | The deployment isn't healthy right now — check the model page. `Stopped`: promote a version to deploy it again |
 | No rows in the log | The writer drops rather than blocks; check the drop counter on the router |
