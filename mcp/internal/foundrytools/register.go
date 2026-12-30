@@ -12,6 +12,10 @@
 // There is no run_workload: Workloads are Runtimes and compute has no run
 // endpoint (contract §11.3).
 //
+// The task tools (CAT-393, tasks.go) deploy, test, share, update and delete
+// models and applications by project and name; their model half calls the
+// Model Serving control plane (Deps.Serving) with the same credential.
+//
 // Foundry Agents are out of scope by owner decision (2026-10-23): there is no
 // Reactions tool, agent Runtimes are hidden from every Runtime tool, and no
 // agent-only field (run state, token usage) is projected.
@@ -41,6 +45,14 @@ type Deps struct {
 	// MutationRate limits mutating calls per principal per minute; nil
 	// means unlimited (tests).
 	MutationRate *limits.WindowLimiter
+	// Serving calls the Model Serving control plane, for the model half of
+	// the task tools (CAT-393); nil means those tools answer that the server
+	// is not connected to it (MCP_FOUNDRY_SERVING_BASE_URL).
+	Serving *proxy.Client
+	// ServingPublicURL is where deployed models are reached from outside
+	// (https://serve.foundry.<domain>); get_deployment builds a model's url
+	// from it (MCP_FOUNDRY_SERVING_PUBLIC_URL).
+	ServingPublicURL string
 	// GitBaseURL is the Forgejo base create_runtime builds a Project's clone
 	// URL from (MCP_FOUNDRY_GIT_BASE_URL).
 	GitBaseURL string
@@ -79,6 +91,7 @@ func Register(server *mcp.Server, d Deps) []string {
 	registerListDeploys(r, d)
 	registerAppURL(r, d)
 	registerApplicationPicker(r, d)
+	registerGetDeployment(r, d)
 	if d.EnableMutations {
 		registerLifecycle(r, d)
 		registerCreate(r, d)
@@ -89,6 +102,7 @@ func Register(server *mcp.Server, d Deps) []string {
 		registerDeleteRuntime(r, d)
 		registerUpgradeRuntime(r, d)
 		registerUpdateRuntime(r, d)
+		registerTaskTools(r, d)
 	}
 	return slices.Clone(r.names)
 }

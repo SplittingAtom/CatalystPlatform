@@ -1,7 +1,8 @@
 # foundry-mcp — the Foundry MCP server (Go, mcp/cmd/foundry-mcp; Foundry MCP
 # spec). A second binary built from the same mcp/ module as the Catalyst MCP
 # server (k8s/system/mcp.yaml). It is a thin, stateless proxy over the Foundry
-# compute service (http://compute:8000): no secrets, no database, no
+# compute service (http://compute:8000) and, for the model task tools
+# (CAT-393), the Model Serving control plane (http://serving:8000): no secrets, no database, no
 # authorization of its own. Credentials are checked against the DATALAKE API's
 # /auth/introspect (api:8000, not compute), then forwarded to compute, whose
 # middleware decides every proxied call.
@@ -169,6 +170,16 @@ spec:
             # application Runtimes (compute's COMPUTE_APPS_BASE_DOMAIN).
             - name: MCP_FOUNDRY_APPS_BASE_DOMAIN
               value: "app.foundry.atom.splittingatom.io"
+            # Task tools (CAT-393): the model half (deploy_model, test_model,
+            # get_deployment kind=model, ...) calls the Model Serving control
+            # plane with the caller's credential, exactly as the rest calls
+            # compute. A host only. /readyz still checks compute alone.
+            - name: MCP_FOUNDRY_SERVING_BASE_URL
+              value: "http://serving:8000"
+            # The public base of model endpoints, for get_deployment's url
+            # (serving's SERVING_EXTERNAL_BASE).
+            - name: MCP_FOUNDRY_SERVING_PUBLIC_URL
+              value: "https://serve.foundry.atom.splittingatom.io"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

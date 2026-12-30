@@ -32,7 +32,8 @@ func TestFoundryDefaults(t *testing.T) {
 		t.Errorf("ProxyTimeout = %v, want 120s", cfg.ProxyTimeout)
 	}
 	want := Foundry{EnableMutations: true, MutationConcurrency: 2, MutationRatePerMinute: 10, LogTailLines: 500, LogMaxBytes: 262144,
-		GitBaseURL: "https://git.atom.splittingatom.io", AppsBaseDomain: "app.foundry.atom.splittingatom.io", WorkspaceNSPrefix: "catalyst-ws-"}
+		GitBaseURL: "https://git.atom.splittingatom.io", AppsBaseDomain: "app.foundry.atom.splittingatom.io", WorkspaceNSPrefix: "catalyst-ws-",
+		ServingBaseURL: "http://serving:8000", ServingPublicURL: "https://serve.foundry.atom.splittingatom.io"}
 	if cfg.Foundry != want {
 		t.Errorf("Foundry = %+v, want %+v", cfg.Foundry, want)
 	}
@@ -68,12 +69,15 @@ func TestFoundryOverrides(t *testing.T) {
 		"MCP_FOUNDRY_LOG_TAIL_LINES":           "100",
 		"MCP_FOUNDRY_LOG_MAX_BYTES":            "1024",
 		"MCP_FOUNDRY_GIT_BASE_URL":             "https://forge.example:8443/",
+		"MCP_FOUNDRY_SERVING_BASE_URL":         "http://serving.catalyst.svc:8000/",
+		"MCP_FOUNDRY_SERVING_PUBLIC_URL":       " https://serve.example ",
 	})
 	if cfg.Port != 9100 || cfg.ProxyTimeout != 45*time.Second {
 		t.Errorf("port/timeout = %d %v", cfg.Port, cfg.ProxyTimeout)
 	}
 	want := Foundry{EnableMutations: false, MutationConcurrency: 3, MutationRatePerMinute: 20, LogTailLines: 100, LogMaxBytes: 1024,
-		GitBaseURL: "https://forge.example:8443", AppsBaseDomain: "app.foundry.atom.splittingatom.io", WorkspaceNSPrefix: "catalyst-ws-"}
+		GitBaseURL: "https://forge.example:8443", AppsBaseDomain: "app.foundry.atom.splittingatom.io", WorkspaceNSPrefix: "catalyst-ws-",
+		ServingBaseURL: "http://serving.catalyst.svc:8000", ServingPublicURL: "https://serve.example"}
 	if cfg.Foundry != want {
 		t.Errorf("Foundry = %+v, want %+v", cfg.Foundry, want)
 	}
@@ -104,6 +108,12 @@ func TestFoundryRejectsInvalid(t *testing.T) {
 		"git base bare ?":    {"MCP_FOUNDRY_GIT_BASE_URL": "https://git.example/?"},
 		"git base fragment":  {"MCP_FOUNDRY_GIT_BASE_URL": "https://git.example/#x"},
 		"git base no host":   {"MCP_FOUNDRY_GIT_BASE_URL": "https:///acme"},
+		"serving relative":   {"MCP_FOUNDRY_SERVING_BASE_URL": "serving:8000"},
+		"serving path":       {"MCP_FOUNDRY_SERVING_BASE_URL": "http://serving:8000/internal"},
+		"serving userinfo":   {"MCP_FOUNDRY_SERVING_BASE_URL": "http://u:p@serving:8000"},
+		"serving ftp":        {"MCP_FOUNDRY_SERVING_BASE_URL": "ftp://serving"},
+		"public http":        {"MCP_FOUNDRY_SERVING_PUBLIC_URL": "http://serve.example"},
+		"public path":        {"MCP_FOUNDRY_SERVING_PUBLIC_URL": "https://serve.example/x"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -109,7 +109,12 @@ func sessionWith(t *testing.T, f *fakeCompute, d Deps) *mcp.ClientSession {
 		MaxResponseBytes: 1 << 20, Logger: logger, UserAgent: "t"})
 	server := mcp.NewServer(&mcp.Implementation{Name: "foundry", Version: "test"}, nil)
 	guard.Install(server, logger)
-	d.Proxy = client
+	// The fake plays both upstreams: compute's routes and Model Serving's
+	// (/workspaces/...) do not overlap.
+	d.Proxy, d.Serving = client, client
+	if d.ServingPublicURL == "" {
+		d.ServingPublicURL = "https://serve.example"
+	}
 	Register(server, d)
 	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true}))

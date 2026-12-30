@@ -98,7 +98,17 @@ func buildHandler(cfg config.Config, logger *slog.Logger, registry *prometheus.R
 			Logger:           logger,
 			UserAgent:        serviceName + "/" + version,
 		}),
-		MutationSlots: limits.NewQuerySlots(cfg.Foundry.MutationConcurrency, cfg.Limits.QueryWait),
+		// The Model Serving control plane, for the model half of the task
+		// tools (CAT-393). Same credential, same limits, its own address.
+		Serving: proxy.New(proxy.Options{
+			BaseURL:          cfg.Foundry.ServingBaseURL,
+			Timeout:          cfg.ProxyTimeout,
+			MaxResponseBytes: cfg.MaxResponseBytes,
+			Logger:           logger,
+			UserAgent:        serviceName + "/" + version,
+		}),
+		ServingPublicURL: cfg.Foundry.ServingPublicURL,
+		MutationSlots:    limits.NewQuerySlots(cfg.Foundry.MutationConcurrency, cfg.Limits.QueryWait),
 		MutationRate: limits.NewWindowLimiter(cfg.Foundry.MutationRatePerMinute, time.Minute,
 			cfg.Limits.RatePrincipals, time.Now),
 		EnableMutations: cfg.Foundry.EnableMutations,
