@@ -292,7 +292,32 @@ func TestDeployAppUpdatesAPrivateApplication(t *testing.T) {
 		if out.Operation.ID != deployID || out.Operation.Done || out.State != stateDeploying {
 			t.Fatalf("out %+v op %+v", out, out.Operation)
 		}
-		mustContain(t, out.Next, "operation_id="+deployID)
+		mustContain(t, out.Next, "operation_id="+deployID, "keeps serving")
+	}
+}
+
+// CAT-415: an application whose first start failed takes the fix like any
+// other deploy; nothing is deleted, created or started on the way.
+func TestDeployAppFixesAFailedFirstStart(t *testing.T) {
+	f := newFakeCompute(t)
+	appList(t, f, taskAppRow("private", "error"))
+	f.reply("/runtimes/"+idB+"/deploys", 200, `{"deploys":[],"latest":null}`)
+	f.reply("/runtimes/"+idB+"/deploy", 202, `{"deploy_id":"`+deployID+`","kind":"deploy","status":"queued","step":"queued","done":false}`)
+	s := taskSession(t, f)
+	res, err := call(t, s, "get_deployment", appTarget)
+	out := deployment(t, res, err)
+	if out.State != stateFailed || out.Operation.Action != "create" || out.Operation.Status != "failed" {
+		t.Fatalf("out %+v op %+v", out, out.Operation)
+	}
+	mustContain(t, out.Next, "push the fix", "deploy_app again")
+	res, err = call(t, s, "deploy_app", map[string]any{"workspace_ref": "acme", "project_ref": "site", "name": "web"})
+	out = deployment(t, res, err)
+	posts := changesOf(f)
+	if len(posts) != 1 || posts[0].Path != "/runtimes/"+idB+"/deploy" || out.Operation.ID != deployID {
+		t.Fatalf("changes = %+v, out %+v", posts, out)
+	}
+	if strings.Contains(out.Next, "keeps serving") {
+		t.Fatalf("nothing is serving, yet next says so: %s", out.Next)
 	}
 }
 
@@ -752,6 +777,34 @@ func TestGetDeploymentOfAnAppSomeoneElseOwns(t *testing.T) {
 		t.Fatalf("out %+v op %+v", out, out.Operation)
 	}
 	mustContain(t, out.AccessMeaning, "members of workspace acme")
+}
+
+// A shared target is updated with release_update; it has been shared already.
+func TestGetDeploymentOfASharedTargetNamesReleaseUpdate(t *testing.T) {
+	f := newFakeCompute(t)
+	f.reply(modelRoute, 200, modelJSON("workspace", "api_key", "healthy"))
+	f.reply(modelRoute+"/registrations", 200, `{"registrations":[`+registrationJSON("healthy", "", "")+`]}`)
+	f.reply(modelRoute+"/deployment/history", 200, `{"history":[]}`)
+	appList(t, f, taskAppRow("workspace", "ready"))
+	f.reply("/runtimes/"+idB+"/deploys", 200, `{"deploys":[],"latest":null}`)
+	for _, args := range []map[string]any{modelTarget, appTarget} {
+		res, err := call(t, session(t, f), "get_deployment", args)
+		out := deployment(t, res, err)
+		mustContain(t, out.Next, "release_update")
+		if !out.Shared || strings.Contains(out.Next, "share_deployment") {
+			t.Fatalf("out %+v", out)
+		}
+	}
+}
+
+// A deploy to a stopped application fails; pushing a fix is not what it needs.
+func TestGetDeploymentOfAStoppedAppSaysToStartIt(t *testing.T) {
+	f := newFakeCompute(t)
+	appList(t, f, taskAppRow("private", "stopped"))
+	f.reply("/runtimes/"+idB+"/deploys", 200, `{"deploys":[],"latest":{"deploy_id":"`+deployID+`","kind":"deploy","status":"failed","step":"fetch","done":true,"reason":"the application is not running. Start it, then deploy again"}}`)
+	res, err := call(t, session(t, f), "get_deployment", appTarget)
+	out := deployment(t, res, err)
+	mustContain(t, out.Next, "start_runtime", "runtime_id "+idB, "deploy_app")
 }
 
 func TestTwoApplicationsWithOneNameAreNotGuessed(t *testing.T) {

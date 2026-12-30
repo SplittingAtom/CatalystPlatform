@@ -152,7 +152,11 @@ async def test_start_check_waits_for_the_pod_this_deploy_created():
     pod = FakePod()
     seen = []
 
+    up = await pod.read_workspace_pod("ns", "ws-abc")
+
     async def read_pod(namespace, slug):
+        if pod.restart_stamp is None:
+            return up                                # before the deploy's restart
         seen.append(1)
         stamp = pod.restart_stamp if len(seen) > 2 else "an-earlier-restart"
         from types import SimpleNamespace
@@ -317,7 +321,7 @@ async def test_wait_keeps_the_409s_callers_already_handle():
             await _do_deploy(RUNTIME_ID, "main", user(), wait=True)
         await settle()
     assert (nogit.value.status_code, nogit.value.detail) == (409, "no git repo in this app")
-    assert (stopped.value.status_code, stopped.value.detail) == (409, "Workspace pod is not running")
+    assert (stopped.value.status_code, stopped.value.detail) == (409, app_deploys.NOT_RUNNING)
 
 
 async def test_wait_that_runs_out_answers_202_with_the_id():
