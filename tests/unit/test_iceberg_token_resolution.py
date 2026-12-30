@@ -1,5 +1,6 @@
 """CAT-254: Iceberg OAuth shim tokens resolve to their service account."""
 
+from datetime import datetime, timedelta, timezone
 import asyncio
 import time
 from unittest.mock import MagicMock, patch
@@ -140,8 +141,12 @@ class TestRepositoryLookup:
         assert repo.get_service_account_user(ACCOUNT, key_prefix="sk_live_abcd1234") is None
         assert repo.get_service_account_user(ACCOUNT, key_prefix="sk_live_NEWKEY99") is not None
 
+    def test_an_account_that_has_not_expired_resolves(self):
+        future = datetime.now(timezone.utc) + timedelta(hours=1)
+        assert self._repo(self._account(expires_at=future)).get_service_account_user(ACCOUNT) is not None
+
     def test_inactive_expired_and_missing_are_none(self):
         assert self._repo(self._account(active=False)).get_service_account_user(ACCOUNT) is None
-        past = __import__("datetime").datetime(2000, 1, 1)
+        past = datetime.now(timezone.utc) - timedelta(days=1)  # Postgres returns aware times
         assert self._repo(self._account(expires_at=past)).get_service_account_user(ACCOUNT) is None
         assert self._repo(None).get_service_account_user(ACCOUNT) is None
