@@ -14,7 +14,7 @@ HOST=${COMPUTE1_SSH:-claude@compute1.atom.splittingatom.io}
 DIR=$(cd "$(dirname "$0")" && pwd)
 SUFFIX=${E2E_SUFFIX:-$(date -u +%d%H%M%S)}
 EMAIL=${FOUNDRY_LOGIN_EMAIL:-claude@splittingatom.com}
-PASSWORD=${FOUNDRY_LOGIN_PASSWORD:-catalyst123}
+PASSWORD=${FOUNDRY_LOGIN_PASSWORD:-${CATALYST_TEST_PASSWORD:?set FOUNDRY_LOGIN_PASSWORD or CATALYST_TEST_PASSWORD}}
 KEEP=${E2E_KEEP:-0}
 OUT=${E2E_OUT:-/tmp/foundry-e2e-deploy-$SUFFIX.log}
 

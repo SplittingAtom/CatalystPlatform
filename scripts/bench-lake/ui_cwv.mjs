@@ -21,7 +21,8 @@ import { dirname } from 'node:path';
 
 const UI = process.env.UI || 'https://catalyst.atom.splittingatom.io';
 const EMAIL = process.env.BENCH_EMAIL || 'claude@splittingatom.com';
-const PASSWORD = process.env.BENCH_PASSWORD || 'catalyst123';
+const PASSWORD = process.env.BENCH_PASSWORD || process.env.CATALYST_TEST_PASSWORD;
+if (!PASSWORD) throw new Error('set BENCH_PASSWORD or CATALYST_TEST_PASSWORD');
 const OUT = process.env.CWV_OUT || 'docs/perf-lake/results/cycle-0/ui-cwv';
 const SETTLE_MS = parseInt(process.env.CWV_SETTLE_MS || '4500', 10);
 

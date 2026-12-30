@@ -3,7 +3,7 @@
 
 Each user gets:
 - Email: t-<slug>@splittingatom.com
-- Password: catalyst123
+- Password: $TEST_USERS_PASSWORD
 - Membership in their respective group
 
 Users are created in both:
@@ -31,7 +31,10 @@ GOTRUE_URL = os.getenv("SUPABASE_URL", "http://192.168.1.18:9999")
 SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
 ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
 API_URL = "http://192.168.1.18:8000"
-PASSWORD = "catalyst123"
+PASSWORD = os.getenv("TEST_USERS_PASSWORD", "")
+ADMIN_PASSWORD = os.getenv("CATALYST_ADMIN_PASSWORD", "")
+if not PASSWORD or not ADMIN_PASSWORD:
+    sys.exit("Set TEST_USERS_PASSWORD and CATALYST_ADMIN_PASSWORD")
 
 # Group definitions from 05-gbac-seed-groups.sql
 TEST_USERS = [
@@ -131,7 +134,7 @@ def get_admin_token(client: httpx.Client) -> str | None:
         f"{API_URL}/auth/login",
         json={
             "email": "admin@splittingatom.com",
-            "password": "Catalyst123",
+            "password": ADMIN_PASSWORD,
         },
         timeout=10.0,
     )
@@ -248,7 +251,7 @@ def main():
         print(f"Results: {created} created, {skipped} skipped, {failed} failed")
         print("=" * 60)
         print()
-        print("All test users use password: catalyst123")
+        print("All test users use the password in TEST_USERS_PASSWORD")
         print("Email prefix 't-' indicates test accounts.")
 
 

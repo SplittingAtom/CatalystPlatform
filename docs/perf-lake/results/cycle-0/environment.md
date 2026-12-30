@@ -4,7 +4,7 @@ Recorded @ perf/lake-cycle-0, cold start 2026-07-23.
 ## Platform reachability
 - API healthy via public ingress: `https://catalyst-api.atom.splittingatom.io/health` → app_db, catalog_db, valkey all healthy (valkey 7.2.4).
 - **Auth enforcement is ON**: `/config/v2/flags/auth_enabled`, `/v1/catalyst/namespaces`, `/health/build` all return `{"detail":"Not authenticated"}` unauthenticated. → We measure with enforcement ON (per §4.8).
-- Login works: `POST /auth/login {email,password}` for `claude@splittingatom.com` / `catalyst123` returns a JWT `access_token`. Use `Authorization: Bearer <jwt>` for load tests.
+- Login works: `POST /auth/login {email,password}` for `claude@splittingatom.com` (password not recorded) returns a JWT `access_token`. Use `Authorization: Bearer <jwt>` for load tests.
 - RUST_FLIGHT_ENABLED defaults `true` (config/settings.py:402). Flight URL via `RustFlightConfig.flight_url` (settings.py:420). DataFusion engine reachable at `https://catalyst-flight.atom.splittingatom.io` (HTTP) + gRPC :8816 in-cluster.
 
 ## Local tooling (harness host = this macOS machine)

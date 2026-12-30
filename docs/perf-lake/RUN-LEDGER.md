@@ -71,7 +71,7 @@ Component results (results/cycle-0/): engine-tpch.md (+ -df.json/.md, -duckdb-oo
 - DuckDB engine  = `POST https://catalyst-api.atom.splittingatom.io/query/sql`  {"sql":...} + Bearer JWT. Rate-limited 20/min/user.
 - DataFusion eng = `POST https://catalyst-flight.atom.splittingatom.io/query`   {"sql":...} + Bearer JWT. Separate service (rust), likely NOT rate-limited. Also `/explain`, `/cache/status`.
 - gRPC Flight over :443 is NOT routed by Traefik (404) — use the HTTP /query path.
-- Auth: `POST /auth/login {email,password}` → {access_token}. claude@splittingatom.com / catalyst123.
+- Auth: `POST /auth/login {email,password}` → {access_token}. claude@splittingatom.com / `$CATALYST_TEST_PASSWORD`.
 
 ## Cycle log
 - Cycle 0 baseline: **DONE @ e92f766**. All 5 workstreams measured + frozen. baseline.md + contract.md + bottlenecks.md written. Findings C0-F1..F5 + q6-bug (all in Hadron memories). Incident (api CrashLoop from DuckDB OOM storm) recovered + runbooked.

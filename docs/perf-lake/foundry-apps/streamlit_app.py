@@ -11,7 +11,7 @@ Run locally against the live cluster:
     export CATALYST_TOKEN=$(curl -s -X POST \
       https://catalyst-api.atom.splittingatom.io/auth/login \
       -H 'Content-Type: application/json' \
-      -d '{"email":"claude@splittingatom.com","password":"catalyst123"}' | jq -r .access_token)
+      -d '{"email":"claude@splittingatom.com","password":"'"$CATALYST_TEST_PASSWORD"'"}' | jq -r .access_token)
     streamlit run streamlit_app.py
 
 In Foundry: deploy as a Streamlit Runtime; the platform injects project

@@ -13,7 +13,7 @@ const SUPABASE_SERVICE_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoic3VwYWJhc2UiLCJpYXQiOjE3Njg4ODg2OTEsImV4cCI6MjA4NDI0ODY5MX0.u-wZQ9zhtnbRuBvSVihD5c4pLTo2DRTZuxtoCOXmNCY'
 
 const ANALYST_EMAIL = 'analyst@splittingatom.com'
-const ANALYST_PASSWORD = 'catalyst123'
+const ANALYST_PASSWORD = process.env.TEST_USERS_PASSWORD ?? ''
 const TIMESTAMP = Date.now()
 const TABLE_NAME = `analyst_test1_${TIMESTAMP}`
 const CSV_PATH = '/tmp/analyst_test_sales.csv'
@@ -92,7 +92,7 @@ async function syncAndGrantAdmin(
 
   // Grant super_admin via claude account (which already has super_admin)
   const claudeLogin = await request.post(`${API_URL}/auth/login`, {
-    data: { email: 'claude@splittingatom.com', password: 'catalyst123' },
+    data: { email: 'claude@splittingatom.com', password: process.env.CATALYST_TEST_PASSWORD ?? '' },
   })
   if (!claudeLogin.ok()) {
     throw new Error('Failed to login as claude for admin grant')

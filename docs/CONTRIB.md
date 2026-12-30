@@ -109,11 +109,11 @@ Open http://192.168.1.18:3000 in a browser.
 
 For development and automated testing:
 - **Email:** `claude@splittingatom.com`
-- **Password:** `catalyst123`
+- **Password:** `CATALYST_TEST_PASSWORD` in your environment; never in the repo
 
 ### Admin Account
 - **Email:** `admin@splittingatom.com`
-- **Password:** `Catalyst123`
+- **Password:** held by the owner; never in the repo
 
 ---
 

@@ -4,10 +4,11 @@
 #   ac-2 an un-allow-listed write is denied and logged; the run status reflects it
 #   ac-3 a Reaction can reference an agent_definitions id as its template
 set -u
+: "${CATALYST_ADMIN_PASSWORD:?set CATALYST_ADMIN_PASSWORD}"
 WS=foundry-demo
 K="sudo kubectl exec -n catalyst deploy/api --"
 SQL() { sudo kubectl exec -n catalyst supabase-db-0 -- psql -U supabase -d supabase -At -c "set search_path=compute,public; $1" | tail -n +2; }
-ADM=$(curl -s -X POST https://catalyst-api.atom.splittingatom.io/auth/login -H 'Content-Type: application/json' -d '{"email":"admin@splittingatom.com","password":"Catalyst123"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+ADM=$(curl -s -X POST https://catalyst-api.atom.splittingatom.io/auth/login -H 'Content-Type: application/json' -d '{"email":"admin@splittingatom.com","password":"'"$CATALYST_ADMIN_PASSWORD"'"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
 C() { $K curl -s -H "Authorization: Bearer $ADM" -H 'Content-Type: application/json' "$@" </dev/null; }
 DEF=$(C "http://compute:8000/agents/definitions?workspace_ref=$WS" | python3 -c 'import json,sys; ds=json.load(sys.stdin)["definitions"]; print(next(d["id"] for d in ds if d["scope"]=="gallery" and d["slug"]=="lake-analyst"))')
 echo "gallery definition lake-analyst: $DEF"

@@ -10,6 +10,7 @@ The snapshot IDs are preserved as strings to avoid JavaScript integer
 precision issues (64-bit integers exceed Number.MAX_SAFE_INTEGER).
 """
 
+import os
 import re
 from playwright.sync_api import Page, expect
 
@@ -17,7 +18,7 @@ from playwright.sync_api import Page, expect
 # Test configuration
 BASE_URL = "http://192.168.1.18:3000"
 TEST_EMAIL = "claude@splittingatom.com"
-TEST_PASSWORD = "catalyst123"
+TEST_PASSWORD = os.environ.get("CATALYST_TEST_PASSWORD", "")
 
 # Table with multiple snapshots for time travel testing
 TEST_CATALOG = "test"

@@ -63,10 +63,12 @@ These were already installed before the Catalyst migration:
 
 ## Accounts
 
-| Account | Email | Password | Role |
-|---------|-------|----------|------|
-| Admin | admin@splittingatom.com | Catalyst123 | super_admin |
-| Test | claude@splittingatom.com | catalyst123 | user |
+| Account | Email | Role |
+|---------|-------|------|
+| Admin | admin@splittingatom.com | super_admin |
+| Test | claude@splittingatom.com | user |
+
+Passwords are not in the repo, which is public.
 
 ## Key Decisions
 

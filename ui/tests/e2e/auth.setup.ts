@@ -21,7 +21,7 @@ setup('authenticate', async ({ page }) => {
 
   await emailInput.waitFor({ state: 'visible', timeout: 10000 })
   await emailInput.fill('claude@splittingatom.com')
-  await passwordInput.fill('catalyst123')
+  await passwordInput.fill(process.env.CATALYST_TEST_PASSWORD ?? '')
 
   // Submit the form
   await page.locator('button[type="submit"]').click()

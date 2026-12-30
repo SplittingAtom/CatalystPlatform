@@ -119,7 +119,7 @@ test.describe('Page Error Audit', () => {
       const emailInput = page.locator('input[type="email"]')
       await emailInput.waitFor({ state: 'visible', timeout: 10000 })
       await emailInput.fill('claude@splittingatom.com')
-      await page.locator('input[type="password"]').fill('catalyst123')
+      await page.locator('input[type="password"]').fill(process.env.CATALYST_TEST_PASSWORD ?? '')
       await page.locator('button[type="submit"]').click()
       await page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 15000 })
       console.log('Login successful')

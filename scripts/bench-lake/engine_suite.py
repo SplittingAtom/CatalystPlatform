@@ -170,8 +170,10 @@ def main() -> int:
     ap.add_argument("--api", default=os.environ.get("API", "https://catalyst-api.atom.splittingatom.io"))
     ap.add_argument("--flight", default=os.environ.get("FLIGHT_HTTP", "https://catalyst-flight.atom.splittingatom.io"))
     ap.add_argument("--email", default=os.environ.get("BENCH_EMAIL", "claude@splittingatom.com"))
-    ap.add_argument("--password", default=os.environ.get("BENCH_PASSWORD", "catalyst123"))
+    ap.add_argument("--password", default=os.environ.get("BENCH_PASSWORD") or os.environ.get("CATALYST_TEST_PASSWORD"))
     args = ap.parse_args()
+    if not args.password:
+        ap.error("set BENCH_PASSWORD or CATALYST_TEST_PASSWORD, or pass --password")
 
     with open(args.suite) as f:
         suite = json.load(f)

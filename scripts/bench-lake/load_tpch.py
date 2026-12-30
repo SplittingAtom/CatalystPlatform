@@ -213,9 +213,11 @@ def main() -> int:
                     help="comma list; default all in load order")
     ap.add_argument("--api", default=os.environ.get("API", "https://catalyst-api.atom.splittingatom.io"))
     ap.add_argument("--email", default=os.environ.get("BENCH_EMAIL", "claude@splittingatom.com"))
-    ap.add_argument("--password", default=os.environ.get("BENCH_PASSWORD", "catalyst123"))
+    ap.add_argument("--password", default=os.environ.get("BENCH_PASSWORD") or os.environ.get("CATALYST_TEST_PASSWORD"))
     ap.add_argument("--out", default=None, help="optional manifest JSON path")
     args = ap.parse_args()
+    if not args.password:
+        ap.error("set BENCH_PASSWORD or CATALYST_TEST_PASSWORD, or pass --password")
 
     sf_dir = os.path.expanduser(args.sf_dir)
     tables = [t.strip() for t in args.tables.split(",") if t.strip()]

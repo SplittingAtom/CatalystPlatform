@@ -383,12 +383,17 @@ Local UI: http://localhost:3000 — Local API: http://localhost:8000
 
 ### Accounts
 
-| Account | Email | Password | Role |
-|---------|-------|----------|------|
-| Admin | admin@splittingatom.com | Catalyst123 | super_admin |
-| AI Test | claude@splittingatom.com | catalyst123 | user |
+| Account | Email | Role |
+|---------|-------|------|
+| Admin | admin@splittingatom.com | super_admin |
+| AI Test | claude@splittingatom.com | user |
 
 The `claude@splittingatom.com` account is for AI/automated testing only.
+
+**Passwords are never written in this repo, which is public.** The test account's password is
+`CATALYST_TEST_PASSWORD` in the factory vault's `Secrets/catalyst.env`; load it with
+`set -a; . <vault>/Secrets/catalyst.env; set +a`. Scripts and tests read it from the environment.
+The admin password is held by the owner only: ask, do not guess, since failed sign-ins lock the account.
 
 ## Technology Stack
 

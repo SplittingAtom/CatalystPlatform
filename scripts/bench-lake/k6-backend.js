@@ -9,7 +9,7 @@
 //
 // Run:
 //   API=https://catalyst-api.atom.splittingatom.io \
-//   BENCH_EMAIL=claude@splittingatom.com BENCH_PASSWORD=catalyst123 \
+//   BENCH_EMAIL=claude@splittingatom.com BENCH_PASSWORD="$CATALYST_TEST_PASSWORD" \
 //   k6 run --summary-export docs/perf-lake/results/cycle-0/k6-backend.json \
 //     scripts/bench-lake/k6-backend.js
 //
@@ -23,7 +23,8 @@ import { Rate, Trend } from 'k6/metrics';
 
 const API = __ENV.API || 'https://catalyst-api.atom.splittingatom.io';
 const EMAIL = __ENV.BENCH_EMAIL || 'claude@splittingatom.com';
-const PASSWORD = __ENV.BENCH_PASSWORD || 'catalyst123';
+const PASSWORD = __ENV.BENCH_PASSWORD || __ENV.CATALYST_TEST_PASSWORD;
+if (!PASSWORD) throw new Error('set BENCH_PASSWORD or CATALYST_TEST_PASSWORD');
 const VUS = parseInt(__ENV.BENCH_VUS || '15', 10);
 const DURATION = __ENV.BENCH_DURATION || '60s';
 
