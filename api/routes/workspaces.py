@@ -27,7 +27,6 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from api.middleware.auth import get_current_user
 from config.settings import get_app_db_uri
-from core.compute.agent_freeze import refuse_if_frozen
 from core.compute.config import get_compute_settings
 from core.compute.k8s_client import get_k8s_client
 from core.event_publishers import publish_runtime_event
@@ -575,11 +574,13 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
     the public route never accepts it (a caller could otherwise boot a pod holding another
     Workspace's sealed service-account key) and the reserved headless pod name is refused from
     the public path so nobody can squat the Workspace's shared headless pod."""
-    from core.compute.agent_headless import is_headless_pod_name
     if getattr(payload.type, "value", payload.type) == "agent":
+        # Imported here only: no other Runtime type depends on the agent code (CAT-388).
+        from core.compute.agent_freeze import refuse_if_frozen
+        from core.compute.agent_headless import is_headless_pod_name
         refuse_if_frozen()
-    if headless_service_account_id is None and is_headless_pod_name(payload.name):
-        raise HTTPException(status_code=400, detail="that Runtime name is reserved for Workspace headless agents")
+        if headless_service_account_id is None and is_headless_pod_name(payload.name):
+            raise HTTPException(status_code=400, detail="that Runtime name is reserved for Workspace headless agents")
     _require_module_edit(user)
     # Workspace/Project scope is authority (secrets + serving token are injected), so gate it
     # before any quota read or provisioning. The in-process headless path is exempt: the agent

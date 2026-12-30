@@ -4,9 +4,9 @@
 > Foundry; agents run in Kaiju. A Reaction whose runtime is `opencode-agent` no longer dispatches.
 > Reactions themselves are retired by CAT-401; this page is kept until then.
 
-**Status:** Frozen since CAT-385, being retired. New agents, sessions, runs, definitions and Reactions are
-refused (HTTP 410) and no Reaction fires; existing sessions and definitions can be read. Use Kaiju to build and
-run agents. `COMPUTE_AGENTS_FROZEN=0` on the `compute` deployment lifts the freeze.
+**Status:** Frozen since CAT-385, being retired. New agents, runs and Reactions are refused (HTTP 410) and no
+Reaction fires. Conversational agents, with their sessions, definitions, skills, memory and MCP connections, were
+removed by CAT-388. Use Kaiju to build and run agents. `COMPUTE_AGENTS_FROZEN=0` on the `compute` deployment lifts the freeze.
 **Spec:** WS `0caa3c5e`
 **Last updated:** 2026-07-22
 
@@ -57,7 +57,7 @@ run) and the **lifecycle** (run-to-completion + wall-clock timeout).
 | Spawned…                         | Execution                                   | Reached by |
 |----------------------------------|---------------------------------------------|------------|
 | **with** an `agent_prompt`       | **batch** — opencode runs the prompt as a k8s **Job**, then terminates | nothing calls in; it acts outward |
-| **without** an `agent_prompt`    | the v1.4 **persistent protocol** agent (`/invoke`,`/chat`,`/runs`) | the invocation choke point |
+| **without** an `agent_prompt`    | the Workspace's shared headless pod (`catalyst-agent-pi`), which runs a published agent definition | `POST /agents/definitions/{id}/invoke`, or a Reaction that names the definition |
 
 This page is about the **batch** flavour (the Reaction substrate). The presence
 of `agent_prompt` on a `type: agent` create is the whole discriminator.

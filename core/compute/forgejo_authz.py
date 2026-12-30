@@ -56,7 +56,10 @@ CLONE_TOKEN_SCOPES = ["read:repository"]
 # Commit pushes, revoked right after; the same stamp lets leftovers be pruned.
 PUSH_TOKEN_PREFIX = "catalyst-push-"
 PUSH_TOKEN_SCOPES = ["write:repository"]
-_MANAGED_TOKEN_PREFIXES = (CLONE_TOKEN_PREFIX, PUSH_TOKEN_PREFIX)
+# Per-deploy fetch tokens (CAT-417): minted right before a deploy's git fetch,
+# revoked right after.
+DEPLOY_TOKEN_PREFIX = "catalyst-deploy-"
+_MANAGED_TOKEN_PREFIXES = (CLONE_TOKEN_PREFIX, PUSH_TOKEN_PREFIX, DEPLOY_TOKEN_PREFIX)
 _STAMP_FMT = "%Y%m%d%H%M%S"
 _STAMP_LEN = 14
 # PAIRED with services/workspaces/app/routes/identity.py create_workspace /
@@ -358,7 +361,7 @@ class ForgejoAuthz:
 
     async def prune_clone_tokens(self, username: str, max_age: timedelta,
                                  now: Optional[datetime] = None) -> int:
-        """Delete ``username``'s ``catalyst-clone-*`` / ``catalyst-push-*`` tokens older than ``max_age``."""
+        """Delete ``username``'s clone, push and deploy tokens older than ``max_age``."""
         if not (self.basic_enabled and username):
             return 0
         status, body = await self._request("GET", f"/users/{username}/tokens", basic=True)
@@ -388,7 +391,7 @@ def _same_identity(user: dict, email: str) -> bool:
 
 
 def _clone_token_issued(name: Any, cutoff: datetime) -> bool:
-    """True iff ``name`` is a compute-managed (clone or push) token whose stamp
+    """True iff ``name`` is a compute-managed (clone, push or deploy) token whose stamp
     is before ``cutoff``."""
     name = str(name or "")
     prefix = next((p for p in _MANAGED_TOKEN_PREFIXES if name.startswith(p)), None)

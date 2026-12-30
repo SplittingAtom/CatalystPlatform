@@ -133,7 +133,7 @@ def test_all_live_builtin_slugs_have_shipped_dockerfiles():
     """Every builtin slug seeded in the DB must resolve to a real file in
     docker/compute-runtimes/ (via SLUG_TO_DIR where the names differ)."""
     live_slugs = [
-        "code-server", "foundry-agent", "jupyterlab", "marimo",
+        "code-server", "jupyterlab", "marimo",
         "python-app", "node-app", "catalyst-mlserver",
         "catalyst-agent-pi",
     ]

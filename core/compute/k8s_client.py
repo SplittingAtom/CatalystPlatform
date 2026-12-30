@@ -1498,11 +1498,12 @@ class K8sClient:
             if e.status != 404:
                 raise
 
-    async def exec_in_deploy_pod(self, namespace: str, slug: str, command: list[str]) -> str:
+    async def exec_in_deploy_pod(self, namespace: str, slug: str, command: list[str],
+                                 stdin: Optional[str] = None) -> str:
         """:meth:`exec_in_workspace`, in the deploy pod."""
         await self.load()
         return await self._exec(
-            namespace, names.workspace_deploy_pod_name(slug), command, "workspace")
+            namespace, names.workspace_deploy_pod_name(slug), command, "workspace", stdin)
 
     async def set_workspace_image(self, namespace: str, slug: str, image: str) -> None:
         """Roll the workspace container to a new image (Container version bump,
@@ -2023,8 +2024,13 @@ class K8sClient:
 
     async def exec_in_workspace(
         self, namespace: str, slug: str, command: list[str], container: str = "workspace",
+        stdin: Optional[str] = None,
     ) -> str:
         """Run a command in the workspace pod via ``exec`` API.
+
+        ``stdin`` is for a secret: a command is visible in the process list and
+        in the API server's request log, what it reads from stdin is not. It
+        stays open afterwards, so the command must not read until end of file.
 
         Uses ``kubernetes_asyncio.stream.WsApiClient`` because the default
         ApiClient doesn't handle the websocket upgrade. Returns combined
@@ -2042,12 +2048,25 @@ class K8sClient:
         )
         if target is None:
             raise RuntimeError("Workspace pod is not running")
-        return await self._exec(namespace, target.metadata.name, command, container)
+        return await self._exec(namespace, target.metadata.name, command, container, stdin)
 
-    async def _exec(self, namespace: str, pod: str, command: list[str], container: str) -> str:
+    async def _exec(self, namespace: str, pod: str, command: list[str], container: str,
+                    stdin: Optional[str] = None) -> str:
         ws_client = WsApiClient()
         try:
             core = k8s.CoreV1Api(ws_client)
+            if stdin is not None:
+                ws_cm = await core.connect_get_namespaced_pod_exec(
+                    name=pod, namespace=namespace, command=command, container=container,
+                    stderr=True, stdin=True, stdout=True, tty=False, _preload_content=False)
+                out = b""
+                async with ws_cm as ws:
+                    await ws.send_bytes(b"\x00" + stdin.encode())
+                    async for msg in ws:
+                        # The first byte is the channel: 1 stdout, 2 stderr.
+                        if isinstance(msg.data, bytes) and msg.data[:1] in (b"\x01", b"\x02"):
+                            out += msg.data[1:]
+                return out.decode("utf-8", "replace")
             return await core.connect_get_namespaced_pod_exec(
                 name=pod,
                 namespace=namespace,

@@ -15,7 +15,7 @@ from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
 from core.compute import agent_headless as hl
 from core.compute import env_crypto
-from models.agents import AgentDefinition, AgentServiceAccount, DefinitionScope
+from models.agents import AgentDefinition, AgentServiceAccount, DefinitionScope, ToolRule
 from models.compute import RuntimeType, WorkspaceStatus
 from services.compute import agent_headless as routes
 
@@ -69,6 +69,7 @@ class _Record:
         row = AgentServiceAccount(workspace_ref=workspace_ref, service_account_id=service_account_id, api_key_enc=api_key_enc, created_by=created_by, created_at=NOW)
         self.sas[workspace_ref] = row; return row
     def list_rules(self, scope): return list(self.rules)
+    def stored_default_model(self, user_id, workspace_ref): return None
 
 
 VIEWER_ROLE = uuid4()
@@ -125,13 +126,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(routes, "_emit_tool_denied", lambda w, data: events.append(("agent.tool.denied", data)))
     monkeypatch.setattr(routes, "_emit_run", lambda ev, w, rid, data: events.append((ev, data)))
     monkeypatch.setattr(routes, "_upload_transcript", lambda rid, payload: f"foundry-transcripts/{rid}.json")
-    import services.compute.agents as ag
-    from core.compute.agent_approvals import ApprovalConfig
-    monkeypatch.setattr(ag, "_approval_config", ApprovalConfig.from_env({"AGENTS_APPROVAL_HMAC_KEY": "k" * 40, "AGENTS_APPROVAL_TTL_SECONDS": "60"}))
-    import services.compute.agent_settings_routes as sr
-    from models.agents import AgentSettings
-    async def eff(record_, uid, ws_): return AgentSettings(default_model="catalyst/code")
-    monkeypatch.setattr(sr, "effective_settings_for", eff)
+    monkeypatch.setenv("AGENTS_APPROVAL_TTL_SECONDS", "60")
     app = FastAPI(); app.include_router(routes.router)
     user = SimpleNamespace(id=uuid4(), email="alice@example.com", is_super_admin=False)
     app.dependency_overrides[get_current_user] = lambda: user
@@ -157,6 +152,7 @@ def test_invoke_runs_a_published_definition_under_the_workspace_service_account(
     spec = harness.invoked[0]["agent"]
     assert spec["system_prompt"] == "You analyse the lake." and spec["model"] == "catalyst/fast" and spec["approval"] == "auto"
     assert spec["policy"]["headless"] is True and spec["policy"]["mode"] == "auto" and spec["skills"] == ["lake-recipes"] and spec["mcp"] == ["notes"]
+    assert spec["policy"]["ttl_ms"] == 60_000 and spec["policy"]["ask_floor"] is True
     assert harness.woke == [harness.ws.id]
     # the run row is the service account's
     run = next(iter(harness.compute.runs.values()))
@@ -199,8 +195,7 @@ def test_provisioner_uses_the_sealed_service_account_key_for_headless_pods(monke
     prov = WorkspaceProvisioner(repository=object(), k8s=object(), settings=settings)
     sa_id = uuid4()
     row = AgentServiceAccount(workspace_ref="acme", service_account_id=sa_id, api_key_enc=env_crypto.encrypt("sk_live_abc", KEY), created_by=None, created_at=NOW)
-    import services.compute.agents as ag
-    monkeypatch.setattr(ag, "get_agents_repository", lambda: SimpleNamespace(get_agent_service_account_by_id=lambda sid: row if sid == sa_id else None))
+    monkeypatch.setattr(routes, "get_agents_repository", lambda: SimpleNamespace(get_agent_service_account_by_id=lambda sid: row if sid == sa_id else None))
     assert prov._headless_lake_key(sa_id, "hl1", "acme") == "sk_live_abc"
     assert prov._headless_lake_key(uuid4(), "hl1", "acme") == ""  # unknown → no credential, never a crash
     assert prov._headless_lake_key(sa_id, "hl1", "other") == ""  # another Workspace's SA → refused
@@ -214,3 +209,24 @@ def test_a_second_invoke_reuses_the_bound_headless_pod(harness):
     for _ in range(2):
         assert harness.client.post(f"/agents/definitions/{d.id}/invoke", json={"workspace_ref": "acme", "input": "again"}).status_code == 200
     assert len(harness.created_pods) == 1 and len(harness.auth.created) == 1 and harness.woke == [harness.ws.id, harness.ws.id]
+
+
+def test_policy_orders_rules_platform_then_workspace_then_user():
+    def rule(scope, effect, glob, minute):
+        return ToolRule(id=uuid4(), scope=scope, scope_ref=None, workspace_ref=None, user_id=None, service_account_id=None,
+                        effect=effect, tool_glob=glob, arg_pattern=None, created_by=None, created_at=NOW.replace(minute=minute))
+    policy = hl.build_policy([rule("user", "allow", "u", 1), rule("workspace", "ask", "w2", 3), rule("workspace", "ask", "w1", 2),
+                              rule("platform", "deny", "p", 4)], ttl_seconds=60)
+    assert [r["tool_glob"] for r in policy["rules"]] == ["p", "w1", "w2", "u"]
+    assert policy["rules"][0] == {"scope": "platform", "effect": "deny", "tool_glob": "p", "arg_pattern": None}
+    assert (policy["v"], policy["mode"], policy["headless"], policy["ttl_ms"]) == (1, "auto", True, 60_000)
+
+
+@pytest.mark.parametrize("stored,env,expected", [
+    ("catalyst/reasoning", "catalyst/fast", "catalyst/reasoning"), (None, "catalyst/fast", "catalyst/fast"), (None, "", "catalyst/code")])
+def test_a_definition_without_a_model_gets_the_saved_or_deployed_default(harness, monkeypatch, stored, env, expected):
+    monkeypatch.setenv("AGENTS_DEFAULT_MODEL", env)
+    harness.record.stored_default_model = lambda user_id, workspace_ref: stored
+    d = _definition(DefinitionScope.WORKSPACE).model_copy(update={"frontmatter": {"name": "x"}}); harness.record.defs[d.id] = d
+    assert harness.client.post(f"/agents/definitions/{d.id}/invoke", json={"workspace_ref": "acme", "input": "x"}).status_code == 200
+    assert harness.invoked[0]["agent"]["model"] == expected

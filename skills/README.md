@@ -5,10 +5,8 @@ Claude Code. Each folder is one skill in the Agent Skills layout (`SKILL.md`
 with `name` and `description` frontmatter, plus `references/`, `scripts/` and
 `templates/`), and is used as it is by both.
 
-They are not the catalog skills of Catalyst Agents, which live in
-`docker/compute-runtimes/catalyst-agent-pi/catalog-skills/` and are seeded into
-Foundry by the compute service. Nothing in this folder is seeded, built into an
-image or rolled out: a skill reaches an agent only by the steps below.
+Nothing in this folder is seeded, built into an image or rolled out: a skill
+reaches an agent only by the steps below.
 
 | Skill | For |
 |---|---|

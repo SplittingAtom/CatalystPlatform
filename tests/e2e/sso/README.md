@@ -59,7 +59,7 @@ one origin; the API logs a warning at start-up while it is set, and it is never 
 ## MCP sign-in end to end (CAT-361)
 
 `test_mcp_sign_in_e2e.py` proves the spec's nine acceptance criteria through the two real MCP servers, with
-three independent clients: the repo's own outbound client (`core/compute/mcp_oauth.py`), Kaiju's connector
+three independent clients: an outbound client kept for this test (`mcp_oauth_client.py`), Kaiju's connector
 OAuth code, and the installed `claude` command. Those clients refuse plain http and loopback addresses, as
 they should, so the stack is published through the cluster's ingress under test hostnames:
 

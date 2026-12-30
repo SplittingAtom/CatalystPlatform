@@ -37,8 +37,6 @@ gauge with no samples), never a fabricated value.
 | `events_published_per_s` | platform-wide event publish rate | `rate(catalyst_events_published_total[5m])` |
 | `events_publish_errors` | cumulative publish failures | `catalyst_events_publish_errors_total` |
 | `models_events_per_min` | gateway request events/min (RPM proxy) | `rate(catalyst_events_published_total{stream="events:models"}[5m])×60` |
-| `agent_active_runs` | agents running now | `catalyst_agent_active_runs` |
-| `agent_run_p95_s` | agent run-duration p95 | `histogram_quantile(.95, catalyst_agent_run_duration_seconds_bucket[30m])` |
 | `spawn_provision_p95_s` | workspace/agent provisioning p95 | `catalyst_compute_workspace_provisioning_seconds_bucket` |
 | `workspace_pods` | live workspace pods | `catalyst_compute_workspace_pods` |
 | `compute_workspaces` | runtimes by status | `max by(status)(catalyst_compute_workspaces)` (dedups 3 replicas) |

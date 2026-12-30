@@ -10,7 +10,7 @@ from typing import Any
 
 from core import event_types as et
 from core.event_catalog.foundry import runtime_event
-from core.event_catalog.model import PERSON_ID, WORKSPACE, EventType, Field as F, sample_id
+from core.event_catalog.model import EventType, Field as F, sample_id
 from models.events import ActorType
 
 _USER = ActorType.USER
@@ -53,65 +53,25 @@ _RUNS = (
     _agent("compute.runtime.run_failed", "A turn or call of a long-lived agent failed.",
            _RUN, F("event", _EVENT, "agent.run.failed"), _SESSION,
            F("error", "What went wrong", "agent returned 500", optional=True), _MS),
-    _agent("compute.runtime.agent.session.created", "A session with an agent was created.",
-           _RUN, F("event", _EVENT, "agent.session.created"), _SESSION,
-           F("forked_from", "The session it was copied from", sample_id(53), optional=True)),
-    _agent("compute.runtime.agent.budget.exceeded", "A call was refused because the agent "
-           "used its monthly tokens.",
-           F("run_id", "Always \"-\"", "-"), F("event", _EVENT, "agent.budget.exceeded"),
-           F("used", "Tokens used this month", 100000), F("quota", "The quota", 100000)),
 )
 
 # -- agent.* on events:compute. They carry no Workspace: super-admins only. --
 
-_TOOL_FIELDS = (F("session_id", "The session", sample_id(52), optional=True),
-                F("approval_id", "The request", "example-approval", optional=True),
-                F("tool", "Name of the tool", "bash"),
-                F("decided_by", "Who decided", PERSON_ID, optional=True, nullable=True))
-
-
 def _unscoped(event_type: str, description: str, *fields: F) -> EventType:
     return _agent(event_type, description, *fields, scoped=False)
 
-
-def _mcp(event_type: str, description: str, *fields: F) -> EventType:
-    return runtime_event(
-        event_type, description, actor=_USER, scoped=False, subject_type="workspace", subject=WORKSPACE,
-        subject_description="The Workspace",
-        fields=(F("workspace_ref", "The Workspace", WORKSPACE),
-                F("runtime_type", "Always \"agent\"", "agent"), *fields))
-
-
-_REGISTRATION = F("registration_id", "The registered server", sample_id(54), optional=True)
-_SERVER = F("name", "Its name", "example-server", optional=True)
-_CONNECTION = F("connection_id", "The connection", sample_id(55), optional=True)
 
 _AGENT = (
     _unscoped("agent.runtime.woke", "An agent's Runtime was started for a call.",
               F("wake_ms", "How long that took, in milliseconds", 1200), F("reason", "Why", "invocation")),
     _unscoped("agent.runtime.hibernated", "An agent's Runtime was stopped because it was idle.",
            F("reason", "Why", "idle"), F("idle_seconds", "How long it had been idle", 3600)),
-    _unscoped("agent.runtime.materialized", "The agent's files and settings were written to its "
-           "Runtime. Names and counts only; more keys than listed here.",
-           F("reason", "Why", "wake"), _SESSION,
-           F("agents", "Names of the agents", ["example-agent"], optional=True),
-           F("written", "Files written", 2), F("removed", "Files removed", 0)),
-    _unscoped("agent.tool.approved", "Somebody allowed an agent to use a tool.", *_TOOL_FIELDS),
-    _unscoped("agent.tool.denied", "An agent was refused a tool.", *_TOOL_FIELDS,
-           F("reason", "Why, when nobody decided", "args_hash mismatch", optional=True)),
-    _unscoped("agent.tool.expired", "Nobody answered an agent's request in time; it was refused.",
-           *_TOOL_FIELDS),
-    _mcp("agent.mcp.connected", "Somebody connected an MCP server to their agent. Never carries a "
-         "credential.", _REGISTRATION, _SERVER, _CONNECTION,
-         F("auth_kind", "api_key or oauth", "oauth"), F("tools", "Number of tools", 12)),
-    _mcp("agent.mcp.tools_changed", "The tools of a connected MCP server changed.",
-         _REGISTRATION, _SERVER, _CONNECTION, F("changed", "Tools that changed", ["example_tool"]),
-         F("added", "New tools", ["new_tool"], optional=True),
-         F("removed", "Tools that are gone", ["old_tool"], optional=True),
-         F("detected", "\"wake\" when found while starting", "wake", optional=True)),
-    _mcp("agent.mcp.revoked", "A connection to an MCP server was removed.",
-         _REGISTRATION, _SERVER, _CONNECTION,
-         F("reason", "Why, when the registration was deleted", "registration deleted", optional=True)),
+    _unscoped("agent.tool.denied", "A headless run was refused a tool.",
+              _RUN, F("tool", "Name of the tool", "bash"),
+              F("principal", "Always \"service_account\"", "service_account"),
+              F("service_account_id", "The Workspace's service account", sample_id(56)),
+              F("definition_id", "The agent definition", sample_id(57)),
+              F("reason", "Why", "headless auto mode: not allow-listed")),
 )
 
 # -- reaction.* on events:system --------------------------------------------

@@ -8,8 +8,9 @@ front with https and the production path rules.
 
 Three independent clients connect:
 
-* the repo's own outbound MCP OAuth client, ``core/compute/mcp_oauth.py``,
-  written before this feature for connecting *to* other people's MCP servers;
+* an outbound MCP OAuth client, ``mcp_oauth_client.py`` beside this file,
+  written before this feature so that agents could connect *to* other people's
+  MCP servers, and kept as a test client when they were removed (CAT-388);
 * Kaiju's connector OAuth client, its own code read in place from a Kaiju
   checkout (tests/e2e/sso/kaiju_client);
 * Claude Code, the installed ``claude`` command.
@@ -172,7 +173,7 @@ def session(email: str, password: str = PASSWORD) -> str:
     return r.json()["access_token"]
 
 
-# -- client 1: the repo's own outbound client (core/compute/mcp_oauth.py) ------------------------
+# -- client 1: the outbound client in mcp_oauth_client.py ------------------------
 
 @dataclass
 class Connection:
@@ -202,7 +203,7 @@ class OwnClient:
 
     def begin(self, scope: str | None = None) -> str:
         """From the 401 to the address the person is sent to."""
-        from core.compute import mcp_oauth
+        from tests.e2e.sso import mcp_oauth_client as mcp_oauth
 
         unauthenticated = rpc(self.mcp, "tools/list")
         assert unauthenticated.status_code == 401
@@ -220,7 +221,7 @@ class OwnClient:
                                        pkce=self.pkce, scope=scope or hint.get("scope"))
 
     def finish(self, callback_url: str) -> Connection:
-        from core.compute import mcp_oauth
+        from tests.e2e.sso import mcp_oauth_client as mcp_oauth
 
         query = parse_qs(urlsplit(callback_url).query)
         assert query.get("state") == [self.state], query
@@ -237,7 +238,7 @@ class OwnClient:
                           refresh=tokens.refresh_token, scope=tokens.scope or "")
 
     def refresh(self, connection: Connection, refresh_token: str | None = None):
-        from core.compute import mcp_oauth
+        from tests.e2e.sso import mcp_oauth_client as mcp_oauth
 
         d = connection.discovery
         tokens = self._run(lambda http: mcp_oauth.refresh_token(
@@ -560,7 +561,7 @@ def test_ac5_refresh_rotates_and_reuse_of_an_old_token_ends_the_grant(person):
     assert second.refresh_token != connection.refresh and second.access_token != connection.access
     worked(call(CATALYST, "list_streams", token=second.access_token))
 
-    from core.compute.mcp_oauth import OAuthError
+    from tests.e2e.sso.mcp_oauth_client import OAuthError
 
     with pytest.raises(OAuthError, match="invalid_grant"):                        # the old one, a second time
         client.refresh(connection, connection.refresh)
@@ -600,7 +601,7 @@ def test_ac5_both_lifetimes_are_administrator_settings_and_hold(person, admin):
         assert 0 < float(left) <= 1.01, "a refresh token must not outlive the overall limit"
         _sql("UPDATE public.oauth_grants SET expires_at = expires_at - interval '1 day 1 minute' WHERE id = %s",
              (grant_id,))
-        from core.compute.mcp_oauth import OAuthError
+        from tests.e2e.sso.mcp_oauth_client import OAuthError
 
         with pytest.raises(OAuthError, match="invalid_grant"):                    # day five: approve again
             client.refresh(connection)

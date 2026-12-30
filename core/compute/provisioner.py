@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -44,7 +45,8 @@ from core.compute.k8s_client import (
     K8sClient,
     WorkspacePodSpec,
 )
-from core.compute.lake_declaration import DEPLOY_KEY_CONTAINERS, declared_lake_tables
+from core.compute.lake_declaration import (
+    DEPLOY_KEY_CONTAINERS, PUSHES_WITH_CLONE_CREDENTIAL, declared_lake_tables)
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import (
     TRANSFER_MESSAGE,
@@ -454,31 +456,6 @@ class WorkspaceProvisioner:
 
         return cm_names, secret_names, sorted([*plain, *secret])
 
-    async def _apply_mcp_tokens(
-        self, *, namespace: str, slug: str, owner_id: "UUID | None", workspace_ref: "str | None",
-        labels: dict, runtime_type: str,
-    ) -> list[str]:
-        """Catalyst Agents D7: (re)write the per-instance Secret holding the owner's
-        enabled MCP connection tokens (``CATALYST_MCP_TOKEN_<id8>``) for a
-        conversational agent pod, rotated on every spin-up/resume so a token
-        refreshed or a connection revoked while hibernated takes effect now.
-        Returns the Secret names for ``envFrom``. Fail-soft and value-free in logs."""
-        name = names.workspace_mcp_secret_name(slug)
-        env: dict[str, str] = {}
-        if runtime_type == "agent" and owner_id is not None and workspace_ref:
-            try:
-                from services.compute.agent_mcp_wake import mcp_env_for_pod
-                env = await mcp_env_for_pod(owner_id, workspace_ref)
-            except Exception as e:  # never block a wake on MCP
-                logger.warning("mcp token injection skipped for %s: %s", slug, e)
-                env = {}
-        if env:
-            await self._k8s.apply_secret(namespace=namespace, name=name, string_data=env, labels=labels)
-            logger.info("mcp tokens injected for %s: %s", slug, ", ".join(sorted(env)))
-            return [name]
-        await self._k8s.delete_secret(namespace, name)
-        return []
-
     def _emit_injected(
         self, slug: str, workspace_id: UUID, owner_id: "UUID | None", keys: list[str]
     ) -> None:
@@ -566,7 +543,7 @@ class WorkspaceProvisioner:
         (every lake call then fails loudly as unauthenticated)."""
         try:
             from core.compute import env_crypto
-            from services.compute.agents import get_agents_repository
+            from services.compute.agent_headless import get_agents_repository
             row = get_agents_repository().get_agent_service_account_by_id(service_account_id)
             if row is None:
                 logger.warning("headless pod %s: service account %s has no sealed key", slug, service_account_id)
@@ -1145,6 +1122,7 @@ class WorkspaceProvisioner:
             # Model pods carry the project association for attribution only —
             # they serve a pulled artifact and never need the working copy.
             url = cfg.project_clone_url
+            forget = self._forget_clone_token(cfg)
             if cfg.project_git_token and url.startswith("https://"):
                 url = url.replace(
                     "https://", f"https://oauth2:{cfg.project_git_token}@", 1)
@@ -1153,7 +1131,7 @@ class WorkspaceProvisioner:
             # Guarded on .git absence so resume never re-clones over work.
             clone_cmd = (
                 "if [ ! -d /home/workspace/.git ]; then "
-                f"rm -rf /tmp/repo && git clone {shlex.quote(url)} /tmp/repo && "
+                f"rm -rf /tmp/repo && git clone {shlex.quote(url)} /tmp/repo && {forget}"
                 "cp -a /tmp/repo/. /home/workspace/ && rm -rf /tmp/repo; "
                 "fi; chown -R 1000:1000 /home/workspace || true"
             )
@@ -1177,6 +1155,17 @@ class WorkspaceProvisioner:
             env_from_configmaps=env_from_configmaps or [],
             env_from_secrets=env_from_secrets or [],
         )
+
+    def _forget_clone_token(self, cfg: ResolvedWorkspaceConfig) -> str:
+        """Shell that takes the token out of a new application's clone before it
+        is copied to the volume (CAT-417). A deploy and a Commit bring their own,
+        when the platform can mint them for the clone's Git host."""
+        s, url = self._settings, cfg.project_clone_url or ""
+        if (cfg.runtime_type != "application" or cfg.runtime_slug in PUSHES_WITH_CLONE_CREDENTIAL
+                or not (s.forgejo_admin_token and s.forgejo_admin_user and s.forgejo_admin_password)
+                or urlsplit(url).hostname != s.forgejo_public_host.lower()):
+            return ""
+        return f"git -C /tmp/repo remote set-url origin {shlex.quote(url)} && "
 
     def _app_middleware(self, access_tier: str) -> Optional[str]:
         """Traefik middleware ref for an app's access tier (D9). Public apps use
@@ -1455,9 +1444,6 @@ class WorkspaceProvisioner:
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(slug, workspace.id, owner_id, injected)
-            secret_names = [*secret_names, *await self._apply_mcp_tokens(
-                namespace=namespace, slug=slug, owner_id=owner_id, workspace_ref=ws_scope,
-                labels=labels, runtime_type=("agent" if is_agent else "other"))]
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
                 app_command=cfg.app_command, app_health_path=cfg.app_health_path,
@@ -1550,11 +1536,6 @@ class WorkspaceProvisioner:
         )
         try:
             await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
-            # Catalyst Agents D7: no process uses the MCP tokens while hibernated — drop them from etcd.
-            try:
-                await self._k8s.delete_secret(workspace.namespace, names.workspace_mcp_secret_name(workspace.slug))
-            except Exception as e:  # pragma: no cover - best-effort hygiene
-                logger.warning("mcp token Secret not deleted on stop for %s: %s", workspace.slug, e)
         except Exception as e:
             logger.exception("Workspace stop failed for slug=%s", workspace.slug)
             self._repo.update_workspace_status(
@@ -1788,9 +1769,6 @@ class WorkspaceProvisioner:
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(workspace.slug, workspace.id, workspace.owner_id, injected)
-            secret_names = [*secret_names, *await self._apply_mcp_tokens(
-                namespace=workspace.namespace, slug=workspace.slug, owner_id=workspace.owner_id,
-                workspace_ref=ws_scope, labels=labels, runtime_type=_wtype)]
             _resume_is_app = _wtype == "application" and bool(workspace.subdomain)
             pod_spec = replace(
                 pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
@@ -1874,26 +1852,17 @@ class WorkspaceProvisioner:
 
     async def _git_rekey_container(self, workspace: Workspace,
                                    wtype: str) -> Optional[InitContainerSpec]:
-        """The clone on the volume keeps the Git credential it was made with.
-        Once an application has changed owner, every start replaces it with a
-        read-only token of the present owner's, or with none when that cannot be minted
-        (deploys then fail at the fetch instead of using the former owner's).
+        """A clone made before CAT-417 keeps the Git credential it was made
+        with. Once an application has changed owner, every start removes it. No
+        other takes its place: a deploy brings a token of its own.
 
         The remote is written from the row, never read from the volume: the
         former owner's code could have pointed it at another host."""
         if wtype != "application" or not workspace.project_ref:
             return None
-        email = self._repo.transferred_to(workspace.id)
-        if not email:
+        if not self._repo.transferred_to(workspace.id):
             return None
-        from core.compute.forgejo_authz import forgejo_username_for
-        from services.compute.clone_token import _mint_for
-
-        username = forgejo_username_for(email)
-        token = await _mint_for(username, email) if username else None
-        credential = f"oauth2:{token}@" if token else ""
-        url = (f"https://{credential}{self._settings.forgejo_public_host}/"
-               f"{workspace.project_ref}.git")
+        url = f"https://{self._settings.forgejo_public_host}/{workspace.project_ref}.git"
         return InitContainerSpec(
             name="rekey-git",
             image="alpine/git:latest",
@@ -1929,8 +1898,6 @@ class WorkspaceProvisioner:
                         workspace.namespace, workspace.slug) is None
                         and await self._k8s.read_workspace_pod(
                             workspace.namespace, workspace.slug) is None):
-                    await self._k8s.delete_secret(
-                        workspace.namespace, names.workspace_mcp_secret_name(workspace.slug))
                     return True
             except Exception as e:
                 logger.warning("transfer: teardown of %s, trying again: %s", workspace.slug, e)

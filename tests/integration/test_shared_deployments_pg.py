@@ -20,6 +20,7 @@ from core.compute import provisioner as prov_module
 from core.compute.config import get_compute_settings
 from core.compute.provisioner import TransferFailed, WorkspaceProvisioner
 from core.compute.repository import TRANSFER_MESSAGE, ComputeRepository, SubdomainTaken
+from core.compute.retained import is_deleted
 from models.compute import WorkspaceStatus
 from services.compute import app_deploys, runtime_transfer
 from tests.integration.oauth_support import DB, ROOT
@@ -211,6 +212,7 @@ def test_a_transfer_revokes_everything_and_leaves_it_stopped_with_the_new_owner(
     assert db.cur.fetchone()[0] == 0
     assert db.repo.transferred_to(ws.id) == "mo@example.com"
     assert db.repo.transferred_to(_app(db).id) is None
+    assert db.repo.owner_email(ws.id) == "mo@example.com"
     assert db.repo.claim_workspace_start(ws.id, db.olga) is False
     assert db.repo.claim_workspace_start(ws.id, db.mo) is True
 
@@ -232,6 +234,18 @@ def test_a_container_that_does_not_go_keeps_its_owner_and_is_not_called_ready(db
         # What the cluster says is what the status becomes.
         now = asyncio.run(transfer.p.refresh_workspace_runtime_status(ws.id))
         assert now.status.value == ("ready" if fault == "breaks" else "stopped")
+
+
+def test_a_transfer_voids_a_deletion_that_failed_before(db, transfer):
+    """Else a transfer that fails leaves "error" with the time of the deletion,
+    and the sweep takes the application for deleted and purges its volume."""
+    ws = _app(db, status="error")
+    db.cur.execute("UPDATE compute.compute_workspaces SET terminated_at = NOW() WHERE id = %s",
+                   (str(ws.id),))
+    assert is_deleted(db.repo.get_workspace(ws.id))
+    transfer.k8s.stays = True
+    assert transfer.run(ws)["status"] == "failed"
+    assert not is_deleted(db.repo.get_workspace(ws.id))
 
 
 def test_an_error_of_the_cluster_is_tried_again(db, transfer, monkeypatch):
@@ -271,6 +285,21 @@ def test_a_transfer_that_is_no_longer_its_workers_touches_nothing(db, transfer):
         assert db.repo.complete_transfer(ws.id, transfer_id, db.olga, db.mo, "x") is False
         assert db.repo.abandon_transfer(ws.id, transfer_id, "error", "x") is False
     assert transfer.k8s.calls == [] and _raw(db, ws)[:2] == (str(db.olga), "starting")
+
+
+def test_a_worker_replaced_while_it_waits_does_not_take_the_workload_down_again(db, transfer):
+    ws = _app(db)
+    t = _claim(db, ws)
+    calls = []
+
+    async def refused(*_a):
+        calls.append(1)
+        db.repo.abandon_transfer(ws.id, t["id"], "stopped", "test")
+        raise RuntimeError("api server restarting")
+    transfer.k8s.delete_workspace_workload = refused
+    with pytest.raises(TransferFailed, match="changed during the transfer"):
+        asyncio.run(transfer.p.transfer_workspace(ws.id, t))
+    assert calls == [1] and transfer.revoked == []
 
 
 def test_a_status_written_meanwhile_is_kept_when_a_transfer_ends(db, transfer):

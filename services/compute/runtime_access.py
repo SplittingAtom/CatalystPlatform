@@ -40,6 +40,7 @@ from models.compute import AccessTier, WorkspaceStatus
 from services.compute import deployment_access as da
 from services.compute.deployment_access import Action
 from services.compute.runtimes import owned_runtime
+from services.compute.workspace_membership import is_workspace_admin
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +65,9 @@ def _tier_of(ws) -> AccessTier:
 
 async def _is_workspace_admin(workspace_ref: str, user: CurrentUser) -> bool:
     """Fail closed: no Workspace, no Forgejo or any error is 'not an admin'."""
-    from services.compute.agent_settings_routes import \
-        _is_workspace_admin as is_admin
-
     if not workspace_ref:
         return bool(getattr(user, "is_super_admin", False))
-    return await is_admin(workspace_ref, user)
+    return await is_workspace_admin(workspace_ref, user)
 
 
 async def _require_may_publish(ws, user: CurrentUser) -> None:
