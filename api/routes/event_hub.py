@@ -339,7 +339,10 @@ def create_subscription(body: SubscriptionCreate, request: Request) -> dict[str,
         hub = get_event_hub()
         if hub is not None:
             for stream in body.streams:
-                hub.create_consumer_group(stream, body.consumer_group, start_id="$")
+                # Starts at the end of the stream, and knows how many entries
+                # came before it: that is what later shows whether retention
+                # removed entries the group never read (CAT-397).
+                hub.create_tracked_consumer_group(stream, body.consumer_group)
 
     return sub.model_dump(mode="json")
 
@@ -374,6 +377,7 @@ def delete_subscription(subscription_id: UUID, request: Request) -> dict[str, st
         if hub is not None:
             for stream in sub.streams:
                 hub.destroy_consumer_group(stream, sub.consumer_group)
+                hub.delete_group_state(stream, sub.consumer_group)
 
     return {"status": "deleted"}
 
@@ -397,13 +401,40 @@ def list_subscriptions(request: Request) -> dict[str, Any]:
 # ============================================================================
 
 
-def _resolve_owned_group(stream: str, group: str, request: Request):
+def _owner_may_still_read(owner_id: Any, stream: str) -> bool:
+    """Whether the owner of a group is still active and may read ``stream``.
+
+    Used when somebody else (a super admin) operates the owner's group. When
+    the owner calls, the auth middleware has just resolved their credential,
+    account and permissions, so that check is the request itself. Fails
+    closed on any error.
+    """
+    from core.auth_repository import AuthRepository
+    from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
+
+    try:
+        owner = AuthRepository(get_app_db_uri()).get_user(owner_id)
+        if owner is None or not owner.is_active:
+            return False
+        return bool(filter_accessible_streams([stream], owner, STREAM_READ_ACCESS))
+    except Exception:
+        logger.exception("Consumer-group owner re-check failed for %s", owner_id)
+        return False
+
+
+def _resolve_owned_group(stream: str, group: str, request: Request, *, consume: bool = True):
     """Resolve a consumer group to its owning subscription row.
 
     The ``event_subscriptions`` row is the authority: 404 when no active
     consumer_group subscription holds the name on this stream, 403 unless
     the caller is the owner or a super admin.
+
+    Access is checked again on every call (CAT-397), never remembered from
+    when the subscription was made: the caller's own stream access here, and
+    the owner's when the caller is not the owner. ``consume`` is False for
+    calls that only look (status): those a super admin may make on any group.
     """
+    from core.event_scope import is_workspace_scoped
     from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
 
     user = _get_user(request)
@@ -423,9 +454,9 @@ def _resolve_owned_group(stream: str, group: str, request: Request):
         )
     if sub.user_id != user.id and not user.is_super_admin:
         raise HTTPException(status_code=403, detail="Not the owner of this consumer group")
-    from core.event_scope import is_workspace_scoped
-
-    if sub.user_id != user.id and is_workspace_scoped(stream):
+    if sub.user_id == user.id or not consume:
+        return sub
+    if is_workspace_scoped(stream):
         # What a group on these streams delivers depends on its owner's
         # Workspaces, which only the owner's own credential can establish.
         # Nobody reads or acknowledges on the owner's behalf (CAT-396).
@@ -433,6 +464,11 @@ def _resolve_owned_group(stream: str, group: str, request: Request):
             status_code=403,
             detail="Only the owner can read or acknowledge a consumer group on a "
                    "Workspace-scoped stream",
+        )
+    if not _owner_may_still_read(sub.user_id, stream):
+        raise HTTPException(
+            status_code=403,
+            detail="The owner of this consumer group no longer has access to the stream",
         )
     return sub
 
@@ -444,19 +480,29 @@ def read_group(
     request: Request,
     consumer: str = Query("default", max_length=100, description="Consumer name within the group"),
     count: int = Query(10, ge=1, le=100),
+    redeliver_after_seconds: Optional[int] = Query(
+        None, ge=5, le=86400,
+        description="Deliver again what was read this long ago and not acknowledged "
+                    "(default 60, or EVENT_HUB_REDELIVER_AFTER_SECONDS)"),
     block_ms: Optional[int] = Query(None, description="NOT SUPPORTED — rejected if provided"),
 ) -> dict[str, Any]:
-    """Read new entries from a consumer group (XREADGROUP), poll-only.
+    """Poll a consumer group: unacknowledged entries first, then new ones.
+
+    At-least-once (CAT-397). An entry that was read and not acknowledged is
+    returned again once it has waited ``redeliver_after_seconds``; each event
+    carries ``entry_id`` (stable across deliveries: drop duplicates by it) and
+    ``delivery_count``. After the maximum number of deliveries an entry moves
+    to the group's dead letters instead of being delivered again. Acknowledge
+    with the ack endpoint once an event is safely handled.
 
     Returns immediately, possibly with zero events. ``block_ms`` is
     rejected, not ignored: blocking long-poll would pin threadpool
-    threads (sync redis client on FastAPI's bounded threadpool). Poll
-    again for more; ack processed entries via the ack endpoint.
+    threads (sync redis client on FastAPI's bounded threadpool).
     """
     _require_event_hub_enabled()
 
+    from core import event_delivery
     from core.event_hub import get_event_hub
-    from models.events import EventEnvelope
 
     if block_ms is not None:
         raise HTTPException(
@@ -471,58 +517,86 @@ def read_group(
     if hub is None:
         raise HTTPException(status_code=503, detail="Event Hub unavailable")
 
-    from core.event_filters import matches_subject_filters
-    from core.event_scope import entry_visible
+    return event_delivery.read_group(
+        hub, stream_name, group, consumer, count=count, scope=scope,
+        subscription=sub, redeliver_after=redeliver_after_seconds,
+    )
 
-    entries = hub.subscribe(stream_name, group, consumer, count=count)
 
-    events = []
-    filtered_acks: list[str] = []
-    for entry_id, fields in entries:
-        if not entry_visible(stream_name, fields, scope):
-            # Another Workspace's event (CAT-396): acknowledged on the
-            # owner's behalf, so it is neither delivered nor left pending.
-            filtered_acks.append(entry_id)
-            continue
-        try:
-            envelope = EventEnvelope.from_stream_dict(fields)
-        except Exception:
-            # Unparseable entries are still delivered (with raw fields)
-            # so the consumer can ack them and move on.
-            events.append({"entry_id": entry_id, "raw": dict(fields)})
-            continue
+@router.get("/streams/{stream_name}/groups/{group}/status")
+def group_status(stream_name: str, group: str, request: Request) -> dict[str, Any]:
+    """How far behind a consumer group is (CAT-397).
 
-        subject_dict = envelope.subject.model_dump()
-        if (
-            sub.event_types and envelope.event_type not in sub.event_types
-        ) or not matches_subject_filters(sub.filters, subject_dict):
-            # The subscription never wants this entry — ack it on the
-            # caller's behalf so it doesn't rot in the pending list.
-            filtered_acks.append(entry_id)
-            continue
+    ``undelivered`` entries not yet handed to the group, ``pending`` entries
+    handed out and not acknowledged, ``expired`` entries that retention
+    removed before the group read them (``unread``) or before they could be
+    redelivered (``pending``), and the group's dead letters. Open to the
+    group's owner and to super admins.
+    """
+    _require_event_hub_enabled()
 
-        events.append({
-            "entry_id": entry_id,
-            "event_type": envelope.event_type,
-            "source": envelope.source,
-            "timestamp": envelope.timestamp,
-            "correlation_id": envelope.correlation_id,
-            "actor": envelope.actor.model_dump(),
-            "subject": subject_dict,
-            "data": envelope.data,
-            "metadata": envelope.metadata.model_dump(),
-        })
+    from core import event_delivery
+    from core.event_hub import get_event_hub
 
-    if filtered_acks:
-        hub.ack(stream_name, group, *filtered_acks)
+    _resolve_owned_group(stream_name, group, request, consume=False)
 
-    return {
-        "events": events,
-        "stream": stream_name,
-        "group": group,
-        "consumer": consumer,
-        "filtered": len(filtered_acks),
-    }
+    hub = get_event_hub()
+    if hub is None:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+
+    status = event_delivery.group_status(hub, stream_name, group)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Consumer group not found in the stream")
+    return status
+
+
+@router.get("/streams/{stream_name}/groups/{group}/dead-letter")
+def read_dead_letters(
+    stream_name: str,
+    group: str,
+    request: Request,
+    count: int = Query(100, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Entries that were delivered the maximum number of times and never
+    acknowledged (CAT-397). They stay here until discarded with the
+    dead-letter ack endpoint. Reading does not remove them.
+    """
+    _require_event_hub_enabled()
+
+    from core import event_delivery
+    from core.event_hub import get_event_hub
+
+    _resolve_owned_group(stream_name, group, request)
+    scope = _reader_scope(request, _get_user(request), [stream_name])
+
+    hub = get_event_hub()
+    if hub is None:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+
+    events = event_delivery.read_dead_letters(hub, stream_name, group, count=count, scope=scope)
+    return {"events": events, "stream": stream_name, "group": group}
+
+
+@router.post("/streams/{stream_name}/groups/{group}/dead-letter/ack")
+def ack_dead_letters(
+    stream_name: str,
+    group: str,
+    body: "GroupAckRequest",
+    request: Request,
+) -> dict[str, Any]:
+    """Discard dead letters. ``entry_ids`` are their ``dead_letter_id`` values."""
+    _require_event_hub_enabled()
+
+    from core.event_hub import get_event_hub
+
+    _resolve_owned_group(stream_name, group, request)
+
+    hub = get_event_hub()
+    if hub is None:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+
+    removed = hub.dead_letter_remove(stream_name, group, body.entry_ids)
+    return {"removed": removed, "stream": stream_name, "group": group}
 
 
 @router.post("/streams/{stream_name}/groups/{group}/ack")
@@ -582,6 +656,53 @@ def _sse_frame(message: Any, scope: Any, type_filter: Optional[set[str]]) -> Opt
         return None
 
 
+# How often an open SSE connection has its access checked again (CAT-397).
+SSE_RECHECK_SECONDS = 30.0
+
+
+async def _sse_recheck(request: Request, user: Any, streams: list[str]):
+    """Check again whether an open SSE connection may go on.
+
+    Returns ``(streams still readable, Workspace scope)``, or None when access
+    has ended: the credential no longer resolves (revoked key, expired or
+    signed-out session, deactivated account) or no stream is readable any
+    more. The credential is resolved the way a new request's would be. When
+    Workspace membership cannot be checked the scope comes back as None, so
+    Workspace-scoped events are withheld until the next check succeeds.
+    """
+    from api.middleware.auth import extract_api_key, extract_token, get_credential_resolver
+    from core.event_scope import (
+        ScopeUnavailable, any_workspace_scoped, credential_headers, resolve_reader_scope,
+    )
+    from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
+    from core.permissions import ANONYMOUS_USER
+
+    credential = extract_api_key(request) or extract_token(request)
+    auth_on = getattr(request.state, "auth_enabled", True)
+    if auth_on and credential and user is not ANONYMOUS_USER:
+        try:
+            user = await get_credential_resolver().resolve_credential(credential)
+        except Exception:
+            logger.exception("SSE credential re-check failed")
+            user = None
+        if user is None:
+            return None
+
+    readable = filter_accessible_streams(streams, user, STREAM_READ_ACCESS)
+    if not readable:
+        return None
+
+    scope = None
+    if any_workspace_scoped(readable):
+        try:
+            scope = await asyncio.get_running_loop().run_in_executor(
+                None, resolve_reader_scope, user, credential_headers(request))
+        except ScopeUnavailable as e:
+            logger.warning("SSE Workspace scope unavailable for user %s: %s",
+                           getattr(user, "id", "?"), e)
+    return readable, scope
+
+
 @router.get("/sse")
 async def event_hub_sse(
     request: Request,
@@ -636,9 +757,30 @@ async def event_hub_sse(
 
         try:
             keepalive_counter = 0
+            live_scope = scope
+            live_streams = list(accessible)
+            loop = asyncio.get_running_loop()
+            next_check = loop.time() + SSE_RECHECK_SECONDS
             while True:
                 if await request.is_disconnected():
                     break
+
+                if loop.time() >= next_check:
+                    # A connection outlives the request that opened it; the
+                    # access it was opened with must not (CAT-397).
+                    next_check = loop.time() + SSE_RECHECK_SECONDS
+                    checked = await _sse_recheck(request, user, live_streams)
+                    if checked is None:
+                        yield "event: error\ndata: Access to these streams has ended\n\n"
+                        break
+                    still, live_scope = checked
+                    lost = [s for s in live_streams if s not in still]
+                    if lost:
+                        try:
+                            pubsub.unsubscribe(*[f"pubsub:{s}" for s in lost])
+                        except Exception:
+                            break
+                        live_streams = still
 
                 # Poll pubsub with a short timeout
                 try:
@@ -648,7 +790,7 @@ async def event_hub_sse(
                 except Exception:
                     message = None
 
-                frame = _sse_frame(message, scope, type_filter)
+                frame = _sse_frame(message, live_scope, type_filter)
                 if frame is not None:
                     yield frame
 

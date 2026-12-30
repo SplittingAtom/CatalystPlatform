@@ -390,8 +390,9 @@ class TestCreateConsumerGroupSubscription:
                 "consumer_group": "my-group",
             })
         assert resp.status_code == 200
-        mock_hub.create_consumer_group.assert_called_once_with(
-            "events:catalog", "my-group", start_id="$"
+        # Created at the end of the stream, with its position known (CAT-397).
+        mock_hub.create_tracked_consumer_group.assert_called_once_with(
+            "events:catalog", "my-group"
         )
 
     @patch("core.event_stream_access.filter_accessible_streams", return_value=["events:catalog"])

@@ -443,6 +443,18 @@ class FakeHub:
         self.acked.extend(entry_ids)
         return len(entry_ids)
 
+    # Nothing pending and nothing lost: these tests are about the filter. The
+    # delivery mechanics run against a real Valkey in
+    # tests/integration/test_event_hub_delivery_valkey.py.
+    def note_expired_unread(self, stream, group):
+        return 0
+
+    def pending_idle(self, stream, group, min_idle_ms, count=100):
+        return []
+
+    def group_stats(self, stream, group):
+        return {}
+
 
 def _client(user):
     from api.routes.event_hub import router
@@ -688,3 +700,26 @@ class TestReactionDryRun:
                 reaction, 10, ReaderScope(user_id=BOB, workspaces=frozenset({"acme"})))
             nobody = reactions._dry_run(reaction, 10, None)
         assert member["scanned"] == 1 and nobody["scanned"] == 0
+
+
+class TestNoReadPathAroundTheRule:
+    """The routes hand out stream entries in three places. Each goes through
+    entry_visible; a new one that does not should fail here."""
+
+    def test_routes_read_streams_only_where_the_rule_is_applied(self):
+        source = (REPO / "api" / "routes" / "event_hub.py").read_text()
+        assert source.count("hub.read(") == 1
+        for call in ("hub.subscribe(", "hub.autoclaim(", "hub.read_recent(", "hub.claim(",
+                     "hub.dead_letter_read(", "xrange", "xread"):
+            assert call not in source, call
+        read_route = source[source.index("def read_stream_events"):source.index("# Subscriptions")]
+        assert "entry_visible(stream_name, fields, scope)" in read_route
+        assert "_sse_frame(message, live_scope, type_filter)" in source
+
+    def test_delivery_module_filters_everything_it_returns(self):
+        source = (REPO / "core" / "event_delivery.py").read_text()
+        # New and redelivered entries: one gate. Dead letters: the rule itself.
+        assert source.count("events.append(payload)") == 2
+        assert source.count("payload = _deliverable(stream, entry_id, fields, scope, subscription)") == 2
+        assert "if not entry_visible(stream, fields, scope):" in source[source.index("def _deliverable"):]
+        assert "if not entry_visible(stream, fields, scope):" in source[source.index("def read_dead_letters"):]

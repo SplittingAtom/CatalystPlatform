@@ -368,6 +368,39 @@ Authorization: Bearer <token>
 }
 ```
 
+The group starts at the end of each stream. Then poll, handle, acknowledge:
+
+```bash
+# Poll. Returns at once, with at most `count` events.
+POST /event-hub/streams/events:serving/groups/my-external-agent/read?count=10
+
+# After an event is safely handled (for example: the run it started is recorded)
+POST /event-hub/streams/events:serving/groups/my-external-agent/ack
+{"entry_ids": ["1798652817553-1"]}
+```
+
+What the API guarantees (at-least-once):
+
+- **Nothing read is lost by a crash.** An event you read and did not acknowledge is returned again by a later `read`, once it has waited 60 seconds since its last delivery (`?redeliver_after_seconds=` changes that per call, 5 to 86400).
+- **`entry_id` is the deduplication key.** It is the same on every delivery of the same event. Record the ids you have handled and skip one you see again: a redelivery also happens when you handled the event and crashed before the acknowledgement.
+- **`delivery_count`** is 1 the first time. `redelivered` is true after that.
+- **After 5 deliveries** an event you still have not acknowledged stops coming and moves to your dead letters. Read them with `GET .../groups/{group}/dead-letter`; discard them with `POST .../dead-letter/ack` and their `dead_letter_id` values. They are never dropped silently.
+- **Poll again at once when `has_more` is true.**
+
+Check how far behind you are with `GET .../groups/{group}/status`:
+
+| Field | What to do with it |
+|-------|--------------------|
+| `undelivered`, `behind_ms` | How much is waiting. Counted before filters, so on a Workspace-scoped stream it includes other Workspaces' events you will never receive |
+| `pending`, `oldest_pending_age_ms` | Read and not acknowledged. If this grows, you are not acknowledging |
+| `expired.unread` | Events that the stream's retention removed before you read them. They are gone; if this is above zero you were down longer than the stream keeps events, and should reconcile from the source |
+| `expired.pending` | Events you read, did not acknowledge, and that retention removed before the redelivery |
+| `dead_letter.count` | Events waiting in your dead letters |
+
+The same `expired` totals come back with every `read`, so a poller notices a loss without a second call.
+
+Access is checked on every call. If your account is deactivated, your key is revoked, you lose the module grant or you leave the Workspace, the next `read` returns nothing from what you lost (`401`, `403`, or simply no events of that Workspace).
+
 ### 5.4 Webhooks (External Agents)
 
 For agents running outside the Catalyst network.
@@ -804,8 +837,8 @@ Returns per-stream length and consumer group count. Use this for agent liveness 
 
 5. **Store cursors persistently.** For polling-based agents, save the cursor to disk or database so you can resume after crashes.
 6. **Set `block_ms` on subscribe.** Use `block_ms=5000` (5 seconds) to avoid tight polling loops. The call blocks until events arrive or the timeout expires.
-7. **Handle partial failures.** If processing an event fails, log the error and skip the ack. The event remains pending for retry.
-8. **Idempotent processing.** Events may be delivered more than once if an agent crashes after processing but before acking. Design handlers to be idempotent.
+7. **Handle partial failures.** If processing an event fails, log the error and skip the ack. Over the REST API the event is delivered again after 60 seconds, up to 5 deliveries, and then moves to the group's dead letters (section 5.3).
+8. **Idempotent processing.** Events may be delivered more than once if an agent crashes after processing but before acking. Drop duplicates by `entry_id`, which is the same on every delivery.
 
 ### Security
 
@@ -835,8 +868,11 @@ Returns per-stream length and consumer group count. Use this for agent liveness 
 | GET | `/event-hub/streams` | List streams with retention config |
 | POST | `/event-hub/publish` | Publish an event |
 | GET | `/event-hub/streams/{stream}/events` | Read events with cursor pagination; supports `event_type` and `subject_*` glob filters |
-| POST | `/event-hub/streams/{stream}/groups/{group}/read` | Read from a consumer group (poll-only; `block_ms` is rejected) |
+| POST | `/event-hub/streams/{stream}/groups/{group}/read` | Poll a consumer group: unacknowledged entries again after 60 s, then new ones (poll-only; `block_ms` is rejected) |
 | POST | `/event-hub/streams/{stream}/groups/{group}/ack` | Acknowledge processed entries |
+| GET | `/event-hub/streams/{stream}/groups/{group}/status` | Lag: undelivered, pending, expired, dead letters |
+| GET | `/event-hub/streams/{stream}/groups/{group}/dead-letter` | Events delivered 5 times and never acknowledged |
+| POST | `/event-hub/streams/{stream}/groups/{group}/dead-letter/ack` | Discard dead letters |
 | GET | `/event-hub/sse` | SSE real-time stream (also serves the firehose via `?streams=events:all`) |
 | POST | `/event-hub/subscriptions` | Create webhook/consumer_group subscription (provisions the Valkey group) |
 | GET | `/event-hub/subscriptions` | List your subscriptions |
@@ -853,7 +889,11 @@ Returns per-stream length and consumer group count. Use this for agent liveness 
 | Events not appearing | Wrong stream name or event type filter | Verify stream key spelling; check with `/event-hub/streams` |
 | 403 on stream read/publish | Insufficient GBAC permissions | Check the agent's service account module permissions |
 | Consumer not receiving events | Group already consumed past events | Use `start_id="$"` for new groups, or `"0"` to replay |
-| Duplicate event processing | Agent crashed before ack | Make handlers idempotent; ack only after success |
+| Duplicate event processing | Agent crashed before ack, or the ack came later than the redelivery time | Drop duplicates by `entry_id`; ack only after success; raise `redeliver_after_seconds` if handling takes longer than 60 s |
+| The same event keeps coming back | It is never acknowledged | Acknowledge it. After 5 deliveries it moves to the group's dead letters |
+| `503` on a read of `events:serving` or `events:compute` | Workspace membership could not be checked | Retry. Nothing was read or acknowledged |
+| No events from `events:serving` although some were published | They belong to a Workspace you are not a member of, or to somebody's private deployment, or you use a service account | See section 7 |
+| `expired.unread` above zero in the status | The subscriber was away longer than the stream keeps events | Those events are gone; reconcile from the source |
 | Publish returns `None` | Valkey connection error | Check `catalyst_events_publish_errors_total` metric |
 
 ---
@@ -868,6 +908,7 @@ Returns per-stream length and consumer group count. Use this for agent liveness 
 | `core/event_type_mapping.py` | CatalogOperationType to stream/event_type mapping |
 | `core/event_stream_access.py` | GBAC stream access control (incl. compositional firehose rule) |
 | `core/event_scope.py` | Workspace scoping of `events:serving` and `events:compute` |
+| `core/event_delivery.py` | Consumer-group delivery: redelivery, dead letters, lag |
 | `core/event_publisher.py` | Publish helper with Pub/Sub fanout and webhook filters |
 | `core/event_filters.py` | Subject-level glob filters |
 | `core/event_log.py` | Iceberg event-log schema and table management |
