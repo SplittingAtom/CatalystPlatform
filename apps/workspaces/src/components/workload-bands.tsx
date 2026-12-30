@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, Loader2 } from "lucide-react";
 import { Sparkline, StatusDot } from "@catalyst/ui";
-import { getAgentRuns, getRuntimeDeploys, getRuntimeHealth, type AgentRun } from "@/lib/api";
+import { getRuntimeDeploys, getRuntimeHealth } from "@/lib/api";
 import { ageFrom } from "@/lib/age";
 import { appUrl, type Workload } from "@/lib/workload";
 import type { WorkloadMetricsSample } from "@/lib/project-metrics";
@@ -28,7 +28,6 @@ export function WorkloadBand({ workload, metrics, pauseMaxMinutes = 0, onLogs }:
     return <StateBand workload={workload} pauseMaxMinutes={pauseMaxMinutes} onLogs={onLogs} />;
   }
   if (workload.type === "application") return <ApplicationBand workload={workload} />;
-  if (workload.type === "agent") return <AgentBand workload={workload} />;
   return <DevelopmentBand workload={workload} metrics={metrics} />;
 }
 
@@ -101,48 +100,6 @@ function ApplicationBand({ workload }: { workload: Workload }) {
           className="flex items-center gap-1 text-primary hover:underline font-mono truncate">
           {workload.subdomain}.app.foundry… <ExternalLink className="h-3 w-3 shrink-0" />
         </a>
-      )}
-    </div>
-  );
-}
-
-function AgentBand({ workload }: { workload: Workload }) {
-  const [data, setData] = useState<{
-    runs: AgentRun[]; month_tokens: number; token_quota_monthly: number | null;
-  } | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    getAgentRuns(workload.id)
-      .then((d) => { if (live) setData(d); })
-      .catch(() => { /* never invoked */ });
-    return () => { live = false; };
-  }, [workload.id]);
-
-  if (!data) return <p className="text-xs text-muted-foreground">No runs yet.</p>;
-
-  const dayAgo = Date.now() - 24 * 3600 * 1000;
-  const today = data.runs.filter((r) => r.started_at && Date.parse(r.started_at) > dayAgo).length;
-  const active = data.runs.filter((r) => r.status === "running" || r.status === "queued").length;
-  const last = data.runs[0];
-  const quota = data.token_quota_monthly;
-
-  return (
-    <div className="space-y-1 text-xs">
-      <div className="flex items-center gap-3">
-        <span>{today} run{today === 1 ? "" : "s"} today</span>
-        {active > 0 && <span className="text-primary">{active} active</span>}
-      </div>
-      <div className="text-muted-foreground">
-        {data.month_tokens.toLocaleString()} tokens this month
-        {quota ? ` of ${quota.toLocaleString()}` : ""}
-      </div>
-      {last && (
-        <div className="flex items-center gap-1 text-muted-foreground">
-          <StatusDot status={last.status === "succeeded" ? "success"
-            : last.status === "failed" ? "error" : "warning"} />
-          last run {last.status}
-        </div>
       )}
     </div>
   );

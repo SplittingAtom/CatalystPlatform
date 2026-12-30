@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { Bot, Cog, GitBranch, Search, User } from "lucide-react";
 import { Card, CardContent, EmptyState, useToast } from "@catalyst/ui";
-import { getCascade, type CascadeResult } from "@/lib/reactions";
+import { getCascade, type CascadeResult } from "@/lib/event-hub";
 
 interface Hop {
   event_type: string;
@@ -90,10 +90,10 @@ export function CascadeView() {
 
       {result === null ? (
         <EmptyState icon={<GitBranch />} title="No trace yet"
-          description="Enter a correlation id — from a Firehose event or a dry-run match — to reconstruct its hop chain." />
+          description="Enter a correlation id from a Firehose event to reconstruct its hop chain." />
       ) : unavailable || rows.length === 0 ? (
         <EmptyState icon={<GitBranch />} title="Cascade unavailable for this correlation id"
-          description="The durable event log returned nothing for this id. Full cross-hop cascades (user action → agent → downstream result) require Phase-2 result events to be recorded." />
+          description="The durable event log returned nothing for this id." />
       ) : (
         <Card>
           <CardContent>

@@ -2,7 +2,7 @@
 
 import { type ReactNode } from "react";
 import {
-  Activity, Bot, Braces, Database, ExternalLink, FileText, KeyRound, Play,
+  Activity, Braces, Database, ExternalLink, FileText, KeyRound, Play,
   Rocket, Share2, Square, SquareTerminal, Trash2, UploadCloud,
   User as UserIcon,
 } from "lucide-react";
@@ -34,7 +34,6 @@ export interface WorkloadActions {
   lake: (w: Workload) => void;
   share: (w: Workload) => void;
   manage: (w: Workload) => void;
-  console: (w: Workload) => void;
   publish: (w: Workload) => void;
   remove: (w: Workload) => void;
 }
@@ -196,9 +195,6 @@ function TileActionIcons({ workload: w, actions: a, shared, sharedNote }: {
       onClick: () => a.share(w), show: running },
     { key: "manage", label: "Manage app", icon: <Rocket className="h-4 w-4" />,
       onClick: () => a.manage(w), show: w.type === "application",
-      disabled: shared, note: sharedNote },
-    { key: "console", label: "Agent console", icon: <Bot className="h-4 w-4" />,
-      onClick: () => a.console(w), show: w.type === "agent",
       disabled: shared, note: sharedNote },
     { key: "publish", label: "Publish as an Application", icon: <UploadCloud className="h-4 w-4" />,
       onClick: () => a.publish(w), show: w.type !== "application" && running,

@@ -10,8 +10,6 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@assistant-ui/core": "^0.3.21",
-    "@assistant-ui/react": "^0.15.22",
     "@catalyst/tokens": "*",
     "@catalyst/ui": "*",
     "@xterm/addon-attach": "^0.12.0",

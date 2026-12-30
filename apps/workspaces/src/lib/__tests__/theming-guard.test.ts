@@ -16,8 +16,6 @@ const SRC = path.resolve(__dirname, "../..");
  * to src/) plus a substring of the offending class string, and why it stays.
  */
 const ALLOWED: ReadonlyArray<{ file: string; snippet: string; reason: string }> = [
-  { file: "components/agents/thread.tsx", snippet: "max-w-[92%] rounded-lg border bg-card", reason: "assistant chat message bubble, not a panel" },
-  { file: "components/agents/thread.tsx", snippet: "flex items-end gap-2 rounded-lg border bg-card p-2", reason: "chat composer input bar, not a panel" },
 ];
 
 interface Hit {
