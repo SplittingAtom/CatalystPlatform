@@ -131,5 +131,6 @@ def test_loading_the_create_path_loads_no_agent_code():
 
 def test_the_only_agent_route_left_is_the_headless_run():
     from services.compute.main import app
-    found = {(m, r.path) for r in app.routes if getattr(r, "path", "").startswith("/agents") for m in r.methods}
-    assert found == {("POST", "/agents/definitions/{definition_id}/invoke")}
+    # From the schema: newer FastAPI versions do not list included routes in app.routes.
+    found = {(m, path) for path, ops in app.openapi()["paths"].items() if path.startswith("/agents") for m in ops}
+    assert found == {("post", "/agents/definitions/{definition_id}/invoke")}
