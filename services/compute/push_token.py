@@ -10,7 +10,7 @@ Best effort: without admin basic credentials the route falls back to pushing
 with the stored remote. Tokens are never logged and never returned to clients.
 
 A deploy's ``git fetch`` gets a ``read:repository`` token the same way
-(CAT-417, :func:`mint_deploy_token`), for the person deploying.
+(CAT-417, :func:`mint_deploy_token`), for the application's owner.
 """
 
 from __future__ import annotations
@@ -40,12 +40,20 @@ async def mint_push_token(user: Any) -> Optional[PushCredential]:
     return await _mint(user, PUSH_TOKEN_PREFIX, PUSH_TOKEN_SCOPES)
 
 
-async def mint_deploy_token(user: Any) -> Optional[PushCredential]:
-    """A fresh read-only token, see :func:`_mint`."""
-    return await _mint(user, DEPLOY_TOKEN_PREFIX, CLONE_TOKEN_SCOPES)
+def can_mint_for(user: Any) -> bool:
+    """``user`` is a person, and compute has Forgejo's admin credentials."""
+    forgejo = wm.get_forgejo()
+    return bool(not wm.is_service_account(user) and forgejo.enabled and forgejo.basic_enabled)
 
 
-async def _mint(user: Any, prefix: str, scopes: "list[str]") -> Optional[PushCredential]:
+async def mint_deploy_token(owner: Any) -> Optional[PushCredential]:
+    """A fresh read-only token, see :func:`_mint`. The owner need not be the
+    caller, so their Git account is not created here when it is missing."""
+    return await _mint(owner, DEPLOY_TOKEN_PREFIX, CLONE_TOKEN_SCOPES, create=False)
+
+
+async def _mint(user: Any, prefix: str, scopes: "list[str]",
+                create: bool = True) -> Optional[PushCredential]:
     """A fresh token with ``scopes`` for ``user``'s shadow account, or None when
     the caller is a service account, Forgejo is not configured for minting,
     the shadow account is not theirs, or Forgejo refuses."""
@@ -60,7 +68,7 @@ async def _mint(user: Any, prefix: str, scopes: "list[str]") -> Optional[PushCre
         if not (forgejo.enabled and forgejo.basic_enabled):
             logger.info("%s token skipped for %s: Forgejo admin credentials not set", prefix, username)
             return None
-        if not await forgejo.ensure_user(username, email):
+        if not await (forgejo.ensure_user if create else forgejo.is_same_person)(username, email):
             logger.warning("%s token skipped: shadow user %s is not active or not the caller", prefix, username)
             return None
         await forgejo.prune_clone_tokens(username, CLONE_TOKEN_MAX_AGE)

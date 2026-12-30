@@ -1,7 +1,7 @@
 """A deploy reads the project with a token of its own (CAT-417).
 
 ac-1  a deploy works after the token the application was made with is deleted
-ac-2  the token is read-only, the deploying person's, and gone afterwards
+ac-2  the token is read-only, the application owner's, and gone afterwards
 ac-3  it is not left on the volume, on a command line or in the deploy record
 ac-4  an application made before this works as it is
 
@@ -30,7 +30,7 @@ from models.compute import RuntimeType
 from services.compute import app_deploys, push_token
 from services.compute.runtimes import deploy_runtime, rollback_runtime
 from tests.unit.app_deploy_fakes import (CRASH_LOOP, OTHER_ID, RUNTIME_ID, Ctx, FakePod, FakeRepo,
-                                         settle, user)
+                                         container, settle, user)
 from tests.unit.test_serving_model_runtime_type import _provisioner, _resolve
 
 HISTORY = [{"sha": "def5678", "ref": "main", "at": "t1", "note": ""},
@@ -42,11 +42,11 @@ class Forgejo:
     enabled = basic_enabled = True
 
     def __init__(self):
-        self.token, self.minted, self.alive = "fresh-token", [], set()
+        self.token, self.minted, self.alive, self.active = "fresh-token", [], set(), True
         self.revokes = repeat(True)
 
-    async def ensure_user(self, username, email):
-        return True
+    async def is_same_person(self, username, email):
+        return self.active
 
     async def prune_clone_tokens(self, username, max_age):
         return 0
@@ -81,11 +81,13 @@ async def deploy(pod, by=None, call=deploy_runtime, payload=None, repo=None) -> 
 
 # ── ac-2: whose token, and for how long ─────────────────────────────────────
 
-@pytest.mark.parametrize("pod", [FakePod(), FakePod(status=CRASH_LOOP)], ids=["app", "deploy-pod"])
-async def test_the_fetch_gets_a_read_only_token_on_stdin_only(forgejo, pod):
-    row = await deploy(pod)
-    assert row["status"] == "succeeded"
-    assert forgejo.minted == [("dev", "catalyst-deploy-", ["read:repository"])]
+@pytest.mark.parametrize("by", [user(), user(OTHER_ID, super_admin=True)], ids=["owner", "admin"])
+@pytest.mark.parametrize("status", [container(), CRASH_LOOP], ids=["app", "deploy-pod"])
+async def test_the_fetch_gets_a_read_only_token_of_the_owner_on_stdin_only(forgejo, status, by):
+    pod = FakePod(status=status)
+    row = await deploy(pod, by)
+    assert row["status"] == "succeeded" and row["requested_by"] == by.id
+    assert forgejo.minted == [("olga", "catalyst-deploy-", ["read:repository"])]
     assert pod.stdin == {"fetch": "fresh-token\n", "install": None, "checkout": None}
     assert "fresh-token" not in str(pod.scripts) and forgejo.alive == set()
 
@@ -130,14 +132,19 @@ async def test_a_rollback_needs_no_token_whoever_asks(forgejo):
     assert "git fetch" not in pod.script("fetch") and pod.stdin["fetch"] is None
 
 
-async def test_without_a_token_only_the_owner_uses_what_the_clone_holds(forgejo):
-    forgejo.token = None
+async def test_an_owner_without_an_active_git_account_fails_the_deploy(forgejo):
+    forgejo.active = False
+    pod = FakePod()
+    row = await deploy(pod)
+    assert "no Git access could be issued for the application's owner" in row["reason"]
+    assert pod.calls == [] and forgejo.minted == []
+
+
+async def test_where_no_token_can_be_minted_the_clones_own_is_used(forgejo):
+    forgejo.basic_enabled = False
     pod = FakePod()
     assert (await deploy(pod))["status"] == "succeeded"
     assert "git fetch --all" in pod.script("fetch")
-    pod = FakePod()
-    row = await deploy(pod, user(OTHER_ID, super_admin=True))
-    assert "no Git access could be issued to you" in row["reason"] and pod.calls == []
 
 
 # ── ac-1, ac-3, ac-4: real clones ───────────────────────────────────────────
@@ -154,13 +161,14 @@ def git(cwd, *args) -> str:
 @pytest.fixture
 def server(tmp_path):
     """``git http-backend`` behind basic auth. ``valid`` are the live tokens."""
-    root, valid = tmp_path / "srv", {"creation-token"}
+    root, valid, no_access = tmp_path / "srv", {"creation-token"}, set()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             sent = self.headers.get("Authorization", "")[6:]
-            if base64.b64decode(sent).decode().removeprefix("oauth2:") not in valid:
-                self.send_response(401)
+            token = base64.b64decode(sent).decode().removeprefix("oauth2:")
+            if token not in valid:
+                self.send_response(404 if token in no_access else 401)
                 self.send_header("WWW-Authenticate", 'Basic realm="git"')
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -206,7 +214,7 @@ def server(tmp_path):
         git(work, "push", "-q", "origin", branch)
         return git(work, "rev-parse", "HEAD")
 
-    yield SimpleNamespace(url=f"http://{at}", valid=valid, volume=volume, push=push)
+    yield SimpleNamespace(url=f"http://{at}", valid=valid, no_access=no_access, volume=volume, push=push)
     httpd.shutdown()
 
 
@@ -258,6 +266,25 @@ async def test_automl_studio_can_still_save_to_the_project(forgejo, container_sl
     repo.workspace.runtime_slug = container_slug
     await deploy(pod, repo=repo)
     assert ("remote set-url" not in pod.script("fetch")) is kept
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["no-access", "token-refused"])
+async def test_an_owner_who_cannot_read_the_project_any_more_is_told_so(server, forgejo, known):
+    if known:
+        server.no_access.add("fresh-token")          # Forgejo answers 404
+
+    platform = f"https://{get_compute_settings().forgejo_public_host}"
+
+    class Place:
+        async def run(self, command, stdin):
+            here = server.url.removesuffix("/acme/web.git")
+            return run(command[-1].replace(platform, here), server, stdin.strip())
+
+    ws = FakeRepo().workspace
+    git(server.volume, "remote", "set-url", "origin", f"{platform}/acme/web.git")
+    with pytest.raises(app_deploys.DeployFailed, match="owner can no longer read the project"):
+        await app_deploys._fetch(FakeRepo(), Place(), ws, "main", False)
+    assert forgejo.alive == set()
 
 
 def test_configuration_on_the_volume_does_not_get_the_token(server, tmp_path):

@@ -98,14 +98,19 @@ Limits to know:
 
 ## The Git credential of a deploy
 
-Compute reads the project as the person deploying (CAT-417). For each fetch it
-mints a `read:repository` token of theirs in Forgejo (`catalyst-deploy-…`) and
-deletes it as soon as the fetch ends, also when that fails.
+Compute reads the project as the application's **owner**, whoever deploys
+(CAT-417). For each fetch it mints a `read:repository` token of theirs in
+Forgejo (`catalyst-deploy-…`) and deletes it as soon as the fetch ends, also
+when that fails. The deploy record names who deployed, as before.
 
 - The token goes to the container over the exec's stdin and to git through a
   credential helper. It is in no file, on no command line, and in no log, event
   or deploy record. For the seconds the fetch takes, code running in the
-  container could read it from git's environment.
+  container could read it from git's environment. That is why it is the owner's:
+  the application already runs with the owner's rights, and the token of a
+  super-admin who deploys would show it every repository they can read.
+- When the owner can no longer read the project, or has no active Git account,
+  the deploy fails and says so. Nothing is changed.
 - It is sent only to the project's repository as the Runtime's row names it,
   whatever the clone's remote says.
 - After a successful fetch the clone's remote loses the credential the
@@ -115,9 +120,8 @@ deletes it as soon as the fetch ends, also when that fails.
 - AutoML Studio is the exception: its "Save to project" pushes with the
   credential in the clone, so that one stays.
 - A rollback uses no token: the commit it goes back to is already there.
-- When no token can be minted (Forgejo's admin credentials are not set for
-  compute), the owner's deploy uses what the clone holds, as before CAT-417. A
-  super-admin's deploy of somebody else's application then fails.
+- When compute does not have Forgejo's admin credentials, a deploy uses what the
+  clone holds, as before CAT-417.
 - If compute is killed during a fetch, or Forgejo refuses the deletion, the
   token stays until the next one is minted for that person after a day.
 

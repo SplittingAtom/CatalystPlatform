@@ -162,6 +162,7 @@ def test_a_transfer_revokes_everything_and_leaves_it_stopped_with_the_new_owner(
     assert db.cur.fetchone()[0] == 0
     assert db.repo.transferred_to(ws.id) == "mo@example.com"
     assert db.repo.transferred_to(_app(db).id) is None
+    assert db.repo.owner_email(ws.id) == "mo@example.com"
     assert db.repo.claim_workspace_start(ws.id, db.olga) is False
     assert db.repo.claim_workspace_start(ws.id, db.mo) is True
 

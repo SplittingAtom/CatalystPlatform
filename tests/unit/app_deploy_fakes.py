@@ -59,6 +59,9 @@ class FakeRepo:
     def get_workspace(self, _id):
         return self.workspace
 
+    def owner_email(self, _id):
+        return "olga@example.com"
+
     def get_deploys(self, _id):
         return list(self.history)
 

@@ -24,7 +24,7 @@ no container to run them in, so it is taken down and they run in a *deploy pod*
 that has its image and its volume (CAT-415, :func:`_place`). Nothing else about
 the application changes, and none of its credentials is minted anew.
 
-The fetch reads the project with a token of the person deploying, made for it
+The fetch reads the project with a token of the application's owner, made for it
 and revoked after it (CAT-417, :func:`_fetch`). A rollback fetches nothing.
 """
 
@@ -34,6 +34,7 @@ import re
 import shlex
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
@@ -51,6 +52,10 @@ _SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
 _ID_RE = re.compile(r"^[0-9a-f-]{1,64}$")
 # user:token@ in a remote URL that git may echo in an error.
 _URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^/@\s]+@")
+
+# What git says when the server does not let the token's person read the project.
+_READ_REFUSED_RE = re.compile(r"repository '[^']*' not found|returned error: 40[134]"
+                              r"|Authentication failed")
 
 FETCH_TIMEOUT_SECONDS = 180
 INSTALL_TIMEOUT_SECONDS = 900
@@ -470,31 +475,41 @@ async def _exec(run, script: str, timeout: int, what: str, **stdin) -> str:
     return (out or "").strip()
 
 
-async def _fetch(place, ws, ref: str, rollback: bool, user: Any) -> str:
-    """Run the fetch script, with a token of ``user``'s that is gone afterwards.
+async def _fetch(repo, place, ws, ref: str, rollback: bool) -> str:
+    """Run the fetch script, with a token of the application's owner that is
+    gone afterwards.
 
-    Without one (minting is not set up, or Forgejo refuses) the owner's deploy
-    uses what the clone holds; anybody else's fails, because that is the
-    owner's credential."""
+    The owner's, whoever deploys: the application's code could read it, and it
+    already runs with the owner's rights. A super-admin's token would show it
+    every repository they can read. Where none can be minted, what the clone
+    holds is used."""
     async def run(url: str = "", **stdin) -> str:
         keep = getattr(ws, "runtime_slug", None) in PUSHES_WITH_CLONE_CREDENTIAL
         return await _exec(place.run, _fetch_script(ref, rollback, url, keep), FETCH_TIMEOUT_SECONDS,
                            "git fetch", **stdin)
 
-    if rollback or user is None or not ws.project_ref:
+    if rollback or not ws.project_ref:
         return await run()
-    credential = await push_token.mint_deploy_token(user)
+    # Read now: the application cannot change owner while a deploy is active.
+    owner = SimpleNamespace(email=repo.owner_email(ws.id))
+    if not push_token.can_mint_for(owner):
+        return await run()
+    credential = await push_token.mint_deploy_token(owner)
     if credential is None:
-        if str(user.id) != str(ws.owner_id):
-            raise DeployFailed("no Git access could be issued to you for this project. Nothing "
-                               "was deployed; try again, or ask the owner to deploy")
-        return await run()
+        raise DeployFailed("no Git access could be issued for the application's owner: their Git "
+                           "account is missing or not active, or the Git server did not answer. "
+                           "Nothing was deployed")
     try:
         out = await run(f"https://{get_compute_settings().forgejo_public_host}/{ws.project_ref}.git",
                         stdin=credential.token + "\n")
-        return out.replace(credential.token, "***")
     finally:
         await asyncio.shield(_revoke(credential))
+    out = out.replace(credential.token, "***")
+    if "FETCH_FAIL" in out and _READ_REFUSED_RE.search(out):
+        raise DeployFailed("the application's owner can no longer read the project, so nothing was "
+                           "deployed. Give them access to it, or transfer the application",
+                           log_tail=_tail(out))
+    return out
 
 
 async def _revoke(credential) -> None:
@@ -578,10 +593,8 @@ def _publish_outcome(verb: str, ws, deploy_id, ref: str, note: str, actor_id: st
 async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]], ws,
                          deploy_id, ref: str, note: str = "",
                          rolled: "Optional[asyncio.Future]" = None,
-                         actor_id: str = "system", user: Any = None) -> None:
+                         actor_id: str = "system") -> None:
     """Run one deploy attempt to its end, writing each step to its row.
-
-    ``user`` is the person deploying; the project is read as them.
 
     ``rolled`` (for a caller that waits) resolves with the legacy deploy
     response once the new commit is checked out and the restart requested, or
@@ -609,13 +622,13 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
         async with _place(repo, k8s, ws) as place:
             kept = ("the previous version is still running" if place.up else
                     "the application, which was not running, is as it was before")
-            out = await _fetch(place, ws, ref, rollback, user)
+            out = await _fetch(repo, place, ws, ref, rollback)
             if "NOGIT" in out or "NOWORKDIR" in out:
                 raise DeployFailed("no git repo in this app", http_status=409)
             target = _marker(out, "TARGET")
             if "FETCH_FAIL" in out:
                 raise DeployFailed("git fetch failed; the project could not be reached from the "
-                                   "application, or you may not read it", log_tail=_tail(out))
+                                   "application", log_tail=_tail(out))
             if rollback and "NOREF" in out:
                 raise DeployFailed(f"{ref} is no longer in the application's working copy; deploy "
                                    "a branch or tag that has it", log_tail=_tail(out))
