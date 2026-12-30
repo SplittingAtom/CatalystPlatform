@@ -99,7 +99,7 @@ async def change_access(
         "serving.deployment.access_changed", str(deployment["id"]),
         {"workspace": workspace, "project": project, "model": slug,
          "access": body.access, "previous": previous},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=updated)
     return _view(updated, user)
 
 
@@ -171,7 +171,7 @@ async def transfer_deployment(
         {"workspace": workspace, "project": project, "model": slug,
          "access": updated["access"], "previous": updated["access"],
          "owner_id": new_owner, "previous_owner_id": former},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=updated)
     keys = [k for k in state.keys.list_keys(str(deployment["id"]))
             if not k.get("revoked_at") and str(k.get("created_by") or "") == former]
     return {**_view(updated, user), "transferred": True, "previous_owner_id": former,

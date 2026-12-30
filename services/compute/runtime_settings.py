@@ -137,7 +137,7 @@ async def _reroll(ws, user: CurrentUser) -> None:
 def _publish_updated(ws, user: CurrentUser, fields: list[str], rolled: bool) -> None:
     try:
         ws_routes.publish_runtime_event(
-            "updated", ws.slug, str(ws.id), runtime_type=_type_of(ws),
+            "updated", ws.slug, str(ws.id), runtime=ws, runtime_type=_type_of(ws),
             user_id=str(user.id), user_email=getattr(user, "email", "") or "",
             data={"fields": fields, "rolled": rolled},
         )

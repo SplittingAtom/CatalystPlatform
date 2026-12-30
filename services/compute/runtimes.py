@@ -567,7 +567,7 @@ def _publish_pause_event(verb: str, ws, user: CurrentUser, data: dict) -> None:
     try:
         from core.event_publishers import publish_runtime_event
         publish_runtime_event(
-            verb, ws.slug, str(ws.id),
+            verb, ws.slug, str(ws.id), runtime=ws,
             runtime_type=getattr(ws.type, "value", ws.type) or "development",
             user_id=str(user.id), user_email=getattr(user, "email", "") or "",
             data=data,
@@ -921,7 +921,8 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
     async def run_and_record() -> None:
         try:
             await app_deploys.run_app_deploy(
-                repo, get_k8s_client(), _runtime_health, ws, row["id"], ref, note, rolled)
+                repo, get_k8s_client(), _runtime_health, ws, row["id"], ref, note, rolled,
+                actor_id=str(user.id))
         finally:
             ended = repo.get_app_deploy(row["id"]) or {}
             da.record(repo, ws, user, access, action,

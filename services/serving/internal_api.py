@@ -97,6 +97,7 @@ async def mint_instance_token(
     """Instance-bound serving token (phase 3, D13) — minted by compute at
     instance spin-up (Gateway-D7 lifecycle). Raw value appears ONLY here."""
     _require_internal(request, x_internal_token)
+    from core.event_scope import event_scope
     from services.serving.events import publish_serving_event
     from services.serving.keys_repository import (INSTANCE_TOKEN_PREFIX,
                                                   hash_key, mint_raw_key)
@@ -109,7 +110,9 @@ async def mint_instance_token(
         "serving.key.created", str(row["id"]),
         {"workspace": body.workspace, "instance_slug": body.instance_slug,
          "kind": "instance_token"},
-        actor_id=body.owner_id or "system")
+        actor_id=body.owner_id or "system",
+        # An instance token belongs to one person's Runtime.
+        scope=event_scope(body.workspace, body.owner_id, private=True))
     return {"id": str(row["id"]), "prefix": prefix, "token": raw}
 
 
@@ -119,6 +122,7 @@ async def revoke_instance_token(
     x_internal_token: str = Header(default=None),
 ):
     _require_internal(request, x_internal_token)
+    from core.event_scope import event_scope
     from services.serving.events import publish_serving_event
     row = request.app.state.keys.revoke_instance_token(token_id)
     if row is not None:
@@ -126,7 +130,8 @@ async def revoke_instance_token(
             "serving.key.revoked", token_id,
             {"workspace": row.get("workspace") or "",
              "instance_slug": row.get("instance_slug") or "",
-             "kind": "instance_token"})
+             "kind": "instance_token"},
+            scope=event_scope(row.get("workspace"), row.get("owner_id"), private=True))
     return {"revoked": row is not None}
 
 

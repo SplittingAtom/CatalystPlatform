@@ -52,13 +52,14 @@ def _state(request: Request):
     return request.app.state
 
 
-def _key_event(event: str, key_row: dict, model: dict, user: CurrentUser) -> None:
+def _key_event(event: str, key_row: dict, model: dict, user: CurrentUser,
+               deployment: dict) -> None:
     publish_serving_event(
         event, str(key_row["id"]),
         {"workspace": model["workspace"], "project": model["project"],
          "model": model["slug"], "deployment_id": str(key_row["deployment_id"]),
          "key_prefix": key_row["prefix"], "key_name": key_row["name"]},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=deployment)
 
 
 @router.get("/keys")
@@ -86,7 +87,7 @@ async def mint_key(
         deployment_id=str(deployment["id"]), name=body.name,
         key_hash=hash_key(raw), prefix=prefix, rps_limit=body.rps_limit,
         created_by=str(user.id))
-    _key_event("serving.key.created", row, model, user)
+    _key_event("serving.key.created", row, model, user, deployment)
     public = {k: v for k, v in row.items() if k != "key_hash"}
     return {**public, "key": raw,
             "notice": "Store this key now — it is shown exactly once."}
@@ -111,10 +112,10 @@ async def rotate_key(
         deployment_id=str(deployment["id"]), name=old["name"],
         key_hash=hash_key(raw), prefix=prefix,
         rps_limit=int(old["rps_limit"]), created_by=str(user.id))
-    _key_event("serving.key.created", new, model, user)
+    _key_event("serving.key.created", new, model, user, deployment)
     revoked = state.keys.revoke(key_id)
     if revoked is not None:
-        _key_event("serving.key.revoked", revoked, model, user)
+        _key_event("serving.key.revoked", revoked, model, user, deployment)
     public = {k: v for k, v in new.items() if k != "key_hash"}
     return {**public, "key": raw, "rotated_from": key_id,
             "notice": "Store this key now — it is shown exactly once."}
@@ -136,7 +137,7 @@ async def revoke_key(
     revoked = state.keys.revoke(key_id)
     if revoked is None:
         raise HTTPException(status_code=409, detail="key is already revoked")
-    _key_event("serving.key.revoked", revoked, model, user)
+    _key_event("serving.key.revoked", revoked, model, user, deployment)
     return {"revoked": True, "id": key_id}
 
 
@@ -192,5 +193,5 @@ async def change_auth_mode(
         "serving.deployment.auth_mode_changed", str(deployment["id"]),
         {"workspace": workspace, "project": project, "model": slug,
          "auth_mode": body.auth_mode, "confirmed_by": confirmed_by or ""},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=updated)
     return updated

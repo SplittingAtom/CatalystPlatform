@@ -163,7 +163,7 @@ async def reconcile_once(
                     stats["marked_terminated"] += 1
                     from core.event_publishers import publish_runtime_event
                     publish_runtime_event(
-                        "deleted", ws.slug, ws.id,
+                        "deleted", ws.slug, ws.id, runtime=ws,
                         runtime_type=getattr(ws, "type", "development"),
                         legacy_event="workspace.terminated",
                         data={"reason": "namespace missing"},
@@ -211,10 +211,18 @@ async def reconcile_once(
                         status_message=f"Degraded: {h.get('crash_reason') or 'repeated restarts'}")
                     from core.event_publishers import publish_runtime_event
                     publish_runtime_event(
-                        "unstable", refreshed.slug, refreshed.id,
+                        "unstable", refreshed.slug, refreshed.id, runtime=refreshed,
                         runtime_type=getattr(refreshed, "type", "development"),
                         data={"restart_count": rc, "reason": h.get("crash_reason"),
                               "window_minutes": 15})
+                    if str(getattr(getattr(refreshed, "type", None), "value",
+                                   getattr(refreshed, "type", ""))) == "application":
+                        from core.event_publishers import publish_application_event
+                        publish_application_event(
+                            "unhealthy", refreshed,
+                            data={"reason": (h.get("crash_reason")
+                                             or "the application keeps restarting"),
+                                  "restart_count": rc, "window_minutes": 15})
                     logger.info("runtime %s degraded: %s restarts", refreshed.slug, rc)
                 if h.get("health") == "ok":
                     _unstable_episodes.discard(refreshed.id)
@@ -280,7 +288,7 @@ async def reconcile_once(
                     logger.info("auto-hibernated idle instance %s", refreshed.slug)
                     from core.event_publishers import publish_runtime_event
                     publish_runtime_event(
-                        "hibernated", refreshed.slug, refreshed.id,
+                        "hibernated", refreshed.slug, refreshed.id, runtime=refreshed,
                         runtime_type=getattr(refreshed, "type", "development"),
                         legacy_event="workspace.hibernated",
                         data={"reason": "idle", "idle_seconds": idle_seconds},
@@ -315,7 +323,7 @@ async def reconcile_once(
                                     refreshed.slug, held)
                         from core.event_publishers import publish_runtime_event
                         publish_runtime_event(
-                            "hibernated", refreshed.slug, refreshed.id,
+                            "hibernated", refreshed.slug, refreshed.id, runtime=refreshed,
                             runtime_type=getattr(refreshed, "type", "development"),
                             legacy_event="workspace.hibernated",
                             data={"reason": "pause_expired",
@@ -342,7 +350,7 @@ async def reconcile_once(
                                 "(stopped since %s)", refreshed.slug, stopped_at)
                     from core.event_publishers import publish_runtime_event
                     publish_runtime_event(
-                        "deleted", refreshed.slug, refreshed.id,
+                        "deleted", refreshed.slug, refreshed.id, runtime=refreshed,
                         runtime_type=getattr(refreshed, "type", "development"),
                         legacy_event="workspace.terminated",
                         data={"reason": "reaper", "stopped_at": str(stopped_at)},
@@ -382,7 +390,7 @@ async def reconcile_once(
                 stats["orphans_reaped"] = stats.get("orphans_reaped", 0) + 1
                 from core.event_publishers import publish_runtime_event
                 publish_runtime_event(
-                    "deleted", w.slug, w.id,
+                    "deleted", w.slug, w.id, runtime=w,
                     runtime_type=getattr(w, "type", "development"),
                     legacy_event="workspace.terminated",
                     data={"reason": "orphan reaper", "terminated_at": str(ta),

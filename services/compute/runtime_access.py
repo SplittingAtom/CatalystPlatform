@@ -143,7 +143,7 @@ async def update_runtime_access(runtime_id: UUID, body: RuntimeAccessUpdate,
                 raise HTTPException(status_code=502, detail=REROLL_FAILED)
         try:
             ws_routes.publish_runtime_event(
-                "updated", ws.slug, str(ws.id), runtime_type="application",
+                "updated", ws.slug, str(ws.id), runtime=ws, runtime_type="application",
                 user_id=str(user.id), user_email=getattr(user, "email", "") or "",
                 data={"fields": ["access_tier"], "access_tier": target.value,
                       "previous_access_tier": current.value, "rolled": rolled})

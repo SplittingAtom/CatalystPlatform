@@ -181,17 +181,30 @@ async def dry_run_reaction(reaction_id: UUID,
     NO agents spawned (spec P3 dry-run drawer). ac: matches + rendered prompt,
     spawns nothing."""
     r = await _load_owned(reaction_id, user)
-    return await run_in_threadpool(_dry_run, r, per_stream)
+    return await run_in_threadpool(_dry_run, r, per_stream, await _reader_scope(user))
 
 
-def _dry_run(r: Reaction, per_stream: int) -> dict:
+async def _reader_scope(user: CurrentUser):
+    """The caller's Workspaces, for the Foundry streams (CAT-396). A failed
+    membership lookup is an empty answer here: a dry run consumes nothing."""
+    from core.event_scope import ReaderScope
+    from services.compute.workspace_membership import member_workspace_refs
+    if getattr(user, "is_super_admin", False):
+        return ReaderScope(user_id=str(user.id), all_workspaces=True)
+    return ReaderScope(user_id=str(user.id), workspaces=await member_workspace_refs(user))
+
+
+def _dry_run(r: Reaction, per_stream: int, scope=None) -> dict:
     from core.event_hub import get_event_hub
+    from core.event_scope import entry_visible
     hub = get_event_hub()
     matched: list[dict] = []
     scanned = 0
     if hub is not None:
         for stream in r.match.streams:
             for _entry_id, fields in hub.read_recent(stream, count=per_stream):
+                if not entry_visible(stream, fields, scope):
+                    continue
                 scanned += 1
                 try:
                     env = EventEnvelope.from_stream_dict(fields)

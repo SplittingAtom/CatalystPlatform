@@ -138,7 +138,7 @@ def _start_deploy(state, registration: dict, model: dict, version: dict, user,
             {"workspace": model["workspace"], "project": model["project"],
              "model": model["slug"], "version": version["version"],
              "auth_mode": "api_key", "access": access or ACCESS_WORKSPACE},
-            actor_id=str(user.id), actor_name=user.email)
+            actor_id=str(user.id), actor_name=user.email, deployment=deployment)
     else:
         # Checked again here: the validation took a while, and the deployment
         # may have been created or opened since the request was accepted.

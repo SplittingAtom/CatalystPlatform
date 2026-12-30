@@ -99,7 +99,7 @@ async def transfer_runtime(runtime_id: UUID, body: TransferRequest,
 
     try:
         ws_routes.publish_runtime_event(
-            "updated", ws.slug, str(ws.id), runtime_type="application",
+            "updated", ws.slug, str(ws.id), runtime=after, runtime_type="application",
             user_id=str(user.id), user_email=getattr(user, "email", "") or "",
             data={"fields": ["owner_id"], "owner_id": str(person["id"]),
                   "previous_owner_id": str(ws.owner_id)})

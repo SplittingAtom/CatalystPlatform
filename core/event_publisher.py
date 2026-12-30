@@ -100,13 +100,16 @@ def _owner_access_checker(stream: str):
 
     Only streams in ``REAUTHORIZE_AT_DISPATCH`` are re-checked (against the
     owner's current permissions, once per owner per event). Fails closed: a
-    missing/inactive owner or a lookup error means no delivery.
+    missing/inactive owner or a lookup error means no delivery. On the
+    Workspace-scoped streams only a super admin's webhook is fed.
     """
     from core.event_stream_access import (
         REAUTHORIZE_AT_DISPATCH,
         STREAM_READ_ACCESS,
         filter_accessible_streams,
     )
+
+    from core.event_scope import WORKSPACE_SCOPED_STREAMS
 
     if stream not in REAUTHORIZE_AT_DISPATCH:
         return lambda _user_id: True
@@ -127,6 +130,10 @@ def _owner_access_checker(stream: str):
         try:
             owner = repo.get_user(uid) if uid is not None else None
             if owner is None or not owner.is_active:
+                return False
+            if name in WORKSPACE_SCOPED_STREAMS and not owner.is_super_admin:
+                # A webhook is sent without its owner present, so their
+                # Workspace membership cannot be checked here (CAT-396).
                 return False
             return bool(filter_accessible_streams([name], owner, STREAM_READ_ACCESS))
         except Exception:

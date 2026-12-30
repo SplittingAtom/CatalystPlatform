@@ -223,7 +223,7 @@ class DeploymentsRepository(BaseRepository):
         (``runtime_status`` is NULL when compute has no such Runtime)."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                """SELECT d.id, d.status, d.runtime_id,
+                """SELECT d.id, d.status, d.runtime_id, d.access, d.owner_id,
                           m.workspace, m.project, m.slug,
                           w.status::text AS runtime_status,
                           w.status_message AS runtime_message
@@ -240,7 +240,7 @@ class DeploymentsRepository(BaseRepository):
         of the container being replaced and of the new one."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                """SELECT d.id, d.status, d.runtime_id,
+                """SELECT d.id, d.status, d.runtime_id, d.access, d.owner_id,
                           m.workspace, m.project, m.slug,
                           w.status::text AS runtime_status,
                           w.status_message AS runtime_message,

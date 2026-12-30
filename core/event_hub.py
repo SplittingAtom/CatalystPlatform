@@ -63,6 +63,13 @@ STREAM_RETENTION: dict[str, StreamRetention] = {
     # Model Gateway usage/attribution stream (WS 3a9ef509). Sized for busy
     # notebook/agent traffic; the Usage page rolls up from here.
     "events:models": StreamRetention(max_length=50_000, max_age_days=14),
+    # Foundry streams (CAT-396): model deployments and registry
+    # (events:serving), Runtimes and applications (events:compute). Each entry
+    # belongs to one Workspace; core/event_scope.py decides who receives it.
+    # Sized like events:ingestion, the other "something was deployed or
+    # failed" stream, so a subscriber that is down for days loses nothing.
+    "events:serving": StreamRetention(max_length=25_000, max_age_days=14),
+    "events:compute": StreamRetention(max_length=25_000, max_age_days=14),
     # Agent coordination streams (spec §4.2). Logical topics ride these
     # via subject.identifier — see docs/event-hub-agent-development.md.
     "agents:tasks": StreamRetention(max_length=25_000, max_age_days=7),
@@ -74,6 +81,31 @@ STREAM_RETENTION: dict[str, StreamRetention] = {
     # a drain outage.
     FIREHOSE_STREAM: StreamRetention(max_length=100_000, max_age_days=7),
 }
+
+
+# A consumer group's dead-letter stream keeps this many entries. A subscriber
+# that never looks at its dead letters loses the oldest beyond it; the status
+# endpoint reports how many.
+DEAD_LETTER_MAX_LENGTH = 10_000
+
+# XGROUP CREATE <stream> <group> $ MKSTREAM ENTRIESREAD <entries-added>, with
+# the count read in the same script (see create_tracked_consumer_group).
+_CREATE_TRACKED_GROUP = """
+local added = 0
+if redis.call('EXISTS', KEYS[1]) == 1 then
+  local info = redis.call('XINFO', 'STREAM', KEYS[1])
+  for i = 1, #info, 2 do
+    if info[i] == 'entries-added' then added = info[i + 1] end
+  end
+end
+return redis.call('XGROUP', 'CREATE', KEYS[1], ARGV[1], '$', 'MKSTREAM', 'ENTRIESREAD', added)
+"""
+
+
+def _id_key(entry_id: str) -> tuple[int, int]:
+    """A stream entry id as a sortable ``(milliseconds, sequence)`` pair."""
+    ms, _, seq = str(entry_id).partition("-")
+    return int(ms or 0), int(seq or 0)
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +447,296 @@ class EventHub:
                 "Event Hub group_lag error (%s/%s): %s", stream, group, e,
             )
             return None
+
+    # -- redelivery, dead letters and lag (CAT-397) -------------------------
+
+    def create_tracked_consumer_group(self, stream: str, group: str) -> bool:
+        """Create a group at the end of the stream that knows how many entries
+        came before it (``ENTRIESREAD``).
+
+        A group created at ``$`` without that number has no ``entries-read``
+        until it has read to the end of the stream, and until then nobody can
+        tell whether retention trimmed entries it never received. The count is
+        read and the group created in one script, so no entry slips between.
+        Idempotent like :meth:`create_consumer_group`.
+        """
+        client = self._valkey.client
+        if client is None:
+            return False
+        try:
+            client.eval(_CREATE_TRACKED_GROUP, 1, stream, group)
+            return True
+        except Exception as e:
+            if "BUSYGROUP" in str(e):
+                return True
+            logger.warning(
+                "Event Hub tracked group create failed (%s/%s): %s; creating "
+                "it untracked", stream, group, e,
+            )
+            return self.create_consumer_group(stream, group, start_id="$")
+
+    def group_info(self, stream: str, group: str) -> Optional[dict[str, Any]]:
+        """The XINFO GROUPS row of ``group``; None when unknown or on error."""
+        client = self._valkey.client
+        if client is None:
+            return None
+        try:
+            for info in client.xinfo_groups(stream):
+                if info.get("name") == group:
+                    return info
+            return None
+        except Exception as e:
+            logger.warning("Event Hub group_info error (%s/%s): %s", stream, group, e)
+            return None
+
+    def pending_idle(
+        self, stream: str, group: str, min_idle_ms: int, count: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Entries delivered at least ``min_idle_ms`` ago and not acknowledged
+        (XPENDING ... IDLE), oldest first. Each has ``message_id``,
+        ``consumer``, ``time_since_delivered`` and ``times_delivered``."""
+        client = self._valkey.client
+        if client is None:
+            return []
+        try:
+            return client.xpending_range(
+                stream, group, min="-", max="+", count=count, idle=max(0, min_idle_ms))
+        except Exception as e:
+            logger.warning("Event Hub pending_idle error (%s/%s): %s", stream, group, e)
+            return []
+
+    def oldest_pending(self, stream: str, group: str) -> Optional[dict[str, Any]]:
+        """The pending entry that has waited longest since its last delivery
+        among the 100 oldest by id, or None."""
+        rows = self.pending_idle(stream, group, 0, 100)
+        return max(rows, key=lambda r: r.get("time_since_delivered", 0)) if rows else None
+
+    def claim(
+        self, stream: str, group: str, consumer: str, min_idle_ms: int,
+        entry_ids: list[str], *, justid: bool = False,
+    ) -> list[Any]:
+        """Take over pending entries (XCLAIM). Only entries still idle for
+        ``min_idle_ms`` are claimed, so two readers never both get one.
+
+        Returns ``(entry_id, fields)`` tuples and raises the delivery counter;
+        with ``justid`` returns ids and leaves the counter alone. An entry that
+        retention already removed is dropped from the pending list by the
+        server and is not returned.
+        """
+        client = self._valkey.client
+        if client is None or not entry_ids:
+            return []
+        try:
+            claimed = client.xclaim(
+                stream, group, consumer, min_idle_time=max(0, min_idle_ms),
+                message_ids=list(entry_ids), justid=justid)
+            if justid:
+                return list(claimed)
+            return [(eid, fields) for eid, fields in claimed if fields]
+        except Exception as e:
+            logger.warning("Event Hub claim error (%s/%s): %s", stream, group, e)
+            return []
+
+    def get_entries(self, stream: str, entry_ids: list[str]) -> dict[str, dict[str, str]]:
+        """The entries with these ids that still exist in ``stream``."""
+        client = self._valkey.client
+        if client is None or not entry_ids:
+            return {}
+        try:
+            pipe = client.pipeline(transaction=False)
+            for entry_id in entry_ids:
+                pipe.xrange(stream, min=entry_id, max=entry_id, count=1)
+            found: dict[str, dict[str, str]] = {}
+            for rows in pipe.execute():
+                for entry_id, fields in rows or []:
+                    found[entry_id] = fields
+            return found
+        except Exception as e:
+            logger.warning("Event Hub get_entries error on %s: %s", stream, e)
+            return {}
+
+    def count_after(self, stream: str, entry_id: str, cap: int = 1000) -> Optional[int]:
+        """Entries after ``entry_id``, counted up to ``cap``; None on error."""
+        client = self._valkey.client
+        if client is None:
+            return None
+        try:
+            return len(client.xrange(stream, min=f"({entry_id}", max="+", count=cap))
+        except Exception as e:
+            logger.warning("Event Hub count_after error on %s: %s", stream, e)
+            return None
+
+    @staticmethod
+    def dead_letter_key(stream: str, group: str) -> str:
+        return f"eventhub:dlq:{stream}:{group}"
+
+    @staticmethod
+    def group_stats_key(stream: str, group: str) -> str:
+        return f"eventhub:groupstats:{stream}:{group}"
+
+    def dead_letter(
+        self, stream: str, group: str, entry_id: str, fields: dict[str, str],
+        deliveries: int,
+    ) -> bool:
+        """Move a pending entry to the group's dead-letter stream.
+
+        The copy and the acknowledgement run in one transaction: the entry is
+        never in both places and never in neither.
+        """
+        client = self._valkey.client
+        if client is None:
+            return False
+        try:
+            from datetime import datetime, timezone
+            pipe = client.pipeline(transaction=True)
+            pipe.xadd(
+                self.dead_letter_key(stream, group),
+                {**fields, "dlq_entry_id": entry_id, "dlq_stream": stream,
+                 "dlq_deliveries": str(deliveries),
+                 "dlq_at": datetime.now(timezone.utc).isoformat()},
+                maxlen=DEAD_LETTER_MAX_LENGTH, approximate=True,
+            )
+            pipe.xack(stream, group, entry_id)
+            pipe.hincrby(self.group_stats_key(stream, group), "dead_lettered", 1)
+            pipe.execute()
+            return True
+        except Exception as e:
+            logger.warning("Event Hub dead_letter error (%s/%s): %s", stream, group, e)
+            return False
+
+    def dead_letter_read(
+        self, stream: str, group: str, count: int = 100,
+    ) -> list[tuple[str, dict[str, str]]]:
+        """Dead letters of a group, oldest first, as ``(dead_letter_id, fields)``."""
+        client = self._valkey.client
+        if client is None:
+            return []
+        try:
+            return client.xrange(self.dead_letter_key(stream, group), "-", "+", count=count)
+        except Exception as e:
+            logger.warning("Event Hub dead_letter_read error (%s/%s): %s", stream, group, e)
+            return []
+
+    def dead_letter_remove(self, stream: str, group: str, dead_letter_ids: list[str]) -> int:
+        """Discard dead letters by their dead-letter id. Returns how many."""
+        client = self._valkey.client
+        if client is None or not dead_letter_ids:
+            return 0
+        try:
+            removed = int(client.xdel(self.dead_letter_key(stream, group), *dead_letter_ids))
+            if removed:
+                client.hincrby(self.group_stats_key(stream, group), "dead_letter_removed", removed)
+            return removed
+        except Exception as e:
+            logger.warning("Event Hub dead_letter_remove error (%s/%s): %s", stream, group, e)
+            return 0
+
+    def dead_letter_info(self, stream: str, group: str) -> dict[str, int]:
+        """``count`` now in the dead-letter stream and ``total`` ever put there."""
+        client = self._valkey.client
+        if client is None:
+            return {"count": 0, "total": 0}
+        try:
+            info = client.xinfo_stream(self.dead_letter_key(stream, group))
+            return {"count": int(info.get("length") or 0),
+                    "total": int(info.get("entries-added") or 0)}
+        except Exception as e:
+            if "no such key" not in str(e).lower():
+                logger.warning("Event Hub dead_letter_info error (%s/%s): %s", stream, group, e)
+            return {"count": 0, "total": 0}
+
+    def group_stats(self, stream: str, group: str) -> dict[str, str]:
+        """The counters this module keeps for a group (see ``note_*``)."""
+        client = self._valkey.client
+        if client is None:
+            return {}
+        try:
+            return dict(client.hgetall(self.group_stats_key(stream, group)) or {})
+        except Exception as e:
+            logger.warning("Event Hub group_stats error (%s/%s): %s", stream, group, e)
+            return {}
+
+    def note_expired_pending(self, stream: str, group: str, count: int) -> None:
+        """Count entries that were delivered, never acknowledged, and removed
+        by retention before they could be delivered again."""
+        client = self._valkey.client
+        if client is None or count <= 0:
+            return
+        try:
+            from datetime import datetime, timezone
+            key = self.group_stats_key(stream, group)
+            pipe = client.pipeline(transaction=True)
+            pipe.hincrby(key, "expired_pending", count)
+            pipe.hset(key, "last_expired_at", datetime.now(timezone.utc).isoformat())
+            pipe.execute()
+        except Exception as e:
+            logger.warning("Event Hub note_expired_pending error (%s/%s): %s", stream, group, e)
+
+    def note_expired_unread(self, stream: str, group: str) -> Optional[int]:
+        """Record entries that retention removed before the group read them.
+
+        Call before reading. The server keeps ``entries-read`` (how many
+        entries the group has been given a chance to read) and the stream
+        keeps ``entries-added``; when the group's position has fallen behind
+        the first entry still in the stream, the difference between the two,
+        less what is still there, is what was lost. The next read moves
+        ``entries-read`` past the gap, so the loss is only visible now; it is
+        added to the group's counter once per position.
+
+        Returns the entries lost since the last call, or None when the group
+        has no usable ``entries-read`` (created before CAT-397 and not yet
+        read to the end) or on error.
+        """
+        client = self._valkey.client
+        if client is None:
+            return None
+        try:
+            group_row = self.group_info(stream, group)
+            if group_row is None:
+                return None
+            entries_read = group_row.get("entries-read")
+            if entries_read is None:
+                return None
+            info = client.xinfo_stream(stream)
+            added = int(info.get("entries-added") or 0)
+            length = int(info.get("length") or 0)
+            first = info.get("first-entry")
+            first_id = first[0] if first else None
+            position = str(group_row.get("last-delivered-id") or "0-0")
+            if length == 0:
+                lost = added - int(entries_read)
+            elif first_id is not None and _id_key(position) < _id_key(first_id):
+                lost = (added - length) - int(entries_read)
+            else:
+                lost = 0
+            if lost <= 0:
+                return 0
+            key = self.group_stats_key(stream, group)
+            if not client.hsetnx(key, f"gap:{position}", lost):
+                return 0  # already counted from this position by another reader
+            from datetime import datetime, timezone
+            pipe = client.pipeline(transaction=True)
+            pipe.hincrby(key, "expired_unread", lost)
+            pipe.hset(key, "last_expired_at", datetime.now(timezone.utc).isoformat())
+            pipe.execute()
+            logger.warning(
+                "Event Hub: %d entries of %s expired before group %s read them",
+                lost, stream, group,
+            )
+            return lost
+        except Exception as e:
+            logger.warning("Event Hub note_expired_unread error (%s/%s): %s", stream, group, e)
+            return None
+
+    def delete_group_state(self, stream: str, group: str) -> None:
+        """Remove a destroyed group's dead letters and counters."""
+        client = self._valkey.client
+        if client is None:
+            return
+        try:
+            client.delete(self.dead_letter_key(stream, group), self.group_stats_key(stream, group))
+        except Exception as e:
+            logger.warning("Event Hub delete_group_state error (%s/%s): %s", stream, group, e)
 
     def destroy_consumer_group(self, stream: str, group: str) -> bool:
         """Destroy a consumer group (XGROUP DESTROY)."""

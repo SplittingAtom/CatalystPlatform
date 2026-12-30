@@ -115,6 +115,9 @@ EXCEPTIONS = {
         DELETE /event-hub/subscriptions/{subscription_id}
         POST /event-hub/streams/{stream_name}/groups/{group}/read
         POST /event-hub/streams/{stream_name}/groups/{group}/ack
+        GET /event-hub/streams/{stream_name}/groups/{group}/status
+        GET /event-hub/streams/{stream_name}/groups/{group}/dead-letter
+        POST /event-hub/streams/{stream_name}/groups/{group}/dead-letter/ack
         GET /event-hub/sse
         GET /terminal/config/files
         PUT /terminal/config/files

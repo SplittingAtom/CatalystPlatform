@@ -282,7 +282,7 @@ def _emit(event: str, ws, run_id, data: dict):
     try:
         from core.event_publishers import publish_runtime_event
         publish_runtime_event(
-            event.replace("agent.run.", "run_"), ws.slug, ws.id,
+            event.replace("agent.run.", "run_"), ws.slug, ws.id, runtime=ws,
             runtime_type="agent",
             data={"run_id": str(run_id), "event": event, **data})
     except Exception:
