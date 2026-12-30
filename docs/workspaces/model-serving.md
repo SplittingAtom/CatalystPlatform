@@ -82,6 +82,72 @@ serving image before it can be deployed:
 A rejected version is kept as a record with its reason; it simply can't be
 deployed.
 
+### Register and deploy from a commit, without waiting
+
+The wizard's sources validate inside the request, which can take minutes. A
+client with a short call limit (an agent's MCP tool, a script) uses a
+**registration** instead: one call that returns an id at once, and one status
+to poll.
+
+```bash
+# Routes of the serving control plane (in-cluster http://serving:8000; the
+# Foundry BFF forwards the same paths under /serving/).
+BASE=$SERVING/workspaces/acme/projects/web/models/churn
+
+# Push the file to the project first (models/<slug>/ by convention), then:
+curl -s -X POST "$BASE/registrations" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"path": "models/churn/model.tar.gz", "ref": "main"}'
+# 202 {"id": "…", "status": "validating", "commit": "a3f1c9…", ...}
+
+curl -s "$BASE/registrations/<id>" -H "Authorization: Bearer $TOKEN"
+```
+
+`GET $BASE/registrations` lists the model's recent ones.
+
+| Field | Meaning |
+|---|---|
+| `path` | The file inside the project repository. Required |
+| `ref` | Branch, tag or sha. Default: the default branch |
+| `deploy` | Default `true`. `false` registers and validates only |
+| `resource_profile` | For a first deployment (`small`, `medium`, `large`). An existing deployment keeps its own |
+| `signature` | Sidecar signature, for a bare booster only |
+| `name`, `description` | Used only when the model does not exist yet: it is created with this slug |
+
+The `ref` is resolved to a commit sha when the request arrives, and the file
+is read at that sha with the caller's own Forgejo rights. The version records
+it (`source_commit`, also in `source_detail`), so a branch that moves
+afterwards changes nothing.
+
+| `status` | Means |
+|---|---|
+| `validating` | Fetching the file, static checks, sandbox load |
+| `deploying` | The version is valid; its pod is starting. `deployment` carries the deployment row |
+| `healthy` | The version is serving |
+| `registered` | Valid and stored; no deploy was asked for |
+| `failed` | `message` says why and `failed_step` says where (`validating` or `deploying`) |
+
+- A first registration creates the deployment (api-key mode); later ones
+  **promote**, with the same surge and auto-abort as below. A failed promote
+  leaves the old version serving.
+- A `failed` registration with `failed_step: validating` carries the
+  validation message (signature, flavor, offending packages) or names the
+  file that was not found at the commit.
+- One registration per model can be in flight; a second gets `409` with the
+  id of the first.
+- `healthy` is the outcome of this deploy. What the deployment does later is
+  the deployment's own status.
+- AutoML Studio's deploy key cannot call these routes.
+
+**If the serving service restarts mid-way.** The work runs in the serving
+process and is not resumed: the caller's credential lived only there. A
+registration that was `validating` is ended as `failed` ("Validation was
+interrupted … Register the model again") once its heartbeat has been silent
+for 5 minutes, and its version is marked rejected with the same message. One
+that was `deploying` follows its deploy record, which the status check below
+ends about 8 minutes after the deploy started. Either way the registration
+stops blocking the model, and polling it ends.
+
 ---
 
 ## Calling the endpoint
@@ -355,7 +421,8 @@ can act on them.
 - **Host.** `serve.foundry.<domain>` is two labels deep, so it has its own
   cert-manager Certificate — the platform wildcard covers single-label hosts
   only. (DNS wildcards *do* span labels, so no DNS change is needed.)
-- **Schema.** The `serving` schema is created at service startup;
+- **Schema.** The `serving` schema is created at service startup (including
+  `serving.registrations` and `model_versions.source_commit`, CAT-392);
   `model` was added to the `runtime_type` enum and `serving_token_id` to
   `compute_workspaces` by hand-applied migrations in
   `docker/supabase/migrations/`. The `access` and `owner_id` columns of

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 
 from core.compute.forgejo_authz import ForgejoAuthz, forgejo_username_for
 
@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 # go through is_forge_name / forge_path, which refuse them.
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,100}")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_SHA_RE = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 
 
 class ForgePathError(Exception):
@@ -90,6 +91,26 @@ class ServingAuthz(ForgejoAuthz):
         return await self._fetch_raw(url, sudo=self._caller(username),
                                      params={"ref": ref} if ref else None,
                                      max_bytes=max_bytes)
+
+    async def resolve_commit(self, owner: str, repo: str, *, username: str,
+                             ref: str = "") -> str:
+        """The full sha ``ref`` (a branch, tag or sha; empty = the default
+        branch) points at, asked AS ``username`` (CAT-392). Goes through the
+        commit list because its ``sha`` parameter takes any of the three and a
+        ref with ``/`` in it needs no path segment."""
+        if ref:
+            check_forge_ref(ref)
+        path = forge_path("repos", owner, repo, "commits") + "?" + urlencode({
+            **({"sha": ref} if ref else {}), "limit": 1, "stat": "false",
+            "verification": "false", "files": "false"})
+        status, body = await self._get_json(path, sudo=self._caller(username))
+        sha = body[0].get("sha") if (
+            status == 200 and isinstance(body, list) and body
+            and isinstance(body[0], dict)) else None
+        if not (isinstance(sha, str) and _SHA_RE.fullmatch(sha)):
+            raise FileNotFoundError(
+                f"Forgejo returned {status} for commit '{ref or 'default branch'}'")
+        return sha
 
     async def fetch_package_file(self, owner: str, package: str, version: str,
                                  filename: str, *, username: str, max_bytes: int) -> bytes:
