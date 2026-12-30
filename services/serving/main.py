@@ -26,6 +26,8 @@ from services.serving.internal_api import router as internal_router
 from services.serving.keys_api import router as keys_router
 from services.serving.keys_repository import ServingKeysRepository
 from services.serving.orchestrator import DeployOrchestrator
+from services.serving.registrations_api import router as registrations_router
+from services.serving.registrations_repository import RegistrationsRepository
 from services.serving.registry_api import router as registry_router
 from services.serving.repository import ServingRepository
 
@@ -51,6 +53,11 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
         except Exception as e:
             logger.error("serving: could not ensure schema: %s", e)
         app.state.registry = registry
+        app.state.registrations = RegistrationsRepository(dsn)
+        try:
+            app.state.registrations.ensure_schema()
+        except Exception as e:
+            logger.error("serving: could not ensure registrations schema: %s", e)
         app.state.deployments = DeploymentsRepository(dsn)
         app.state.keys = ServingKeysRepository(dsn)
         app.state.orchestrator = DeployOrchestrator(
@@ -59,6 +66,7 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
     else:
         logger.error("serving: no app DB configured; registry disabled")
         app.state.registry = None
+        app.state.registrations = None
         app.state.deployments = None
         app.state.keys = None
         app.state.orchestrator = None
@@ -137,7 +145,19 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
                 interval_seconds=cfg.reconcile_interval_seconds,
                 promote_deadline_seconds=cfg.promote_deadline_seconds))
 
+    @app.on_event("startup")
+    async def _registration_loop():
+        """End registrations whose task died with a restart (CAT-392)."""
+        import asyncio
+
+        from services.serving.registrations import run_loop
+
+        if app.state.registrations is not None and cfg.reconcile_interval_seconds > 0:
+            app.state._registration_task = asyncio.create_task(run_loop(
+                app.state, interval_seconds=cfg.reconcile_interval_seconds))
+
     app.include_router(registry_router)
+    app.include_router(registrations_router)
     app.include_router(deployments_router)
     app.include_router(keys_router)
     app.include_router(internal_router)

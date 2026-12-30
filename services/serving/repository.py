@@ -133,6 +133,10 @@ ALTER TABLE serving.deployments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
 ALTER TABLE serving.deployments DROP CONSTRAINT IF EXISTS deployments_model_id_key;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_serving_deployments_live_model
     ON serving.deployments (model_id) WHERE deleted_at IS NULL;
+
+-- The project commit a version's file was read at (CAT-392). NULL for a
+-- version that did not come from a resolved commit.
+ALTER TABLE serving.model_versions ADD COLUMN IF NOT EXISTS source_commit TEXT;
 """
 
 VALIDATION_STATUSES = {"pending", "validating", "valid", "rejected"}
@@ -212,6 +216,7 @@ class ServingRepository(BaseRepository):
         artifact_size: int, content_sha256: str, signature: Optional[str],
         source: str, source_detail: str, validation_status: str,
         validation_message: str, created_by: str,
+        source_commit: Optional[str] = None,
     ) -> dict[str, Any]:
         if source not in VERSION_SOURCES:
             raise ValueError(f"invalid version source: {source}")
@@ -222,12 +227,14 @@ class ServingRepository(BaseRepository):
                 """INSERT INTO serving.model_versions
                    (id, model_id, version, flavor, artifact_key, artifact_size,
                     content_sha256, signature, source, source_detail,
-                    validation_status, validation_message, created_by)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    validation_status, validation_message, created_by,
+                    source_commit)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                    RETURNING *""",
                 (str(uuid4()), model_id, version, flavor, artifact_key,
                  artifact_size, content_sha256, signature, source, source_detail,
-                 validation_status, validation_message, created_by),
+                 validation_status, validation_message, created_by,
+                 source_commit),
             )
             return dict(cursor.fetchone())
 

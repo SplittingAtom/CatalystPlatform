@@ -219,9 +219,15 @@ async def _register_staged_version(
     state, model: dict, *, workspace: str, project: str, slug: str,
     staged, filename: str, sidecar_signature: Optional[str],
     source: str, source_detail: dict, user: CurrentUser,
+    source_commit: Optional[str] = None, on_stored=None,
 ) -> dict:
     """The single validation funnel every source goes through (D6):
-    inspect/wrap -> store -> version row -> sandbox load-check."""
+    inspect/wrap -> store -> version row -> sandbox load-check.
+
+    ``source_commit`` is the project commit the file was read at;
+    ``on_stored`` is called with the version row before the load-check, which
+    is how a registration learns its version even when it is then rejected
+    (CAT-392)."""
     cfg = state.config
     wrapped_path: Optional[str] = None
     try:
@@ -251,7 +257,10 @@ async def _register_staged_version(
             validation_status="validating",
             validation_message="static checks passed; sandbox load-check running",
             created_by=str(user.id),
+            **({"source_commit": source_commit} if source_commit else {}),
         )
+        if on_stored is not None:
+            on_stored(version)
         version = await _sandbox_validate(state, version)
         publish_serving_event(
             "serving.version.registered", model["id"],
