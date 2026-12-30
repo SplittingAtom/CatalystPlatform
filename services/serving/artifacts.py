@@ -27,6 +27,18 @@ class ArtifactTooLargeError(Exception):
         super().__init__(f"artifact exceeds the {limit_bytes // (1024*1024)} MB limit")
 
 
+class ArtifactDeleteError(Exception):
+    """Objects under a prefix could not be removed. ``failed`` maps each key
+    that is left to the reason."""
+
+    def __init__(self, prefix: str, failed: dict[str, str]):
+        self.prefix = prefix
+        self.failed = failed
+        first = next(iter(failed.values()), "")
+        super().__init__(
+            f"{len(failed)} object(s) left under {prefix}: {first}")
+
+
 @dataclass(frozen=True)
 class StagedArtifact:
     """A fully-received upload, spooled to local disk, ready to store."""
@@ -73,7 +85,7 @@ def stage_upload(stream: BinaryIO, *, max_bytes: int) -> StagedArtifact:
 
 class ArtifactStore:
     def __init__(self, *, endpoint: str, access_key: str, secret_key: str,
-                 region: str, bucket: str):
+                 region: str, bucket: str, create_bucket: bool = True):
         if not (endpoint and access_key and secret_key):
             raise ValueError("artifact store requires S3 endpoint + credentials")
         self._bucket = bucket
@@ -86,7 +98,8 @@ class ArtifactStore:
             region_name=region,
             config=Config(s3={"addressing_style": "path"}),
         )
-        self._ensure_bucket()
+        if create_bucket:
+            self._ensure_bucket()
 
     def _ensure_bucket(self) -> None:
         try:
@@ -112,14 +125,40 @@ class ArtifactStore:
     def size(self, key: str) -> int:
         return int(self._s3.head_object(Bucket=self._bucket, Key=key)["ContentLength"])
 
-    def delete_prefix(self, prefix: str) -> int:
-        """Delete every object under a prefix (model teardown). Returns count."""
-        deleted = 0
+    def list_keys(self, prefix: str = "") -> list[tuple[str, int]]:
+        """(key, size) of every object under a prefix. Read-only."""
+        found: list[tuple[str, int]] = []
         paginator = self._s3.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=self._bucket, Prefix=prefix):
-            objects = [{"Key": o["Key"]} for o in page.get("Contents", [])]
-            if objects:
-                self._s3.delete_objects(
-                    Bucket=self._bucket, Delete={"Objects": objects})
-                deleted += len(objects)
+            found.extend((o["Key"], int(o.get("Size", 0)))
+                         for o in page.get("Contents", []))
+        return found
+
+    def delete_prefix(self, prefix: str) -> int:
+        """Delete every object under a prefix (model teardown). Returns count.
+
+        One DeleteObject call per key, not the bulk DeleteObjects: the live
+        MinIO answers the bulk call from boto3 1.43 with MissingContentMD5
+        (boto3 sends a CRC32 checksum, this MinIO wants Content-MD5), while
+        the single-key call needs no checksum (CAT-405). A model has one file
+        per version, so the extra requests do not matter.
+
+        Raises ``ArtifactDeleteError`` when anything is left: a key whose
+        delete failed, or one that is still listed afterwards. Calling it
+        again is safe and removes what is left.
+        """
+        if not prefix:
+            raise ValueError("refusing to delete with an empty prefix")
+        deleted = 0
+        failed: dict[str, str] = {}
+        for key, _ in self.list_keys(prefix):
+            try:
+                self._s3.delete_object(Bucket=self._bucket, Key=key)
+                deleted += 1
+            except Exception as e:
+                failed[key] = str(e)
+        for key, _ in self.list_keys(prefix):
+            failed.setdefault(key, "still present after delete")
+        if failed:
+            raise ArtifactDeleteError(prefix, failed)
         return deleted

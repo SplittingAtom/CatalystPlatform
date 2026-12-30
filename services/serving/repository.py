@@ -12,7 +12,7 @@ of type ``model``. Deploy history is append-only and retained forever.
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from core.base_repository import BaseRepository
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS serving.model_versions (
 CREATE TABLE IF NOT EXISTS serving.deployments (
     id                  UUID PRIMARY KEY,
     model_id            UUID NOT NULL REFERENCES serving.models(id) ON DELETE CASCADE,
-    active_version_id   UUID REFERENCES serving.model_versions(id),
+    active_version_id   UUID REFERENCES serving.model_versions(id) ON DELETE SET NULL,
     runtime_id          TEXT,
     runtime_url         TEXT,
     status              TEXT NOT NULL DEFAULT 'deploying',
@@ -96,7 +96,7 @@ CREATE INDEX IF NOT EXISTS idx_serving_keys_hash
 CREATE TABLE IF NOT EXISTS serving.deploy_history (
     id            UUID PRIMARY KEY,
     deployment_id UUID NOT NULL REFERENCES serving.deployments(id) ON DELETE CASCADE,
-    version_id    UUID REFERENCES serving.model_versions(id),
+    version_id    UUID REFERENCES serving.model_versions(id) ON DELETE SET NULL,
     version       INT,
     action        TEXT NOT NULL,
     status        TEXT NOT NULL,
@@ -141,6 +141,37 @@ ALTER TABLE serving.deployments
     ADD COLUMN IF NOT EXISTS access TEXT NOT NULL DEFAULT 'workspace';
 ALTER TABLE serving.deployments ADD COLUMN IF NOT EXISTS owner_id TEXT;
 UPDATE serving.deployments SET owner_id = created_by WHERE owner_id IS NULL;
+
+-- Deleting a model deletes its versions, and the two references to a version
+-- below had no ON DELETE action, so the delete failed for any model that was
+-- ever deployed: "update or delete on table model_versions violates foreign
+-- key constraint deploy_history_version_id_fkey" (CAT-411). Databases created
+-- before this get the constraints replaced once; the check makes it a no-op
+-- afterwards, and on a fresh install. Deploy history keeps its own ``version``
+-- number column, so a NULL version_id loses nothing.
+DO $$
+DECLARE
+    fk RECORD;
+BEGIN
+    FOR fk IN
+        SELECT * FROM (VALUES
+            ('deployments', 'active_version_id', 'deployments_active_version_id_fkey'),
+            ('deploy_history', 'version_id', 'deploy_history_version_id_fkey')
+        ) AS t(tbl, col, con)
+    LOOP
+        IF EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid = format('serving.%I', fk.tbl)::regclass
+              AND conname = fk.con AND contype = 'f' AND confdeltype <> 'n'
+        ) THEN
+            EXECUTE format(
+                'ALTER TABLE serving.%I DROP CONSTRAINT %I, '
+                'ADD CONSTRAINT %I FOREIGN KEY (%I) '
+                'REFERENCES serving.model_versions(id) ON DELETE SET NULL',
+                fk.tbl, fk.con, fk.con, fk.col);
+        END IF;
+    END LOOP;
+END $$;
 """
 
 VALIDATION_STATUSES = {"pending", "validating", "valid", "rejected"}
@@ -152,6 +183,10 @@ ACCESS_WORKSPACE = "workspace"
 ACCESS_PRIVATE = "private"
 ACCESS_LEVELS = {ACCESS_WORKSPACE, ACCESS_PRIVATE}
 VERSION_SOURCES = {"upload", "repo", "runtime_pv", "forgejo_package"}
+
+
+class ModelInUseError(Exception):
+    """The model cannot be deleted yet; the message says why."""
 
 
 class ServingRepository(BaseRepository):
@@ -205,9 +240,57 @@ class ServingRepository(BaseRepository):
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def delete_model(self, model_id: str) -> None:
+    def delete_model(
+        self, model_id: str, *,
+        remove_files: Optional[Callable[[], Any]] = None,
+    ) -> bool:
+        """Delete a model with everything recorded about it: its versions,
+        its removed (stopped) deployments, their keys and deploy history.
+
+        One transaction that holds the model row locked, so no version or
+        deployment can be added while it runs:
+
+        1. Refused (``ModelInUseError``) while the model has a deployment that
+           was not removed, or while a container of a removed deployment still
+           exists: the deploy history is the only record of that container.
+        2. ``remove_files`` removes the model's files. If it raises, nothing
+           is deleted here: the rows stay, so the delete can be repeated.
+        3. The rows are deleted.
+
+        False when the model is already gone.
+        """
         with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT id FROM serving.models WHERE id = %s FOR UPDATE",
+                (model_id,))
+            if cursor.fetchone() is None:
+                return False
+            cursor.execute(
+                """SELECT 1 FROM serving.deployments
+                   WHERE model_id = %s AND deleted_at IS NULL""", (model_id,))
+            if cursor.fetchone() is not None:
+                raise ModelInUseError(
+                    "this model has a live deployment; delete the deployment first")
+            cursor.execute(
+                """SELECT DISTINCT w.id::text AS runtime_id
+                   FROM serving.deployments d
+                   LEFT JOIN serving.deploy_history h ON h.deployment_id = d.id
+                   JOIN compute.compute_workspaces w
+                     ON w.id::text IN (d.runtime_id, h.runtime_id)
+                   WHERE d.model_id = %s
+                     AND w.status::text NOT IN ('terminating', 'terminated')
+                   ORDER BY 1""",
+                (model_id,))
+            leftover = [r["runtime_id"] for r in cursor.fetchall()]
+            if leftover:
+                raise ModelInUseError(
+                    "a container of this model's removed deployment still "
+                    f"exists (Runtime {', '.join(leftover)}); remove it, then "
+                    "delete the model again")
+            if remove_files is not None:
+                remove_files()
             cursor.execute("DELETE FROM serving.models WHERE id = %s", (model_id,))
+            return True
 
     # -- versions ----------------------------------------------------------
 

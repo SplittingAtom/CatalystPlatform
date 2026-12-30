@@ -24,7 +24,8 @@ from pydantic import BaseModel, Field, field_validator
 from api.middleware.auth import get_current_user
 from core.compute.forgejo_authz import forgejo_username_for
 from models.auth import CurrentUser
-from services.serving.artifacts import (ArtifactTooLargeError, artifact_key,
+from services.serving.artifacts import (ArtifactDeleteError,
+                                        ArtifactTooLargeError, artifact_key,
                                         stage_upload)
 from services.serving.authz import (ForgePathError, check_forge_ref,
                                     check_forge_segment, check_project_access)
@@ -34,6 +35,7 @@ from services.serving.mlmodel import (BARE_BOOSTER_EXTENSIONS,
                                       inspect_mlflow_tar,
                                       parse_sidecar_signature,
                                       wrap_bare_booster)
+from services.serving.repository import ModelInUseError
 
 logger = logging.getLogger(__name__)
 
@@ -147,21 +149,42 @@ async def delete_model(
     request: Request, workspace: str, project: str, slug: str,
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Delete a model, its versions, and its artifacts. Refused while a
-    deployment exists (tear the deployment down first)."""
+    """Delete a model with its versions, its files, and the history of its
+    removed deployments. Refused (409) while a deployment exists (delete the
+    deployment first). The files go first: when storage refuses, the answer
+    is 502, the model stays, and the same request can be repeated."""
     await _require_access(request, user, workspace, project, write=True)
     model = _model_or_404(request, workspace, project, slug)
     state = _state(request)
-    if state.deployments.get_by_model(model["id"]) is not None:
+    if state.artifacts is None:
         raise HTTPException(
-            status_code=409,
-            detail="this model has a live deployment; delete the deployment first")
-    state.registry.delete_model(model["id"])
+            status_code=503,
+            detail="artifact storage is unavailable; the model was not deleted")
+    prefix = f"{workspace}/{project}/{slug}/"
     try:
-        state.artifacts.delete_prefix(f"{workspace}/{project}/{slug}/")
+        state.registry.delete_model(
+            model["id"],
+            remove_files=lambda: state.artifacts.delete_prefix(prefix))
+    except ModelInUseError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except ArtifactDeleteError as e:
+        logger.error("model delete stopped, files left under %s: %s",
+                     prefix, e.failed)
+        raise HTTPException(
+            status_code=502,
+            detail=(f"{len(e.failed)} of the model's files could not be removed "
+                    "from storage, so the model was not deleted. Versions whose "
+                    "file is gone can no longer be deployed. Delete the model "
+                    "again to finish."))
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("artifact cleanup failed for %s/%s/%s: %s",
-                     workspace, project, slug, e)
+        logger.error("model delete failed for %s: %s", prefix, e)
+        raise HTTPException(
+            status_code=502,
+            detail="the model could not be deleted (storage or database "
+                   "error); nothing was removed from the registry. Delete the "
+                   "model again to retry.")
     publish_serving_event(
         "serving.model.deleted", model["id"],
         {"workspace": workspace, "project": project, "slug": slug},
