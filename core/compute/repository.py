@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
 from typing import Any, Optional, Sequence
 from uuid import UUID
 
@@ -92,11 +93,34 @@ _OWNER_ONLY = """(w.type::text = 'model' OR (w.type::text = 'application'
     AND w.access_tier NOT IN ('workspace', 'authenticated', 'public')))"""
 
 
-# ``status_message`` of an application whose owner is being changed. The status
-# refresh leaves such a row alone for TRANSFER_WINDOW_SECONDS; after that it
-# corrects it, so a transfer cut off by a restart does not stay ``stopping``.
+# ``status_message`` of an application whose owner is being changed.
 TRANSFER_MESSAGE = "Changing owner"
-TRANSFER_WINDOW_SECONDS = 300
+# The row of a change of owner that is under way, and nothing else's: a stop also
+# passes through ``stopping``. Takes the transfer's id.
+_TRANSFERRING = (f"status = 'stopping' AND status_message = '{TRANSFER_MESSAGE}' "
+                 "AND annotations->'transfer'->>'status' = 'running' "
+                 "AND annotations->'transfer'->>'id' = %s")
+
+_SUBDOMAIN_INDEX = "uq_compute_workspaces_subdomain"
+
+
+class SubdomainTaken(Exception):
+    """The address belongs to another application that is not deleted."""
+
+    def __init__(self, subdomain: Optional[str] = None):
+        which = f"The address '{subdomain}'" if subdomain else "The address of this application"
+        super().__init__(f"{which} is in use by another application. "
+                         "Choose another subdomain, or delete that application first.")
+
+
+@contextmanager
+def _address(subdomain: Optional[str] = None):
+    try:
+        yield
+    except psycopg2.errors.UniqueViolation as e:
+        if getattr(e.diag, "constraint_name", None) == _SUBDOMAIN_INDEX:
+            raise SubdomainTaken(subdomain) from e
+        raise
 
 
 class ComputeRepository(DeploymentsMixin, BaseRepository):
@@ -142,8 +166,9 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         ``runtime_type`` is the immutable Foundry Runtime type (D2); the
         ``subdomain``/``app_*``/``access_tier``/``config_source`` fields are the
         Application-type fields (v1.3, NULL for development Runtimes).
+        Raises :class:`SubdomainTaken`.
         """
-        with self._get_cursor() as cursor:
+        with _address(subdomain), self._get_cursor() as cursor:
             cursor.execute(
                 """
                 INSERT INTO compute_workspaces
@@ -312,7 +337,11 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         terminated_at_now: bool = False,
         clear_terminated_at: bool = False,
     ) -> None:
-        """Transition status and optionally update derived fields."""
+        """Transition status and optionally update derived fields.
+
+        A ``terminated`` row holds no address (partial unique index), so taking
+        one out of that status raises :class:`SubdomainTaken`, and changes
+        nothing, when another application has the address by now (CAT-419)."""
         sets = ["status = %s"]
         params: list[Any] = [status.value]
 
@@ -349,7 +378,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
             sets.append("terminated_at = NULL")
 
         params.append(str(workspace_id))
-        with self._get_cursor() as cursor:
+        with _address(), self._get_cursor() as cursor:
             cursor.execute(
                 f"UPDATE compute_workspaces SET {', '.join(sets)} WHERE id = %s",
                 params,
@@ -1151,15 +1180,24 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 (str(workspace_id), str(owner_id)))
             return cursor.rowcount == 1
 
-    def claim_transfer(self, workspace_id: UUID, owner_id: UUID, access_tier: str) -> bool:
+    def claim_transfer(self, workspace_id: UUID, owner_id: UUID, access_tier: str,
+                       transfer: dict[str, Any]) -> bool:
         """Take an application out of service for a change of owner. False when
         it changed since the caller was authorized (owner, tier, lock, status)
         or a deploy is running. It stays ``stopping`` until the transfer ends,
-        which no start accepts."""
+        which no start accepts.
+
+        ``transfer`` (``id``, ``to``, ``by`` ...) is kept on the row, written
+        with the status, so every replica can report it and another one can
+        finish it. ``beat`` is when its worker was last seen."""
         with self._get_cursor() as cursor:
             cursor.execute(
                 """UPDATE compute_workspaces w
-                   SET status = 'stopping', status_message = %s
+                   SET status = 'stopping', status_message = %s,
+                       annotations = COALESCE(annotations, '{}'::jsonb) || jsonb_build_object(
+                           'transfer', %s::jsonb || jsonb_build_object(
+                               'status', 'running', 'started_at', NOW(),
+                               'beat', EXTRACT(EPOCH FROM NOW())))
                    WHERE w.id = %s AND w.owner_id = %s AND w.access_tier = %s
                      AND w.type::text = 'application' AND NOT w.locked
                      AND w.status::text IN ('ready', 'stopped', 'error')
@@ -1167,10 +1205,48 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                          SELECT 1 FROM compute_app_deploys d
                          WHERE d.workspace_id = w.id
                            AND d.status IN ('queued', 'running'))""",
-                (TRANSFER_MESSAGE, str(workspace_id), str(owner_id), access_tier))
+                (TRANSFER_MESSAGE, json.dumps(transfer, default=str), str(workspace_id),
+                 str(owner_id), access_tier))
             return cursor.rowcount == 1
 
-    def complete_transfer(self, workspace_id: UUID, old_owner_id: UUID,
+    def get_transfer(self, workspace_id: UUID) -> Optional[dict[str, Any]]:
+        """The latest change of owner of an application, however it ended."""
+        with self._get_cursor() as cursor:
+            cursor.execute("SELECT annotations->'transfer' AS t FROM compute_workspaces "
+                           "WHERE id = %s", (str(workspace_id),))
+            row = cursor.fetchone()
+            return row["t"] if row else None
+
+    def touch_transfer(self, workspace_id: UUID, transfer_id: str) -> bool:
+        """The worker is alive. False when the transfer is no longer its to do."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"""UPDATE compute_workspaces SET annotations = jsonb_set(
+                        annotations, '{{transfer,beat}}', to_jsonb(EXTRACT(EPOCH FROM NOW())))
+                    WHERE id = %s AND {_TRANSFERRING}""", (str(workspace_id), transfer_id))
+            return cursor.rowcount == 1
+
+    def release_transfer(self, workspace_id: UUID, transfer_id: str) -> None:
+        """The worker is going away: let the next sweep take the transfer over."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                f"""UPDATE compute_workspaces
+                    SET annotations = jsonb_set(annotations, '{{transfer,beat}}', '0')
+                    WHERE id = %s AND {_TRANSFERRING}""", (str(workspace_id), transfer_id))
+
+    def take_over_transfers(self, stale_seconds: int) -> list[tuple[UUID, dict[str, Any]]]:
+        """Claim the transfers whose worker is gone."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE compute_workspaces SET annotations = jsonb_set(
+                       annotations, '{transfer,beat}', to_jsonb(EXTRACT(EPOCH FROM NOW())))
+                   WHERE annotations->'transfer'->>'status' = 'running'
+                     AND (annotations->'transfer'->>'beat')::numeric
+                         < EXTRACT(EPOCH FROM NOW()) - %s
+                   RETURNING id, annotations->'transfer' AS t""", (int(stale_seconds),))
+            return [(r["id"], r["t"]) for r in cursor.fetchall()]
+
+    def complete_transfer(self, workspace_id: UUID, transfer_id: str, old_owner_id: UUID,
                           new_owner_id: UUID, access_token_enc: str) -> bool:
         """Hand a claimed application over, in one transaction: new owner,
         stopped, no credential of the former owner recorded, a new URL token,
@@ -1178,29 +1254,42 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         could start it, and so spend the new owner's permissions)."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                """UPDATE compute_workspaces
+                f"""UPDATE compute_workspaces
                    SET owner_id = %s, status = 'stopped', last_stopped_at = NOW(),
                        status_message = 'Transferred to a new owner, who has to start it',
                        lake_key_id = NULL, model_key_id = NULL, serving_token_id = NULL,
                        access_token_enc = %s,
-                       annotations = COALESCE(annotations, '{}'::jsonb)
-                                     || '{"transferred": true}'::jsonb
-                   WHERE id = %s AND owner_id = %s AND status = 'stopping'""",
-                (str(new_owner_id), access_token_enc, str(workspace_id), str(old_owner_id)))
+                       annotations = annotations || jsonb_build_object(
+                           'transferred', true, 'transfer', annotations->'transfer'
+                               || jsonb_build_object('status', 'succeeded', 'finished_at', NOW()))
+                   WHERE id = %s AND owner_id = %s AND {_TRANSFERRING}""",
+                (str(new_owner_id), access_token_enc, str(workspace_id), str(old_owner_id),
+                 transfer_id))
             if cursor.rowcount != 1:
                 return False
             cursor.execute("DELETE FROM compute_workspace_access WHERE workspace_id = %s",
                            (str(workspace_id),))
             return True
 
-    def abandon_transfer(self, workspace_id: UUID, owner_id: UUID, status: str,
-                         message: str) -> bool:
-        """End a claimed transfer that did not happen; the owner is unchanged."""
+    def abandon_transfer(self, workspace_id: UUID, transfer_id: str, status: str,
+                         reason: str) -> bool:
+        """End a transfer that did not happen; the owner is unchanged. The
+        application gets ``status`` unless something else has moved it on.
+        False when the transfer had already ended."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                """UPDATE compute_workspaces SET status = %s, status_message = %s
-                   WHERE id = %s AND owner_id = %s AND status = 'stopping'""",
-                (WorkspaceStatus(status).value, message, str(workspace_id), str(owner_id)))
+                f"""UPDATE compute_workspaces
+                    SET status = CASE WHEN {_TRANSFERRING} THEN %s::workspace_status
+                                      ELSE status END,
+                        status_message = CASE WHEN {_TRANSFERRING} THEN %s
+                                              ELSE status_message END,
+                        annotations = jsonb_set(annotations, '{{transfer}}',
+                            annotations->'transfer' || jsonb_build_object(
+                                'status', 'failed', 'reason', %s::text, 'finished_at', NOW()))
+                    WHERE id = %s AND annotations->'transfer'->>'status' = 'running'
+                      AND annotations->'transfer'->>'id' = %s""",
+                (transfer_id, WorkspaceStatus(status).value, transfer_id,
+                 f"Not transferred: {reason}", reason, str(workspace_id), transfer_id))
             return cursor.rowcount == 1
 
     def transferred_to(self, workspace_id: UUID) -> Optional[str]:

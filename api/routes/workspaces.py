@@ -37,7 +37,7 @@ from core.compute.metrics import (
     record_quota_rejection,
 )
 from core.compute.provisioner import WorkspaceProvisioner, _project_scope
-from core.compute.repository import ComputeRepository
+from core.compute.repository import ComputeRepository, SubdomainTaken
 from core.permissions import has_access
 from models.auth import AccessLevel, CurrentUser
 from models.compute import (
@@ -739,6 +739,9 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
 
     try:
         workspace = await provisioner.create_workspace(cfg=cfg, owner_id=user.id)
+    except SubdomainTaken as e:
+        record_action("create", success=False)
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
         record_action("create", success=False)
         logger.exception("create_workspace failed")
@@ -975,6 +978,9 @@ async def stop_workspace(
     async with _audited(user, workspace, access, "stop"):
         try:
             await get_provisioner().stop_workspace(workspace_id, user.id)
+        except SubdomainTaken as e:  # it was deleted, and its address given away
+            record_action("stop", success=False)
+            raise HTTPException(status_code=409, detail=str(e)) from e
         except ValueError as e:
             record_action("stop", success=False)
             raise HTTPException(status_code=400, detail=str(e)) from e

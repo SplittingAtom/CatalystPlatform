@@ -6,13 +6,14 @@ import { DialogClose, DialogTitle, Modal, StatusDot, useConfirm, usePrompt, useT
 import {
   deleteDeployment, getDeploymentHistory, getRuntimeDeploys, getRuntimeHealth, rollbackDeployment,
   rollbackRuntime, setDeploymentAccess, setRuntimeAccess, stopRuntime, transferDeployment,
-  transferRuntime, wlDelete, wlResume,
+  wlDelete, wlResume,
   type AccessTier, type DeploymentRow, type RuntimeHealth,
 } from "@/lib/api";
 import {
   accessChoices, accessLabel, applicationDeploys, callersOf, can, healthOf, lossOf, modelDeploys,
   resourcesLabel, urlOf, useLabel, type DeployEntry,
 } from "@/lib/deployments";
+import { transferApplication } from "@/lib/transfer";
 import { usePolling } from "@/lib/use-polling";
 import { DeployEntries } from "./deploy-entries";
 
@@ -110,7 +111,8 @@ export function DeploymentModal({ row, rows, onClose, onChanged }: {
     });
     if (email) {
       // A private deployment may be out of this person's sight afterwards.
-      await run(() => (isApp ? transferRuntime(row.id, email)
+      if (isApp) toast.toast("Transfer started. Stopping the application can take a few minutes.");
+      await run(() => (isApp ? transferApplication(row.id, email)
         : transferDeployment(ws, proj, slug, email)), `Transferred to ${email}`, true);
     }
   };

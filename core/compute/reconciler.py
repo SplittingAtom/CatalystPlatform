@@ -375,6 +375,14 @@ async def reconcile_once(
                 logger.debug("reaper delete(%s): %s", refreshed.slug, e)
                 stats["errors"] += 1
 
+    # --- 1a. Changes of owner whose compute pod went away (CAT-399) ------
+    try:
+        from services.compute.runtime_transfer import resume_interrupted
+        stats["transfers_resumed"] = await resume_interrupted(repository, provisioner)
+    except Exception as e:
+        logger.warning("reconcile: interrupted transfers: %s", e)
+        stats["errors"] += 1
+
     # --- 1b. Orphaned-volume reaper -------------------------------------
     # Deleted Runtimes RETAIN their volume for a grace window so it can be
     # inspected/recovered. One that is only failing is never purged (CAT-416).

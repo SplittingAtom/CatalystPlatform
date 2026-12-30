@@ -12,7 +12,7 @@ owner is gone.
   * ``refused``: the caller was not allowed; nothing was done;
   * ``started``: allowed, written BEFORE anything is done. When it cannot be
     written the action does not run, so an unaudited action is impossible;
-  * ``accepted``: a rollback was started and answers later;
+  * ``accepted``: a deploy, rollback or transfer was started and answers later;
   * ``succeeded`` / ``failed``: how it ended.
 """
 

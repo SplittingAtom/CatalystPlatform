@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 
 from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
-from core.compute.provisioner import TransferConflict, TransferFailed
+from core.compute.provisioner import TransferFailed
 from models.compute import AccessTier, RuntimeType, Workspace, WorkspaceAccessLevel, WorkspaceStatus
 from services.compute import (app_deploys, deployment_access as da, favorites, foundry_read,
                               metrics_proxy, model_runtimes_internal, native, pv_files,
@@ -124,6 +124,28 @@ class Repo(DeployRepo):
     def model_deployment_access(self, *_a):
         return None
 
+    # The transfer record, as ComputeRepository keeps it on the row.
+    transfer = None
+    claims = True
+
+    def claim_transfer(self, _id, owner_id, tier, transfer):
+        assert (owner_id, tier) == (self.workspace.owner_id, self.workspace.access_tier.value)
+        if self.claims:
+            self.transfer = {**transfer, "status": "running"}
+        return self.claims
+
+    def get_transfer(self, _id):
+        return self.transfer
+
+    def touch_transfer(self, _id, transfer_id):
+        return self.transfer["id"] == transfer_id and self.transfer["status"] == "running"
+
+    def abandon_transfer(self, _id, transfer_id, status, reason):
+        if not self.touch_transfer(_id, transfer_id):
+            return False
+        self.transfer.update(status="failed", reason=reason, left=status)
+        return True
+
     def __getattr__(self, name):  # any write a refused call must not reach
         if name.startswith(("__", "grants", "writes")):
             raise AttributeError(name)
@@ -146,8 +168,11 @@ def world(monkeypatch):
         prov.stop_workspace = AsyncMock()
         prov.start_workspace = AsyncMock(return_value=ws)
         prov.delete_workspace = AsyncMock()
-        prov.transfer_workspace = AsyncMock(
-            return_value=ws.model_copy(update={"status": WorkspaceStatus.STOPPED}))
+
+        async def transfer(_id, claimed):
+            repo.transfer["status"] = "succeeded"
+            return ws.model_copy(update={"status": WorkspaceStatus.STOPPED})
+        prov.transfer_workspace = AsyncMock(side_effect=transfer)
         prov.refresh_workspace_runtime_status = AsyncMock(side_effect=RuntimeError("no k8s"))
         prov.runtime_health = AsyncMock(return_value={
             "ready": False, "restart_count": 3, "crash_reason": "Out of memory", "replicas": 1})
@@ -192,7 +217,7 @@ def world(monkeypatch):
                 return client.request(method, path.format(id=ws.id, ns=ws.namespace), json=body)
         w.call = call
         w.touched = lambda: (
-            repo.writes or repo.rows or pod.scripts or pod.delete_namespace.await_count
+            repo.writes or repo.rows or repo.transfer or pod.scripts or pod.delete_namespace.await_count
             or any(m.await_count for m in (prov.stop_workspace, prov.start_workspace,
                                            prov.delete_workspace, prov.transfer_workspace)))
         return w
@@ -343,9 +368,13 @@ def test_stop_roll_back_transfer_and_delete(world, who):
     assert "--disambiguate=abc1234" in w.pod.script("fetch")
 
     r = w.call(who, *TRANSFER[0])
-    assert r.status_code == 200, r.text
-    assert w.prov.transfer_workspace.await_args.args == (w.ws, MEMBER.id)
-    assert r.json()["status"] == "stopped" and "Mo has to start it" in r.json()["next"]
+    assert r.status_code == 202, r.text
+    assert (r.json()["status"], r.json()["done"]) == ("running", False)
+    runtime_id, claimed = w.prov.transfer_workspace.await_args.args
+    assert (runtime_id, claimed["from"], claimed["to"]) == (
+        w.ws.id, str(OWNER.id), str(MEMBER.id))
+    ended = w.call(who, "GET", r.json()["status_url"]).json()
+    assert ended["transferred"] and "Mo has to start it" in ended["next"]
 
     assert w.call(who, *DELETE[0]).status_code == 204
     w.prov.delete_workspace.assert_awaited_once_with(w.ws.id, who.id)
@@ -354,9 +383,11 @@ def test_stop_roll_back_transfer_and_delete(world, who):
         ("stop", "started", role), ("stop", "succeeded", role),
         ("rollback", "started", role), ("rollback", "accepted", role),
         ("rollback", "succeeded", role),
-        ("transfer", "started", role), ("transfer", "succeeded", role),
+        ("transfer", "started", role), ("transfer", "accepted", role),
+        ("transfer", "succeeded", role),
         ("delete", "started", role), ("delete", "succeeded", role)]
-    first, moved = w.repo.audits[0][3], w.repo.audits[6][3]
+    first, moved = w.repo.audits[0][3], w.repo.audits[7][3]
+    assert (moved["actor_id"], moved["actor_email"]) == (str(who.id), who.email)
     assert (first["name"], first["workspace"], first["project"], first["access"]) == (
         "shop", "acme", "acme/web", "workspace")
     assert (first["owner_id"], first["actor_id"], first["actor_email"]) == (
@@ -431,11 +462,19 @@ def test_transfer_refusals(world):
                 {"new_owner_email": "mo@example.com", "access_tier": "public"}):
         assert w.call(ADMIN, "POST", path, bad).status_code == 422
     assert not w.touched()
-    w.prov.transfer_workspace.side_effect = TransferConflict("busy")
+    w.repo.claims = False
     assert w.call(ADMIN, *TRANSFER[0]).status_code == 409
-    w.prov.transfer_workspace.side_effect = TransferFailed("the pod stayed")
-    r = w.call(ADMIN, *TRANSFER[0])
-    assert r.status_code == 502 and "not transferred" in r.json()["detail"]
+    assert not w.touched()
+    w.repo.claims = True
+    w.prov.transfer_workspace.side_effect = TransferFailed("the pod stayed", WorkspaceStatus.ERROR)
+    ended = w.call(ADMIN, "GET", w.call(ADMIN, *TRANSFER[0]).json()["status_url"]).json()
+    assert (ended["status"], ended["done"], ended["transferred"]) == ("failed", True, False)
+    assert "not transferred: the pod stayed" in ended["reason"]
+    assert w.repo.transfer["left"] == "error"
+    assert w.repo.outcomes()[-1] == ("transfer", "failed", "workspace_admin")
+    w.prov.transfer_workspace.side_effect = RuntimeError("db password is hunter2")
+    ended = w.call(ADMIN, "GET", w.call(ADMIN, *TRANSFER[0]).json()["status_url"]).json()
+    assert ended["status"] == "failed" and "hunter2" not in str(ended)
     locked = world(_app(locked=True))
     assert locked.call(ADMIN, *TRANSFER[0]).status_code == 409 and not locked.touched()
 
@@ -451,7 +490,29 @@ def test_only_an_application_is_transferred_here(world):
 def test_the_owner_and_a_super_admin_transfer_a_private_one(world):
     for who in (OWNER, ROOT):
         w = world(_app("private"))
-        assert w.call(who, *TRANSFER[0]).status_code == 200
+        assert w.call(who, *TRANSFER[0]).status_code == 202
+
+
+def test_who_may_follow_a_transfer(world):
+    """Whoever asked for it, to its end, though the application is private and
+    someone else's by then; nobody else learns that there is one."""
+    w = world(_app("private"))
+    url = w.call(OWNER, *TRANSFER[0]).json()["status_url"]
+    w.ws.owner_id = MEMBER.id
+    assert w.call(OWNER, "GET", url).json()["transferred"] is True
+    assert w.call(MEMBER, "GET", url).status_code == 200
+    for who in (ADMIN, STRANGER):
+        assert w.call(who, "GET", url).json() == {"detail": da.NOT_FOUND}
+    other = f"/runtimes/{{id}}/transfers/{uuid4()}"
+    assert w.call(MEMBER, "GET", other).status_code == 404
+    assert w.call(OWNER, "GET", other).json() == {"detail": da.NOT_FOUND}
+
+
+def test_the_health_of_a_deleted_application_is_404(world):
+    w = world(_app(status=WorkspaceStatus.TERMINATED))
+    for who in (OWNER, ROOT):
+        assert w.call(who, "GET", "/runtimes/{id}/health").status_code == 404
+    w.prov.runtime_health.assert_not_awaited()
 
 
 # ── model containers ───────────────────────────────────────────────────────

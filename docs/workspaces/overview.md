@@ -135,6 +135,24 @@ former owner's group grants are removed. When a step fails the former owner
 stays the owner, nothing runs with a half-changed identity, and the transfer
 can be repeated.
 
+Waiting for the container to go can take minutes, so the transfer of an
+application answers `202` with a `transfer_id` and goes on by itself:
+
+```
+GET /runtimes/{id}/transfers/{transfer_id}
+  -> {"status": "running|succeeded|failed", "done": true, "reason": null, "next": "..."}
+```
+
+Whoever started it can follow it to its end, also when the application is
+private and out of their sight afterwards. Until then the application is
+`stopping` and refuses start, stop and delete. If the compute pod doing the
+work goes away, another one finishes the transfer within about two minutes.
+After a failure the application is `stopped`, or `error` when its container was
+not seen gone (within 5 minutes); the status then follows what the cluster
+reports. It is never put back to `ready`. The record of the latest transfer is
+kept on the Runtime's row; each one is in the audit log, as `started`,
+`accepted` and then `succeeded` or `failed`.
+
 **A model keeps serving.** Its container is a frozen artifact without anyone's
 credentials. Deployment keys stay valid, the former owner's too, because other
 systems call the model with them; the answer counts them in
@@ -372,6 +390,13 @@ half-way included (`terminated_at` is set when the deletion is requested). An
 instance that is only in `error` keeps its volume until somebody deletes it
 (CAT-416). Starting or stopping an instance after a failed deletion, or its
 coming up again, voids that deletion.
+
+The address of an application is free as soon as it is deleted (status
+`terminated`), so one with the same name can be created while the old volume
+can still be recovered (CAT-419). A name that another application has answers
+`409`. A deletion that failed keeps the address until the workload is gone.
+A deleted application whose address was given away meanwhile cannot be brought
+back (`409`); its files can still be recovered on the Storage page.
 
 ## Deploy
 

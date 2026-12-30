@@ -318,11 +318,12 @@ async def update_access(runtime_id: UUID, request: Request,
     return resp.json()
 
 
-@router.post("/{runtime_id}/transfer")
+@router.post("/{runtime_id}/transfer", status_code=202)
 async def transfer(runtime_id: UUID, request: Request,
                    user: CatalystUser = Depends(require_user)):
     """Give an application to another Workspace member (CAT-399). Compute
-    decides who may, from the caller's own token."""
+    decides who may, from the caller's own token, and answers with a
+    ``transfer_id`` to follow: stopping the application can take minutes."""
     try:
         body = await request.json()
     except ValueError:
@@ -330,11 +331,16 @@ async def transfer(runtime_id: UUID, request: Request,
     if not isinstance(body, dict):
         raise HTTPException(status_code=400, detail="a JSON object is required")
     resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/transfer", body)
+    return _started_or_raise(resp, "transfer failed")
+
+
+@router.get("/{runtime_id}/transfers/{transfer_id}")
+async def transfer_status(runtime_id: UUID, transfer_id: UUID, request: Request,
+                          user: CatalystUser = Depends(require_user)):
+    """How a transfer is going, or how it ended."""
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/transfers/{transfer_id}")
     if resp.status_code != 200:
-        detail = "transfer failed"
-        try: detail = resp.json().get("detail", detail)
-        except Exception: pass
-        raise HTTPException(status_code=resp.status_code, detail=detail)
+        raise HTTPException(status_code=resp.status_code, detail=_reason(resp, "transfer not found"))
     return resp.json()
 
 

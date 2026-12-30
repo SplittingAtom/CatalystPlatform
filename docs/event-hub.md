@@ -202,7 +202,7 @@ An event whose Workspace cannot be determined is delivered to super admins only.
 | `serving.deployment.failed` | `events:serving` | A deploy, promote or rollback did not finish (`data.error`, at most 500 characters) |
 | `serving.deployment.unhealthy` | `events:serving` | A model that was healthy no longer is: its container stopped, failed or is gone (`data.status`, `data.message`). New in CAT-396 |
 | `serving.deployment.status_changed` | `events:serving` | Every status change, the recovery included |
-| `compute.application.deployed` | `events:compute` | A deploy or rollback of an application finished (`data.kind` is `deploy` or `rollback`, with `ref`, `commit_sha`, `deploy_id`), or a new application became ready (`kind` is `provision`). New in CAT-396 |
+| `compute.application.deployed` | `events:compute` | A deploy or rollback of an application finished (`data.kind` is `deploy` or `rollback`, with `ref`, `commit_sha`, `deploy_id`), or a new application became ready for the first time (`kind` is `provision`; a later start is `compute.runtime.ready` only). New in CAT-396 |
 | `compute.application.failed` | `events:compute` | A deploy or rollback failed (`data.step`, `data.reason`), or an application never became ready. New in CAT-396 |
 | `compute.application.unhealthy` | `events:compute` | An application that was serving crashed, or restarted three times in 15 minutes (`data.reason`). New in CAT-396 |
 

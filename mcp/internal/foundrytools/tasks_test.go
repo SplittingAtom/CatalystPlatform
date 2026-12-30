@@ -592,6 +592,17 @@ func TestDeployAppConflictSaysHowToGoOn(t *testing.T) {
 	mustContain(t, failure(t, res, err), "runtime is not running", "start_runtime", "runtime_id "+idB, "get_deployment")
 }
 
+// The address is free again once an application is deleted (CAT-419); one that
+// another application really has is said in plain words, with the way out.
+func TestDeployAppWithATakenAddressSaysHowToGoOn(t *testing.T) {
+	f := newFakeCompute(t)
+	appList(t, f)
+	containersFixture(t, f)
+	f.byMethod("/runtimes", map[string]string{http.MethodPost: `409 {"detail":"The address 'acme-site-web' is in use by another application. Choose another subdomain, or delete that application first."}`})
+	res, err := call(t, taskSession(t, f), "deploy_app", map[string]any{"workspace_ref": "acme", "project_ref": "site", "name": "web"})
+	mustContain(t, failure(t, res, err), "'acme-site-web' is in use by another application", "with another subdomain", "Nothing was created")
+}
+
 func TestDeployAppNamesTheContainersItCanUse(t *testing.T) {
 	f := newFakeCompute(t)
 	appList(t, f)

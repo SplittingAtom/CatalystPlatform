@@ -242,9 +242,11 @@ CREATE INDEX IF NOT EXISTS idx_compute_workspaces_updated ON compute_workspaces(
 CREATE INDEX IF NOT EXISTS idx_compute_workspaces_active
     ON compute_workspaces(owner_id, status)
     WHERE status NOT IN ('terminated');
--- App subdomains are globally unique when set (D7).
+-- App subdomains are globally unique when set (D7), among applications that are
+-- not deleted: a deleted one keeps its row while its volume can be recovered,
+-- but not its address (CAT-419; mirrors migrations/subdomain_reuse.sql).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_compute_workspaces_subdomain
-    ON compute_workspaces(subdomain) WHERE subdomain IS NOT NULL;
+    ON compute_workspaces(subdomain) WHERE subdomain IS NOT NULL AND status <> 'terminated';
 
 -- Agent run history (v1.4, D16). No FK — rows OUTLIVE the Runtime.
 CREATE TABLE IF NOT EXISTS agent_runs (

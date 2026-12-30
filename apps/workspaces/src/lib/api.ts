@@ -965,9 +965,16 @@ export const stopRuntime = (id: string) =>
   bff<unknown>(`/runtimes/${id}/stop`, { method: "POST" });
 export const setRuntimeAccess = (id: string, access_tier: AccessTier) =>
   bff<unknown>(`/runtimes/${id}/access`, { method: "PATCH", body: JSON.stringify({ access_tier }) });
+/** A transfer of an application. It runs in the background: poll it until `done`. */
+export interface RuntimeTransfer {
+  transfer_id: string; status: "running" | "succeeded" | "failed"; done: boolean;
+  owner_name: string; reason: string | null; next: string | null;
+}
 export const transferRuntime = (id: string, new_owner_email: string) =>
-  bff<{ owner_name: string; next?: string }>(`/runtimes/${id}/transfer`,
+  bff<RuntimeTransfer>(`/runtimes/${id}/transfer`,
     { method: "POST", body: JSON.stringify({ new_owner_email }) });
+export const getRuntimeTransfer = (id: string, transferId: string) =>
+  bff<RuntimeTransfer>(`/runtimes/${id}/transfers/${transferId}`);
 export const setDeploymentAccess = (ws: string, proj: string, slug: string, access: AccessTier) =>
   bff<unknown>(`${SVM(ws, proj, slug)}/deployment/access`,
     { method: "PUT", body: JSON.stringify({ access }) });
