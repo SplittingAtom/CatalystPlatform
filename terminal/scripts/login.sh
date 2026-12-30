@@ -142,8 +142,12 @@ case "${1:-}" in
         exit $?
         ;;
     --test)
+        if [ -z "${CATALYST_TEST_PASSWORD:-}" ]; then
+            echo -e "${RED}Set CATALYST_TEST_PASSWORD to use --test.${NC}" >&2
+            exit 1
+        fi
         echo -e "${CYAN}Logging in with test account...${NC}"
-        do_login "claude@splittingatom.com" "catalyst123"
+        do_login "claude@splittingatom.com" "$CATALYST_TEST_PASSWORD"
         exit $?
         ;;
     "")

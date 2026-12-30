@@ -62,7 +62,7 @@ curl -H "X-API-Key: sk_live_your_key_here" \
 # Get a token
 TOKEN=$(curl -s -X POST http://192.168.1.18:8000/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"claude@splittingatom.com","password":"catalyst123"}' \
+  -d '{"email":"claude@splittingatom.com","password":"'"$CATALYST_TEST_PASSWORD"'"}' \
   | jq -r '.access_token')
 
 # Use Bearer header

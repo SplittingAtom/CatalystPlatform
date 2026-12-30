@@ -10,7 +10,7 @@ export FLIGHT_GRPC="${FLIGHT_GRPC:-grpc+tls://catalyst-flight.atom.splittingatom
 
 # --- Auth (measure with enforcement ON) ---
 export BENCH_EMAIL="${BENCH_EMAIL:-claude@splittingatom.com}"
-export BENCH_PASSWORD="${BENCH_PASSWORD:-catalyst123}"
+export BENCH_PASSWORD="${BENCH_PASSWORD:-${CATALYST_TEST_PASSWORD:?set BENCH_PASSWORD or CATALYST_TEST_PASSWORD}}"
 
 # --- Bench namespace prefix (NEVER touch prod namespaces) ---
 export BENCH_CATALOG="${BENCH_CATALOG:-bench}"          # catalog.namespace strictly two-level

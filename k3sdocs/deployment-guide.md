@@ -194,7 +194,7 @@ sudo kubectl exec deployment/api -n catalyst -- curl -s -X POST \
   http://supabase-auth:9999/admin/users \
   -H "Authorization: Bearer $SERVICE_KEY" \
   -H 'Content-Type: application/json' \
-  -d '{"email": "admin@splittingatom.com", "password": "Catalyst123", "email_confirm": true}'
+  -d '{"email": "admin@splittingatom.com", "password": "<choose-a-strong-password>", "email_confirm": true}'
 
 # Note the user ID from the response, then register in Catalyst
 sudo kubectl exec supabase-db-0 -n catalyst -- psql -U supabase -d supabase -c "
