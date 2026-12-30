@@ -2102,6 +2102,12 @@ Delete a subscription (owner only).
 {"status": "deleted"}
 ```
 
+### GET /event-hub/catalog, POST /event-hub/filter-trial, POST /event-hub/subscriptions/{subscription_id}/test
+
+The event catalog, a filter tried against recent events, and a sample event sent to one of your own subscriptions. See [section 6.2 of the Event Hub Guide](./event-hub.md#62-the-event-catalog-and-trying-a-trigger).
+
+---
+
 ### GET /event-hub/sse
 Server-Sent Events endpoint for real-time streaming. Since `EventSource` doesn't support custom headers, auth is passed via the `token` query parameter.
 

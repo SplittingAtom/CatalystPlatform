@@ -1,16 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import { GitBranch, Radio, Zap } from "lucide-react";
+import { BookOpen, GitBranch, Radio, Zap } from "lucide-react";
 import { SettingsShell } from "@/components/settings-nav";
 import { Firehose } from "@/components/event-hub/firehose";
+import { Catalog } from "@/components/event-hub/catalog";
 import { CascadeView } from "@/components/event-hub/cascade-view";
 
-type Tab = "firehose" | "cascade";
+type Tab = "firehose" | "cascade" | "catalog";
 
 const TABS: Array<{ key: Tab; label: string; icon: typeof Zap }> = [
   { key: "firehose", label: "Firehose", icon: Radio },
   { key: "cascade", label: "Cascade", icon: GitBranch },
+  { key: "catalog", label: "Catalog", icon: BookOpen },
 ];
 
 export default function EventHubPage() {
@@ -23,7 +25,7 @@ export default function EventHubPage() {
           <Zap className="h-6 w-6 text-primary" /> Event Hub Console
         </h1>
         <p className="text-sm text-muted-foreground hidden md:block">
-          live platform events, and the chain behind any one of them
+          live platform events, the chain behind any one of them, and what each type means
         </p>
       </div>
 
@@ -45,6 +47,7 @@ export default function EventHubPage() {
 
       {tab === "firehose" && <Firehose />}
       {tab === "cascade" && <CascadeView />}
+      {tab === "catalog" && <Catalog />}
     </SettingsShell>
   );
 }

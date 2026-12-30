@@ -140,6 +140,32 @@ class GroupAckRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Trying a filter or a subscription (CAT-398)
+# ---------------------------------------------------------------------------
+
+class FilterTrialRequest(BaseModel):
+    """The same streams, types and filters a subscription would have."""
+
+    streams: list[str] = Field(..., min_length=1, max_length=30)
+    event_types: Optional[list[str]] = Field(default=None, max_length=200)
+    filters: dict[str, Any] = Field(default_factory=dict)
+    hours: int = Field(default=24, ge=1, le=168)
+    limit: int = Field(default=20, ge=1, le=100)
+
+    @field_validator("filters")
+    @classmethod
+    def validate_filters(cls, v: dict[str, Any]) -> dict[str, Any]:
+        from core.event_filters import validate_subject_filters
+        return validate_subject_filters(v)
+
+
+class TestEventRequest(BaseModel):
+    __test__ = False  # not a pytest class
+
+    event_type: str = Field(..., max_length=100)
+
+
+# ---------------------------------------------------------------------------
 # Event response models
 # ---------------------------------------------------------------------------
 
