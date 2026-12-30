@@ -30,14 +30,7 @@ from services.compute.env_routes import router as env_router
 from services.compute.favorites import router as favorites_router
 from services.compute.foundry_read import router as foundry_read_router
 from services.compute.foundry_write import router as foundry_write_router
-from services.compute.agents import router as agents_router
-from services.compute.agent_definitions_routes import router as agent_definitions_router
-from services.compute.agent_skills_routes import router as agent_skills_router
-from services.compute.agent_settings_routes import router as agent_settings_router
-from services.compute.agent_mcp_routes import router as agent_mcp_router
-from services.compute.agent_memory_routes import router as agent_memory_router
 from services.compute.agent_headless import router as agent_headless_router
-from services.compute.agents import start_approval_sweeper
 from services.compute.metrics_proxy import router as metrics_proxy_router
 from services.compute.native import router as native_router
 from services.compute.reactions import router as reactions_router
@@ -99,27 +92,8 @@ app.include_router(pv_files_router)
 # Named-query metrics proxy (GBAC-scoped Prometheus; the only browser↔Prom path).
 app.include_router(metrics_proxy_router)
 
-# Agent invocation choke point (v1.4): the only path to an agent.
-app.include_router(agent_definitions_router)
-app.include_router(agent_skills_router)
-
-
-@app.on_event("startup")
-async def _seed_catalog_skills() -> None:
-    """D6 catalog seed (idempotent; best-effort — the service must start without MinIO)."""
-    import asyncio as _asyncio
-    from services.compute.agent_skills_routes import get_skill_store, seed_catalog_skills
-    from services.compute.agents import get_agents_repository
-    try:
-        counts = await _asyncio.to_thread(seed_catalog_skills, get_agents_repository(), get_skill_store())
-        logging.getLogger(__name__).info("catalog skills: %s", counts)
-    except Exception as e:
-        logging.getLogger(__name__).warning("catalog skill seeding failed: %s", e)
-app.include_router(agent_settings_router)
-app.include_router(agent_mcp_router)
-app.include_router(agent_memory_router)
+# Headless runs of a published agent definition; removed with Reactions (CAT-401).
 app.include_router(agent_headless_router)
-app.include_router(agents_router)
 
 # Reactions — event→agent wire (spec 0caa3c5e P2). CRUD + arm/disarm + dry-run.
 app.include_router(reactions_router)
@@ -160,7 +134,6 @@ async def healthz():
 
 @app.on_event("startup")
 async def startup():
-    start_approval_sweeper()  # D9: pending approvals past their TTL are denied even if the pod is gone
     try:
         if is_feature_enabled("workspaces_enabled"):
             from api.routes.workspaces import get_repository as _get_compute_repo

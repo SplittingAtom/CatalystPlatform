@@ -825,7 +825,8 @@ from `core/compute/config.py:325-328`; `enabled` is False when the token is empt
 | `authorize_scope(...)` | `132-164` | env-var admin tiers; not a membership check |
 
 There is **no method to list a user's orgs** and no public member check. Compute's membership
-check lives in `services/compute/agent_definitions_routes.py`:
+check lives in `services/compute/workspace_membership.py` (`is_workspace_member`; it was in
+`agent_definitions_routes.py` until CAT-388):
 
 ```python
 async def _is_workspace_member(workspace_ref, user):        # :88-103

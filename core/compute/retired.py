@@ -1,4 +1,4 @@
-"""Containers retired from the Foundry catalog (CAT-403, decision D7).
+"""Containers retired from the Foundry catalog (CAT-403, CAT-388, decision D7).
 
 Kaiju is the only place agents run, so Langflow, n8n, opencode and the
 Claude Code workspace left the catalog on 2026-12-30: their images, seeds and
@@ -8,11 +8,16 @@ created from them. Those rows are kept — ``compute_workspaces.runtime_id`` is
 ``ON DELETE RESTRICT``, and deleting a Runtime or its volume is the owner's
 decision — but nothing may be started from them.
 
-``docker/supabase/migrations/retire_agent_containers.sql`` marks the rows
-``disabled`` so the catalog shows them as unavailable. The check here is the
-part that cannot be undone from the admin console: creating or starting a
-Runtime on one of these slugs is refused even if the row is set back to
-``ready``. Stopping and deleting such a Runtime still work.
+CAT-388 added ``foundry-agent``, the reference agent image that only the removed
+conversational agents could use. ``catalyst-agent-pi`` is not here: headless
+runs, which Reactions start, still boot it until CAT-401 removes both.
+
+``docker/supabase/migrations/retire_agent_containers.sql`` and
+``retire_foundry_agent_container.sql`` mark the rows ``disabled`` so the catalog
+shows them as unavailable. The check here is the part that cannot be undone from
+the admin console: creating or starting a Runtime on one of these slugs is
+refused even if the row is set back to ``ready``. Stopping and deleting such a
+Runtime still work.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ RETIRED_CONTAINERS: dict[str, str] = {
     "opencode-tui": "opencode",
     "opencode-web": "opencode",
     "opencode-agent": "opencode",
+    "foundry-agent": "Foundry agent",
 }
 
 

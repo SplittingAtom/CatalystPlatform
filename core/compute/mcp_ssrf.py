@@ -1,8 +1,9 @@
-"""SSRF filter for third-party MCP server URLs (spec fc2ee8af D7).
+"""SSRF filter for addresses a third party gives us (spec fc2ee8af D7).
 
-A registered URL is fetched by the control plane (discovery, tools/list) and by
-every agent pod, so it must never point inside the cluster or at the cloud
-metadata service. Rules: ``https`` only, no userinfo, no loopback / private /
+Written for the MCP servers agents connected to (removed, CAT-388); MCP sign-in
+uses it for client metadata documents (``core/oauth/client_metadata.py``). The
+control plane fetches such a URL, so it must never point inside the cluster or
+at the cloud metadata service. Rules: ``https`` only, no userinfo, no loopback / private /
 link-local / multicast / reserved / unspecified target — whether written as a
 literal or reached through DNS (every resolved address is checked, which closes
 the rebind-to-private gap for the validation step). Internal name suffixes

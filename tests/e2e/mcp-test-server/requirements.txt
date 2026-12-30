@@ -1,5 +1,0 @@
-mcp==2.2.0
-uvicorn
-starlette
-httpx
-python-multipart

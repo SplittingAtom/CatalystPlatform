@@ -2,7 +2,7 @@
 
 Covers: run-aware idle (never hibernate mid-run), the wake helper and its
 ``agent.runtime.woke`` event, the ``agent.runtime.*`` publisher, deterministic
-per-(principal, workspace) pod naming + lookup, the Project-scope rule for
+per-(principal, workspace) pod naming, the Project-scope rule for
 persistent agents, and ``workspace_ref`` threading through ``resolve_config``.
 """
 
@@ -187,7 +187,7 @@ async def test_wake_start_failure_is_surfaced():
 
 
 # --------------------------------------------------------------------------- #
-# agent_pods: deterministic per-(principal, workspace) naming + lookup
+# agent_pods: deterministic per-(principal, workspace) naming
 # --------------------------------------------------------------------------- #
 
 def test_agent_pod_name_is_deterministic_and_slug_safe():
@@ -204,43 +204,6 @@ def test_agent_pod_name_does_not_collide_on_slug_collapse_or_truncation():
     assert agent_pods.agent_pod_name(long_a, "u") != agent_pods.agent_pod_name(long_b, "u")
 
 
-class _EnsureRepo(_PodRepo if False else object):
-    def __init__(self): self.rows = []
-    def list_workspaces_for_user(self, owner_id, include_terminated=False):
-        return [r for r in self.rows if r.owner_id == owner_id]
-
-
-async def test_ensure_creates_when_absent_then_finds():
-    owner = uuid4(); repo = _EnsureRepo(); made = []
-
-    async def create(name):
-        ws = _ws(name=name, owner_id=owner, workspace_ref="acme"); repo.rows.append(ws); made.append(name); return ws
-
-    first = await agent_pods.ensure_agent_runtime(repo, owner, "acme", "u1", create)
-    second = await agent_pods.ensure_agent_runtime(repo, owner, "acme", "u1", create)
-    assert first.created is True and second.created is False
-    assert second.runtime is first.runtime and len(made) == 1
-
-
-async def test_ensure_returns_winner_when_create_loses_race():
-    owner = uuid4(); repo = _EnsureRepo()
-    winner = _ws(name=agent_pods.agent_pod_name("acme", "u1"), owner_id=owner, workspace_ref="acme")
-
-    async def create(name):
-        repo.rows.append(winner)  # the concurrent call landed first
-        raise RuntimeError("duplicate key value violates unique constraint")
-
-    res = await agent_pods.ensure_agent_runtime(repo, owner, "acme", "u1", create)
-    assert res.created is False and res.runtime is winner
-
-
-async def test_ensure_reraises_genuine_create_failure():
-    async def create(name):
-        raise RuntimeError("provisioning failed")
-    with pytest.raises(RuntimeError, match="provisioning failed"):
-        await agent_pods.ensure_agent_runtime(_EnsureRepo(), uuid4(), "acme", "u1", create)
-
-
 def test_create_workspace_route_is_still_registered():
     """Regression guard: the scope helper must not sit between the decorator and the handler."""
     from api.routes.workspaces import router
@@ -253,29 +216,6 @@ def test_agent_pod_name_rejects_blank():
         agent_pods.agent_pod_name("", "u")
     with pytest.raises(ValueError):
         agent_pods.agent_pod_name("ws", " ")
-
-
-class _PodRepo:
-    def __init__(self, rows):
-        self.rows = rows
-
-    def list_workspaces_for_user(self, owner_id, include_terminated=False):
-        return [r for r in self.rows if r.owner_id == owner_id]
-
-
-def test_find_agent_runtime_matches_owner_workspace_and_live_status():
-    owner = uuid4(); other = uuid4()
-    name = agent_pods.agent_pod_name("acme", "u1")
-    live = _ws(name=name, owner_id=owner, workspace_ref="acme", status=WorkspaceStatus.STOPPED)
-    dead = _ws(name=name, owner_id=owner, workspace_ref="acme", status=WorkspaceStatus.TERMINATED)
-    foreign = _ws(name=name, owner_id=other, workspace_ref="acme")
-    otherws = _ws(name=agent_pods.agent_pod_name("beta", "u1"), owner_id=owner, workspace_ref="beta")
-    found = agent_pods.find_agent_runtime(_PodRepo([dead, otherws, foreign, live]), owner, "acme", "u1")
-    assert found is live
-
-
-def test_find_agent_runtime_none_when_absent():
-    assert agent_pods.find_agent_runtime(_PodRepo([]), uuid4(), "acme", "u1") is None
 
 
 # --------------------------------------------------------------------------- #

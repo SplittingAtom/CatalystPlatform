@@ -76,25 +76,13 @@ APP_QUERIES: dict[str, str] = {
 }
 APP_UNITS = {"app_request_rate": "req/s", "app_error_rate": "ratio", "app_latency": "s"}
 
-# Agent operational metrics (v1.4 D18) from the invocation service, scoped by the
-# agent's namespace. Token accounting stays on the DB path (D19), never here.
-AGENT_QUERIES: dict[str, str] = {
-    "agent_invocations": 'sum(rate(catalyst_agent_invocations_total{{{ns}}}[5m]))',
-    "agent_run_duration": (
-        'histogram_quantile(0.95, sum(rate('
-        'catalyst_agent_run_duration_seconds_bucket{{{ns}}}[5m])) by (le))'
-    ),
-    "agent_queue_depth": 'sum(catalyst_agent_active_runs{{{ns}}})',
-}
-AGENT_UNITS = {"agent_invocations": "inv/s", "agent_run_duration": "s", "agent_queue_depth": "runs"}
-
 # Instant snapshots (multi-value dicts), not time series.
 SCOPE_QUERIES = {"workspace_rollup", "cluster_capacity"}
 
-# Nothing is reserved anymore — all three types are live as of v1.4.
+# Nothing is reserved anymore.
 RESERVED_QUERIES: set[str] = set()
 
-ALL_KNOWN = (set(RUNTIME_QUERIES) | set(APP_QUERIES) | set(AGENT_QUERIES)
+ALL_KNOWN = (set(RUNTIME_QUERIES) | set(APP_QUERIES)
              | SCOPE_QUERIES | RESERVED_QUERIES)
 
 
@@ -257,27 +245,24 @@ async def _scalar(promql: str) -> float:
 
 # ── Query builders ──────────────────────────────────────────────────────────
 
-_PER_RUNTIME = set(RUNTIME_QUERIES) | set(APP_QUERIES) | set(AGENT_QUERIES)
+_PER_RUNTIME = set(RUNTIME_QUERIES) | set(APP_QUERIES)
 
 
 def _runtime_promql(namespace: str, query: str) -> str:
-    """Build the scoped PromQL for a per-Runtime / App / Agent query. Apps scope
-    by their Traefik service; Runtimes + Agents by their pod namespace."""
+    """Build the scoped PromQL for a per-Runtime / App query. Apps scope by
+    their Traefik service; Runtimes by their pod namespace."""
     if query in APP_QUERIES:
         svc = f'service=~"{namespace}-.*@kubernetes"'
         return APP_QUERIES[query].format(svc=svc)
-    if query in AGENT_QUERIES:
-        return AGENT_QUERIES[query].format(ns=f'namespace="{namespace}"')
     return RUNTIME_QUERIES[query].format(ns=f'namespace="{namespace}"')
 
 
 def _unit_for(query: str) -> str:
-    return (RUNTIME_UNITS.get(query) or APP_UNITS.get(query)
-            or AGENT_UNITS.get(query) or "")
+    return RUNTIME_UNITS.get(query) or APP_UNITS.get(query) or ""
 
 
 async def runtime_series(namespace: str, query: str, window: str) -> dict:
-    """One per-Runtime/App/Agent named query over a window, scoped to namespace."""
+    """One per-Runtime/App named query over a window, scoped to namespace."""
     _validate_query_name(query, _PER_RUNTIME)
     window_s, step_s = _validate_window(window)
     series = await _range_series(_runtime_promql(namespace, query), window_s, step_s)

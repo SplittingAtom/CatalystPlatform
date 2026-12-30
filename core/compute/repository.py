@@ -755,18 +755,8 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                  duration_ms, str(run_id)),
             )
 
-    def list_agent_runs(self, workspace_id: UUID, limit: int = 50) -> list[dict]:
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "SELECT id, kind, status, tokens_in, tokens_out, transcript_key, "
-                "error, started_at, finished_at, duration_ms, caller_id "
-                "FROM agent_runs WHERE workspace_id=%s ORDER BY started_at DESC LIMIT %s",
-                (str(workspace_id), limit),
-            )
-            return [dict(r) for r in cursor.fetchall()]
-
     def count_active_agent_runs(self, workspace_id: UUID) -> int:
-        """Currently running/queued runs — for the concurrency guard (D15)."""
+        """Currently running/queued runs: an agent with one is not idle."""
         with self._get_cursor() as cursor:
             cursor.execute(
                 "SELECT COUNT(*) AS c FROM agent_runs "
@@ -785,17 +775,6 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
             )
             row = cursor.fetchone()
             return row["t"] if row else None
-
-    def agent_month_tokens(self, workspace_id: UUID) -> int:
-        """Total tokens (in+out) this calendar month — for the quota (D15)."""
-        with self._get_cursor() as cursor:
-            cursor.execute(
-                "SELECT COALESCE(SUM(tokens_in + tokens_out),0) AS t FROM agent_runs "
-                "WHERE workspace_id=%s AND started_at >= date_trunc('month', NOW())",
-                (str(workspace_id),),
-            )
-            row = cursor.fetchone()
-            return int(row["t"]) if row else 0
 
     def get_deploys(self, workspace_id: UUID) -> list:
         """Deploy history (newest first) for an Application Runtime (D6)."""
@@ -1212,6 +1191,15 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 """SELECT u.email FROM compute_workspaces w
                    JOIN public.users u ON u.id = w.owner_id
                    WHERE w.id = %s AND (w.annotations->>'transferred')::boolean""",
+                (str(workspace_id),))
+            row = cursor.fetchone()
+            return row["email"] if row else None
+
+    def owner_email(self, workspace_id: UUID) -> Optional[str]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT u.email FROM compute_workspaces w
+                   JOIN public.users u ON u.id = w.owner_id WHERE w.id = %s""",
                 (str(workspace_id),))
             row = cursor.fetchone()
             return row["email"] if row else None

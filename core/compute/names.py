@@ -160,10 +160,3 @@ def workspace_selector_labels(slug: str) -> dict[str, str]:
     created). Keeps volatile identity labels out of the selector while the pod
     template still carries the full set."""
     return {"app": WORKSPACE_LABELS_APP, "catalyst.io/workspace-slug": slug}
-
-
-def workspace_mcp_secret_name(slug: str) -> str:
-    """Per-instance Secret holding the owner's MCP connection tokens
-    (``CATALYST_MCP_TOKEN_<id8>``), rewritten on every spin-up/resume
-    (Catalyst Agents D7). Never mounted as a file: envFrom only."""
-    return f"mcp-tokens-{slug}"

@@ -100,7 +100,7 @@ The owner wants to be asked. The rules:
 
 **Clients you must keep working**
 - Kobe's proxy (`SplittingAtom/kobe`, `services/mcp-proxy/src/upstream.ts`): one session per call, `initialize` at `2025-11-25` → `notifications/initialized` → `tools/call` → `DELETE`; sends API keys as **`Authorization: Bearer <key>`**; caps a call at 55 s. Its probe reads `tools/list` and pins name + description + schema + annotations (drift → tool hidden until re-pin; M17 accepts one re-pin at cutover).
-- Foundry (this repo): `apps/workspaces/e2e/agents-mcp.spec.ts` (env `MCP_TEST_URL`, `CATALYST_E2E_*`), consent snapshot per connection; `docs/agents/evidence/mcp.md` is the evidence style to copy. Pi pods use `docker/compute-runtimes/catalyst-agent-pi/pi-config/mcp.template.json` (timeout 120).
+- Foundry (this repo): `apps/workspaces/e2e/agents-mcp.spec.ts` (env `MCP_TEST_URL`, `CATALYST_E2E_*`), consent snapshot per connection. Pi pods use `docker/compute-runtimes/catalyst-agent-pi/pi-config/mcp.template.json` (timeout 120).
 
 **Deployment**
 - `k8s/system/api.yaml` is the Deployment pattern (digest-pinned image, env from Secrets). `k8s/ingress/catalyst-ingress.yaml`: three hosts, each a single `/` Prefix; Traefik; the `/mcp` path rule under `catalyst-api.atom.splittingatom.io` goes here in CAT-233. `k8s/system/mcp-test-server.yaml` is a small Deployment you can crib from.

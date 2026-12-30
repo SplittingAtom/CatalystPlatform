@@ -72,8 +72,6 @@ emit events_publish_errors  "$(promq "sum(catalyst_events_publish_errors_total)"
 emit models_events_per_min  "$(promq "sum(rate(catalyst_events_published_total{stream=\"events:models\"}[$RATE_WIN])) * 60")"
 
 # ── 3. Agent fleet + latency ─────────────────────────────────────────────────
-emit agent_active_runs      "$(promq "sum(catalyst_agent_active_runs)")"
-emit agent_run_p95_s        "$(promq "histogram_quantile(0.95, sum(rate(catalyst_agent_run_duration_seconds_bucket[$HIST_WIN])) by (le))")"
 emit spawn_provision_p95_s  "$(promq "histogram_quantile(0.95, sum(rate(catalyst_compute_workspace_provisioning_seconds_bucket[$HIST_WIN])) by (le))")"
 emit workspace_pods         "$(promq "max(catalyst_compute_workspace_pods)")"
 # max by(status) dedups the identical DB-backed gauge across the 3 compute replicas.

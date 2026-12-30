@@ -129,8 +129,9 @@ have write access to the project.
 its owner's data permissions, so: its container is removed; its lake key,
 Model Gateway key and serving token are revoked; and only when all of that is
 confirmed does the owner change. The new owner has to start it. That start is
-their consent, and it makes new credentials that are theirs, including the
-Git credential of the clone on the volume. The URL token is replaced and the
+their consent, and it makes new credentials that are theirs. It also removes
+the former owner's Git credential from the clone on the volume; a deploy brings
+its own. The URL token is replaced and the
 former owner's group grants are removed. When a step fails the former owner
 stays the owner, nothing runs with a half-changed identity, and the transfer
 can be repeated.
@@ -205,11 +206,10 @@ runs must declare that type in its `supported_types`:
   supports git-ref deploy/rollback (in the background, with a status to
   poll: [application-deploys.md](application-deploys.md)), health, image
   upgrade, and Longhorn snapshot/revert. Cap: `max_application_runtimes`.
-- **agent** — a **headless** service implementing the Foundry Agent Protocol
-  (`POST /invoke`, `POST /chat`, `GET /runs`, `GET /healthz`). Agents get **no
-  Ingress** and are reachable only through the invocation choke point (below).
-  Idle agents hibernate and **wake on invoke** unless `always_on`. Cap:
-  `max_agent_runtimes`.
+- **agent** — being retired. Conversational agents were removed (CAT-388);
+  Kaiju is where agents run. What is left is the headless run that Reactions
+  start, which is frozen and goes with them in CAT-401: see
+  [event-driven-agents.md](../event-driven-agents.md).
 - **model** — one MLServer pod per Model Deployment, serving a pinned model
   version (spec `fb278c86`). Also headless: no Ingress, no PVC (the artifact
   is pulled at startup), readiness gated on the engine's `/v2/health/ready`,
@@ -220,23 +220,6 @@ runs must declare that type in its `supported_types`:
 `application`, `agent` and `model` Runtimes require a project (repo). All
 types emit canonical `compute.runtime.*` events (plus deprecated
 `workspace.*`).
-
-### Agents & the invocation choke point
-
-Agents are never exposed directly — every call is platform-mediated through the
-compute service (`POST /agents/{id}/invoke`, `/chat`, `GET /runs`; see
-`services/compute/agents.py`), which: GBAC-authorizes the caller (non-member →
-403), wakes a hibernated agent (cold-start is acknowledged, not hidden),
-proxies to the headless pod's in-cluster Service, records an `agent_runs` row
-(caller, token usage, status) plus a MinIO transcript (30-day lifecycle), and
-enforces run guards (30-min wall clock; one concurrent run + a small queue) and
-the monthly **token** quota (a loud 429 + `agent.budget.exceeded` when
-exceeded — cost is token-only, no dollar figures on any surface). Notebooks and
-other Runtimes reach agents via `CATALYST_API_URL/agents/{id}/invoke` (the
-Catalyst API proxies to compute). NetworkPolicy allows the `catalyst` namespace
-as an ingress peer so the choke point can reach the agent. Observability:
-`agent_invocations` / `agent_run_duration` / `agent_queue_depth` metrics and
-the **Agents Ops** Grafana dashboard.
 
 ## Model Serving (spec fb278c86)
 
@@ -297,10 +280,7 @@ preinstall `catalyst_lake`. Langflow, n8n, opencode and the Claude Code workspac
 removed on 2026-12-30 (CAT-403): agents run in Kaiju, and a Runtime on one of
 those Containers can no longer be created or started. Admins can add runtimes from the **Containers** page: import an
 image reference or build an inline Dockerfile (Kaniko → Forgejo registry).
-`docker/compute-runtimes/foundry-agent` is the reference **agent** adapter
-(FastAPI on 8099 implementing the Foundry Agent Protocol; queries the lake via
-`CATALYST_API_URL` and the model gateway) — a Container may run it directly or
-ship any image that implements the protocol.
+The `foundry-agent` reference image was retired the same way (CAT-388).
 
 ## Embedded instance view & git integration
 

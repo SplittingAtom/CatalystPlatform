@@ -1,6 +1,8 @@
-"""Control-plane OAuth client for third-party MCP servers (spec fc2ee8af D7).
+"""A standalone OAuth client for MCP servers, used by the sign-in e2e only.
 
-The redirect cannot land in a headless pod, so compute is the OAuth client:
+It was compute's client for third-party MCP servers (``core/compute/mcp_oauth.py``)
+until the agents were removed (CAT-388). It stays here because it is an
+independent implementation to test Catalyst's own MCP sign-in against.
 
 * :func:`discover` — RFC 9728 protected-resource metadata (from the 401's
   ``resource_metadata`` hint or the well-known paths), then the authorization
