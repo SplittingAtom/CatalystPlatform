@@ -11,7 +11,6 @@
 //! column. The shared context keeps the unrestricted providers (CAT-265
 //! refresh) and never sees a policy view, so nothing leaks across callers.
 
-use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -236,10 +235,6 @@ impl Hash for MaskUdf {
 }
 
 impl ScalarUDFImpl for MaskUdf {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn name(&self) -> &str {
         &self.name
     }

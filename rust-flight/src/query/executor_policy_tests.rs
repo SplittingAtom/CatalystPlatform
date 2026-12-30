@@ -177,7 +177,7 @@ async fn shared_context_keeps_the_raw_provider_and_no_policy_view() {
     // The shared registration is still the unrestricted provider: policy views
     // live only in the per-request context.
     let shared = ex.ctx.table_provider("gate0_demo_customers").await.unwrap();
-    assert!(shared.as_any().downcast_ref::<RefreshingTable>().is_some());
+    assert!(shared.is::<RefreshingTable>());
 }
 
 #[tokio::test]

@@ -214,20 +214,18 @@ class DeployOrchestrator:
 
             # Traffic flip: atomic pointer update; the deployed event
             # invalidates the router cache immediately.
-            self._deployments.point_at(
+            pointed = self._deployments.point_at(
                 deployment_id, version_id=str(version["id"]),
                 runtime_id=runtime_id, runtime_url=self._runtime_url(runtime),
                 status="healthy")
+            if pointed is None:
+                raise OrchestrationError("the deployment was deleted during the deploy")
             self._deployments.history_finish(
                 str(history["id"]), status="succeeded", runtime_id=runtime_id)
             publish_serving_event(
                 ("serving.deployment.rolled_back" if action == "rollback"
                  else "serving.deployment.deployed"),
                 deployment_id, event_base, actor_id=actor)
-
-            # Surge complete: the OLD pod stops only after the flip.
-            if previous_runtime_id:
-                await self._delete_runtime(previous_runtime_id, jwt)
         except Exception as e:
             logger.error("deploy %s of %s/%s/%s failed: %s", action,
                          model["workspace"], model["project"], model["slug"], e)
@@ -236,8 +234,11 @@ class DeployOrchestrator:
             if runtime_id:
                 await self._delete_runtime(runtime_id, jwt)
             if previous_runtime_id:
+                # Back to what it was: the old pod may already have been down.
+                before = deployment.get("status")
                 self._deployments.set_status(
-                    deployment_id, status="healthy",
+                    deployment_id,
+                    status=before if before in ("stopped", "failed") else "healthy",
                     status_message=f"{action} of v{version['version']} failed "
                                    f"and was aborted: {e}")
             else:
@@ -249,6 +250,18 @@ class DeployOrchestrator:
             publish_serving_event(
                 "serving.deployment.failed", deployment_id,
                 {**event_base, "error": str(e)}, actor_id=actor)
+            return
+
+        # Surge complete: the OLD pod stops only after the flip, and so does
+        # any pod an interrupted deploy left behind (CAT-383). Outside the try:
+        # a failure here must not tear down the pod that now serves.
+        old = {previous_runtime_id}
+        try:
+            old.update(self._deployments.leftover_runtime_ids(deployment_id))
+        except Exception as e:
+            logger.warning("leftover pods of %s not listed: %s", deployment_id, e)
+        for old_id in filter(None, old - {runtime_id}):
+            await self._delete_runtime(old_id, jwt)
 
 
 def _detail(resp: httpx.Response) -> str:

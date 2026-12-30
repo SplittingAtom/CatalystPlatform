@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import require_workspaces_enabled
+from core.compute.agent_freeze import agents_frozen, refuse_new_agent_work
 from core.compute.agent_definitions import (CatalogUnavailable, DefinitionError, ModelCatalog, load_repo_definitions,
                                             parse_markdown, public_frontmatter, render_markdown, validate_frontmatter,
                                             validate_model_alias)
@@ -135,7 +136,7 @@ async def list_definitions(workspace_ref: str, request: Request, project_ref: Op
     scope = _scope(workspace_ref, user)
     await _require_member(scope.workspace_ref, user)
     repo = _record()
-    if project_ref:
+    if project_ref and not agents_frozen():  # the sync creates definitions
         await _sync_repo_source(repo, scope, project_ref, user, request)
     rows = await asyncio.to_thread(repo.list_definitions, scope, include_deprecated=include_deprecated)
     return {"definitions": [_view(d) for d in rows], "workspace_ref": scope.workspace_ref}
@@ -178,7 +179,7 @@ async def _sync_repo_source(repo, scope: Scope, project_ref: str, user: CurrentU
         logger.info("materialized repo agent %s v%d from %s", rd.slug, version, project_ref)
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(refuse_new_agent_work)])
 async def create_definition(body: DefinitionIn, request: Request, user: CurrentUser = Depends(get_current_user),
                             _: None = Depends(require_workspaces_enabled)):
     scope = _scope(body.workspace_ref, user)
@@ -214,7 +215,7 @@ async def get_definition(definition_id: UUID, workspace_ref: str, version: Optio
     return _view(row)
 
 
-@router.put("/{definition_id}")
+@router.put("/{definition_id}", dependencies=[Depends(refuse_new_agent_work)])
 async def new_version(definition_id: UUID, body: VersionIn, request: Request, workspace_ref: str,
                       user: CurrentUser = Depends(get_current_user), _: None = Depends(require_workspaces_enabled)):
     """Immutable versions: editing creates version N+1; pinned sessions keep N."""
@@ -243,7 +244,7 @@ async def new_version(definition_id: UUID, body: VersionIn, request: Request, wo
     return _view(row)
 
 
-@router.post("/{definition_id}/publish", status_code=201)
+@router.post("/{definition_id}/publish", status_code=201, dependencies=[Depends(refuse_new_agent_work)])
 async def publish(definition_id: UUID, body: PublishIn, user: CurrentUser = Depends(get_current_user),
                   _: None = Depends(require_workspaces_enabled)):
     """Personal → Workspace: copies the latest personal version as a new workspace version (member+)."""

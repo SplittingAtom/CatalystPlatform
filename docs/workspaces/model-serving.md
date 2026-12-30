@@ -177,6 +177,20 @@ flips only once it reports healthy.
 - **Deploy history** — every deploy, promote, rollback and abort is kept
   with actor and outcome.
 
+**Status follows the container.** The serving service compares every
+deployment with its container every 30 seconds
+(`SERVING_RECONCILE_INTERVAL_SECONDS`; `0` turns this off). A deployment whose
+container stopped shows **Stopped**, one whose container crashed or no longer
+exists shows **Failed**, and it returns to **Healthy** when the container is
+ready again. Each change publishes `serving.deployment.status_changed`. Compute
+updates container states once a minute, so a change shows within about two
+minutes.
+
+A deploy interrupted by a restart of the serving service is ended about 8
+minutes after it started: finished if the new container is ready, aborted
+otherwise. The container that is not used stays until the next promote or
+delete.
+
 **Quota:** `max_model_deployments` per workspace (default 5) counts
 *deployments*, not pods, so a surge never trips it.
 
@@ -238,7 +252,7 @@ defaults to 90 days. **Logging never blocks inference:** if the writer is
 unavailable the records are dropped and a counter climbs — the endpoint
 keeps serving.
 
-**Events.** `serving.model.registered`, `serving.deployment.deployed |
+**Events.** `serving.model.registered`, `serving.deployment.status_changed`, `serving.deployment.deployed |
 rolled_back | failed`, `serving.key.created | revoked`, and
 `serving.artifact.fetched_from_runtime` land on the Event Hub, so Reactions
 can act on them.
@@ -302,7 +316,7 @@ can act on them.
 | Promote aborted | Expected for a bad version — the old one is still serving; check the deploy history row |
 | `401` from the endpoint | Key revoked, wrong deployment's key, or missing `X-API-Key` |
 | `429` | Per-key rate limit; back off using `Retry-After` |
-| `503` | The deployment isn't healthy right now — check the model page |
+| `503` | The deployment isn't healthy right now — check the model page. `Stopped`: promote a version to deploy it again |
 | No rows in the log | The writer drops rather than blocks; check the drop counter on the router |
 
 ---

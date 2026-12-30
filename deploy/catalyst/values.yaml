@@ -140,10 +140,10 @@ serving:
   image:
     repository: localhost:30500/catalyst/api
     tag: latest
-    # Live digest of the control plane (pinned 2026-12-29, CAT-382). When set it
+    # Live digest of the control plane (pinned 2026-12-29, CAT-383). When set it
     # wins over tag; bump it whenever `kubectl set image` changes the deployment,
     # or the next Helm upgrade puts the old image back.
-    digest: sha256:8746ab52247d07bd0e733576b7561f68a3b2edf7ef0a820026746c7561f70f7a
+    digest: sha256:480fb346ded951d6674aca9ce89a309d11bcc43f55f118f61790a6b36f923b1a
   serviceName: serving
   port: 8000
   replicas: 1
@@ -314,6 +314,16 @@ observability:
     ruleGroups:
       - catalyst-db-backup
       - catalyst-foundry
+    # Email the warning and critical alerts labelled with this namespace, from
+    # the shared Alertmanager. Give the addresses at install time, not here. The
+    # password is read from an existing Secret in this namespace.
+    email:
+      enabled: false
+      to: ""
+      from: ""        # also the sign-in name
+      smarthost: smtp.gmail.com:587
+      existingSecret: catalyst-alert-email
+      passwordKey: password
     dashboards:
       enabled: true
       # Grafana folder per dashboard file name; others default to Foundry

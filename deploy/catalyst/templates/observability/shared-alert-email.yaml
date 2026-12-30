@@ -1,0 +1,37 @@
+{{- if and .Values.observability.enabled .Values.observability.shared.enabled .Values.observability.shared.email.enabled }}
+{{- /* The operator limits this route to alerts labelled with this namespace
+(deploy/observability/CONTRACT.md), so every rule must keep or set that label. */ -}}
+{{- $mail := .Values.observability.shared.email }}
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: catalyst
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst
+    app.kubernetes.io/component: monitoring
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
+spec:
+  route:
+    receiver: email
+    groupBy: [alertname]
+    groupWait: 30s
+    groupInterval: 5m
+    repeatInterval: 12h
+    matchers:
+      - name: severity
+        matchType: "=~"
+        value: warning|critical
+  receivers:
+    - name: email
+      emailConfigs:
+        - to: {{ required "observability.shared.email.to is required" $mail.to | quote }}
+          from: {{ required "observability.shared.email.from is required" $mail.from | quote }}
+          authUsername: {{ $mail.from | quote }}
+          authPassword:
+            name: {{ $mail.existingSecret }}
+            key: {{ $mail.passwordKey }}
+          smarthost: {{ $mail.smarthost | quote }}
+          requireTLS: true
+          sendResolved: true
+{{- end }}

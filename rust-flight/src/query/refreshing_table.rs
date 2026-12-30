@@ -9,7 +9,6 @@
 //! when the table's `metadata-location` changed. Plans already built keep the
 //! provider they captured, so in-flight queries are unaffected.
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -126,10 +125,6 @@ impl RefreshingTable {
 
 #[async_trait]
 impl TableProvider for RefreshingTable {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn schema(&self) -> SchemaRef {
         self.current().schema()
     }

@@ -9,6 +9,9 @@ from fastapi.testclient import TestClient
 
 # Set test environment variables before importing app
 os.environ["CATALOG_DB_PATH"] = ":memory:"
+# The agent code stays, and stays tested, until it is removed; the freeze itself
+# (CAT-385, on by default) is tested in test_agent_freeze.py.
+os.environ["COMPUTE_AGENTS_FROZEN"] = "0"
 
 
 @pytest.fixture(autouse=True)
