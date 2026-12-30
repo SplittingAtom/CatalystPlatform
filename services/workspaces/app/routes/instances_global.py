@@ -7,9 +7,11 @@ compute service, which enforces the same identity + ownership.
 """
 
 import os
+from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from ..auth import CatalystUser, require_user
 from ..http_client import get_client
@@ -230,30 +232,42 @@ async def _compute_body(request: Request, method: str, path: str, body: dict):
         raise HTTPException(status_code=502, detail="compute service unavailable")
 
 
-@router.post("/{runtime_id}/deploy")
+def _started_or_raise(resp, fallback: str):
+    """Pass a deploy/rollback answer through: 202 with the deploy id (the work
+    runs in compute after the response), or 200 for a caller that sent
+    ``wait``. Anything else is compute's refusal."""
+    if resp.status_code not in (200, 202):
+        detail = fallback
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return JSONResponse(status_code=resp.status_code, content=resp.json())
+
+
+@router.post("/{runtime_id}/deploy", status_code=202)
 async def deploy(runtime_id: str, request: Request,
                  user: CatalystUser = Depends(require_user)):
     body = await request.json()
     resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/deploy", body)
+    return _started_or_raise(resp, "deploy failed")
+
+
+@router.get("/{runtime_id}/deploys/{deploy_id}")
+async def deploy_status(runtime_id: str, deploy_id: UUID, request: Request,
+                        user: CatalystUser = Depends(require_user)):
+    """One deploy attempt: status, current step, failure reason and log tail."""
+    resp = await _compute(request, "GET", f"/runtimes/{runtime_id}/deploys/{deploy_id}")
     if resp.status_code != 200:
-        detail = "deploy failed"
-        try: detail = resp.json().get("detail", detail)
-        except Exception: pass
-        raise HTTPException(status_code=resp.status_code, detail=detail)
+        raise HTTPException(status_code=resp.status_code, detail="deploy not found")
     return resp.json()
 
 
-@router.post("/{runtime_id}/rollback")
+@router.post("/{runtime_id}/rollback", status_code=202)
 async def rollback(runtime_id: str, request: Request,
                    user: CatalystUser = Depends(require_user)):
     body = await request.json() if await request.body() else {}
     resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/rollback", body)
-    if resp.status_code != 200:
-        detail = "rollback failed"
-        try: detail = resp.json().get("detail", detail)
-        except Exception: pass
-        raise HTTPException(status_code=resp.status_code, detail=detail)
-    return resp.json()
+    return _started_or_raise(resp, "rollback failed")
 
 
 # ── Application: upgrade (Container version bump) + Longhorn snapshots (v1.3) ─

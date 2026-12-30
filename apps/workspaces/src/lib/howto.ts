@@ -183,6 +183,10 @@ overridden by \`foundry.yaml\`.
 The tile's **Manage** action shows health (with pre-crash logs after a
 crash), the running **Process** (command, port, config source), git-ref
 **deploys with rollback** over the last 5 SHAs, and volume snapshots.
+A deploy runs in the background: Manage shows the step it is on
+(fetching, installing dependencies, checking out, restarting, starting). If
+installing \`requirements.txt\` fails, the deploy fails with pip's last
+lines and the version that was running keeps serving.
 Notes:
 
 - Subdomains are unique across the platform — pick a fresh one if Create

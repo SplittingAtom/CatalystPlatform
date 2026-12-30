@@ -523,6 +523,7 @@ All data endpoints return JSON with columnar data:
 | [docs/ingestion/flight-put.md](docs/ingestion/flight-put.md) | Arrow Flight uploads (DoPut) into Iceberg tables: descriptor, permissions, limits, errors; off by default |
 | [docs/workspaces/](docs/workspaces/README.md) | Catalyst Foundry (standalone product): overview, getting started, developer guide for lake access |
 | [docs/workspaces/model-serving.md](docs/workspaces/model-serving.md) | Model Serving: deploy models as versioned REST endpoints (`model` Runtime type, serving router, inference log) |
+| [docs/workspaces/application-deploys.md](docs/workspaces/application-deploys.md) | Application deploys: git-ref deploy and rollback run in the background (`compute_app_deploys`); start, poll the status, what each step leaves behind when it fails |
 | [docs/workspaces/automl.md](docs/workspaces/automl.md) | AutoML: per-project no-code model building (automl-studio workload) — CSV in, in-container training, artifacts to repo `/models`, one-click deploy to Model Serving |
 | [docs/workspaces/ssh-access.md](docs/workspaces/ssh-access.md) | SSH into running development Runtimes (terminal / VS Code Remote-SSH): key registration, endpoint discovery, troubleshooting |
 | [docs/workspaces/container-builds.md](docs/workspaces/container-builds.md) | How runtime images are built (Kaniko pipeline, no-context Dockerfile rules, executor pinning + refresh runbook) |

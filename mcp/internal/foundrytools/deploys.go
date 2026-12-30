@@ -2,6 +2,11 @@
 // deploys (Phase 4). Compute checks out the ref, records the SHA and rolls
 // the pod; it decides who may (owner or super-admin) and passes refusals
 // through.
+//
+// Compute's deploy and rollback routes answer at once with a deploy id
+// (CAT-390). These two tools return the commit, so they send "wait": true and
+// compute holds the call until the commit is checked out and the restart
+// requested, or the deploy has failed.
 package foundrytools
 
 import (
@@ -98,11 +103,11 @@ func registerDeploys(r *registrar, d Deps) {
 			if err := checkDeployRef(in.Ref); err != nil {
 				return nil, DeployOutput{}, err
 			}
-			return runDeploy(ctx, req, d, in.WorkspaceRef, in.RuntimeID, "deploy", map[string]any{"ref": in.Ref})
+			return runDeploy(ctx, req, d, in.WorkspaceRef, in.RuntimeID, "deploy", map[string]any{"ref": in.Ref, "wait": true})
 		})
 	addTyped(r, toolSpec{name: "rollback_runtime", description: descRollbackRuntime, annotations: mutation(false)},
 		func(ctx context.Context, req *mcp.CallToolRequest, in rollbackRuntimeArgs) (*mcp.CallToolResult, DeployOutput, error) {
-			body := map[string]any{}
+			body := map[string]any{"wait": true}
 			if in.SHA != "" {
 				if !shaPattern.MatchString(in.SHA) {
 					return nil, DeployOutput{}, invalidParams("sha must be 4-64 hexadecimal characters (a commit sha from list_deploys)")
@@ -146,6 +151,12 @@ func runDeploy(ctx context.Context, req *mcp.CallToolRequest, d Deps, workspaceR
 		return nil, DeployOutput{}, err
 	}
 	sha := text(obj, "commit_sha", 64)
+	if id := text(obj, "deploy_id", 64); id != "" && obj["deployed"] == nil {
+		// Compute stopped holding the call: the deploy is still running.
+		return nil, DeployOutput{}, toolFailure{text: fmt.Sprintf(
+			"the %s is still running (deploy %s, step %s); it has not failed. Check list_deploys and the Runtime's status in a minute before trying again.",
+			action, id, text(obj, "step", 16))}
+	}
 	if deployed, _ := obj["deployed"].(bool); !deployed || sha == "" {
 		return nil, DeployOutput{}, unexpected(route)
 	}

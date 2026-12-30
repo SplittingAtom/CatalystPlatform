@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { X, Rocket, RotateCcw, HeartPulse, AlertTriangle, Camera, ArrowUpCircle, TerminalSquare } from "lucide-react";
 import { DialogClose, DialogTitle, Modal, StatusDot, useConfirm, useToast } from "@catalyst/ui";
 import {
-  createSnapshot, deployRuntime, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
+  createSnapshot, deployRuntime, getRuntimeDeploy, getRuntimeDeploys, getRuntimeHealth, getSnapshots,
   rollbackRuntime, upgradeRuntime,
-  type DeployRecord, type RuntimeHealth, type Snapshot,
+  type DeployAttempt, type DeployRecord, type DeployStep, type RuntimeHealth, type Snapshot,
 } from "@/lib/api";
 import { toWorkloads, type Workload } from "@/lib/workload";
 
@@ -21,6 +21,18 @@ const CONFIG_SOURCE_LABEL: Record<string, string> = {
   container: "Container default",
 };
 
+/** What a deploy is doing, in the order the steps run. */
+const DEPLOY_STEP_LABEL: Record<DeployStep, string> = {
+  queued: "Queued",
+  fetch: "Fetching the ref",
+  install: "Installing dependencies",
+  checkout: "Checking out the code",
+  restart: "Restarting the app",
+  start: "Waiting for the app to start",
+  done: "Done",
+};
+const DEPLOY_POLL_MS = 2000;
+
 /** Application management (v1.3 D2/D6/D10): health + crash reason + pre-crash
  * logs, git-ref deploy, rollback over the last 5 SHAs, and access info. */
 export function AppManageModal({ workload, onClose, onError }:
@@ -30,12 +42,25 @@ export function AppManageModal({ workload, onClose, onError }:
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
+  // The newest deploy or rollback attempt. Deploys run in the background, so
+  // one started elsewhere (another tab, an agent) shows here too.
+  const [attempt, setAttempt] = useState<DeployAttempt | null>(null);
+  // The attempt this modal started, so its outcome is announced exactly once.
+  const announce = useRef<string | null>(null);
   const toast = useToast();
   const confirm = useConfirm();
+  const deploying = !!attempt && !attempt.done;
+  // The poll below must not restart whenever a caller passes a new onError.
+  const notify = useRef({ toast, onError });
+  useEffect(() => { notify.current = { toast, onError }; }, [toast, onError]);
 
   const load = useCallback(() => {
     getRuntimeHealth(workload.id).then(setHealth).catch(() => {});
-    getRuntimeDeploys(workload.id).then((d) => setDeploys(d.deploys)).catch(() => {});
+    getRuntimeDeploys(workload.id).then((d) => {
+      setDeploys(d.deploys);
+      // Never replace the attempt being followed with an older read of it.
+      setAttempt((cur) => (cur && !cur.done ? cur : d.latest ?? cur));
+    }).catch(() => {});
     getSnapshots(workload.id).then((d) => setSnapshots(d.snapshots)).catch(() => {});
   }, [workload.id]);
 
@@ -58,19 +83,44 @@ export function AppManageModal({ workload, onClose, onError }:
   };
   useEffect(() => { load(); const t = setInterval(load, 8000); return () => clearInterval(t); }, [load]);
 
-  const doDeploy = async () => {
-    if (!ref.trim()) return;
+  // Follow a running attempt until it finishes.
+  const attemptId = deploying ? attempt.deploy_id : null;
+  useEffect(() => {
+    if (!attemptId) return;
+    let stop = false;
+    const t = setInterval(() => {
+      getRuntimeDeploy(workload.id, attemptId).then((a) => {
+        if (stop) return;
+        setAttempt(a);
+        if (!a.done) return;
+        if (announce.current === a.deploy_id) {
+          announce.current = null;
+          if (a.status === "succeeded") {
+            notify.current.toast.success(`${a.kind === "rollback" ? "Rolled back to" : "Deployed"} ${a.commit_sha ?? a.ref}`);
+          } else {
+            const message = a.reason ?? "The deploy failed";
+            notify.current.onError(message); notify.current.toast.error(message);
+          }
+        }
+        load();
+      }).catch(() => {});
+    }, DEPLOY_POLL_MS);
+    return () => { stop = true; clearInterval(t); };
+  }, [attemptId, workload.id, load]);
+
+  const begin = async (start: () => Promise<DeployAttempt>) => {
     setBusy(true);
-    try { const r = await deployRuntime(workload.id, ref.trim()); toast.success(`Deployed ${r.commit_sha}`); setRef(""); load(); }
+    try {
+      const a = await start();
+      announce.current = a.deploy_id;
+      setAttempt(a);
+      setRef("");
+    }
     catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
-  const doRollback = async (sha?: string) => {
-    setBusy(true);
-    try { const r = await rollbackRuntime(workload.id, sha); toast.success(`Rolled back to ${r.commit_sha}`); load(); }
-    catch (e) { onError((e as Error).message); toast.error((e as Error).message); }
-    finally { setBusy(false); }
-  };
+  const doDeploy = () => { if (ref.trim()) void begin(() => deployRuntime(workload.id, ref.trim())); };
+  const doRollback = (sha?: string) => { void begin(() => rollbackRuntime(workload.id, sha)); };
 
   const url = workload.subdomain
     ? `https://${workload.subdomain}.app.foundry.atom.splittingatom.io` : null;
@@ -134,11 +184,32 @@ export function AppManageModal({ workload, onClose, onError }:
           <div className="flex items-center gap-2 mt-2">
             <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="branch, tag, or SHA"
               className="flex-1 rounded-md border bg-background px-2 py-1 text-xs font-mono" />
-            <button onClick={doDeploy} disabled={busy || !ref.trim()}
+            <button onClick={doDeploy} disabled={busy || deploying || !ref.trim()}
               className="inline-flex items-center gap-1 rounded-md bg-primary text-primary-foreground px-2.5 py-1 text-xs font-medium disabled:opacity-50">
               <Rocket className="h-3 w-3" /> Deploy
             </button>
           </div>
+          {deploying && (
+            <p className="mt-2 flex items-center gap-1.5 text-xs" role="status" data-testid="deploy-progress">
+              <StatusDot status="warning" />
+              {attempt.kind === "rollback" ? "Rolling back to" : "Deploying"} <span className="font-mono">{attempt.ref}</span>
+              <span className="text-muted-foreground">· {DEPLOY_STEP_LABEL[attempt.step] ?? attempt.step}…</span>
+            </p>
+          )}
+          {attempt?.status === "failed" && (
+            <div className="mt-2 text-xs" role="alert" data-testid="deploy-failure">
+              <p className="flex items-start gap-1 text-status-error">
+                <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+                <span>
+                  {attempt.kind === "rollback" ? "Rollback to" : "Deploy of"} <span className="font-mono">{attempt.ref}</span> failed
+                  {" "}({DEPLOY_STEP_LABEL[attempt.step] ?? attempt.step}): {attempt.reason ?? "no reason was recorded"}
+                </span>
+              </p>
+              {attempt.log_tail && (
+                <pre className="mt-1 rounded border bg-background/60 p-2 overflow-auto max-h-40 whitespace-pre-wrap text-[11px]">{attempt.log_tail}</pre>
+              )}
+            </div>
+          )}
           {deploys.length > 0 && (
             <ul className="mt-3 space-y-1">
               {deploys.map((d, idx) => (
@@ -147,7 +218,7 @@ export function AppManageModal({ workload, onClose, onError }:
                   <span className="text-muted-foreground truncate">{d.ref}{d.note ? ` (${d.note})` : ""}</span>
                   {idx === 0 && <span className="text-[10px] text-status-success">current</span>}
                   {idx > 0 && (
-                    <button onClick={() => doRollback(d.sha)} disabled={busy} title="Roll back to this SHA"
+                    <button onClick={() => doRollback(d.sha)} disabled={busy || deploying} title="Roll back to this SHA"
                       className="ml-auto inline-flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-secondary disabled:opacity-50">
                       <RotateCcw className="h-3 w-3" /> rollback
                     </button>
