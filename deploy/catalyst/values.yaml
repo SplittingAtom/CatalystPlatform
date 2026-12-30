@@ -99,7 +99,7 @@ models:
       tag: latest
       # Live digest (pinned 2026-12-30). When set it wins over tag; bump it
       # together with the api/compute/scheduler-worker/duckdb-query manifests.
-      digest: sha256:2df35a3aa357b603ce1613c58a5584d0a88ca1e226fe163fcaf70be552e7de40
+      digest: sha256:1a553b9195208ee0f5a27d1be87c80596d93e88094738000fdc713a6e1298992
     serviceName: models
     port: 8000
     replicas: 1
@@ -143,7 +143,7 @@ serving:
     # Live digest of the control plane (pinned 2026-12-30, CAT-384). When set it
     # wins over tag; bump it whenever `kubectl set image` changes the deployment,
     # or the next Helm upgrade puts the old image back.
-    digest: sha256:2df35a3aa357b603ce1613c58a5584d0a88ca1e226fe163fcaf70be552e7de40
+    digest: sha256:1a553b9195208ee0f5a27d1be87c80596d93e88094738000fdc713a6e1298992
   serviceName: serving
   port: 8000
   replicas: 1

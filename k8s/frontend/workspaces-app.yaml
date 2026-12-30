@@ -22,7 +22,7 @@ spec:
     spec:
       containers:
         - name: workspaces-app
-          image: localhost:30500/catalyst/workspaces-app@sha256:9ad3c20a7e94ec170da518aca3b2f6dd625d7d59ac0a1eaabc2e2fb0e77bdb8a
+          image: localhost:30500/catalyst/workspaces-app@sha256:6290597813863c060e1c2fc64cd237db8b22deba9dcb756678c14b182f40a1d5
           imagePullPolicy: Always
           ports:
             - containerPort: 3000

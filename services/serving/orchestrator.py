@@ -244,7 +244,7 @@ class DeployOrchestrator:
             publish_serving_event(
                 ("serving.deployment.rolled_back" if action == "rollback"
                  else "serving.deployment.deployed"),
-                deployment_id, event_base, actor_id=actor, deployment=deployment)
+                deployment_id, event_base, actor_id=actor, deployment=pointed)
         except Exception as e:
             logger.error("deploy %s of %s/%s/%s failed: %s", action,
                          model["workspace"], model["project"], model["slug"], e)
@@ -255,20 +255,22 @@ class DeployOrchestrator:
             if previous_runtime_id:
                 # Back to what it was: the old pod may already have been down.
                 before = deployment.get("status")
-                self._deployments.set_status(
+                current = self._deployments.set_status(
                     deployment_id,
                     status=before if before in ("stopped", "failed") else "healthy",
                     status_message=f"{action} of v{version['version']} failed "
                                    f"and was aborted: {e}")
             else:
-                self._deployments.set_status(
+                current = self._deployments.set_status(
                     deployment_id, status="failed", status_message=str(e))
             self._deployments.history_finish(
                 str(history["id"]), status=("aborted" if previous_runtime_id else "failed"),
                 message=str(e), runtime_id=runtime_id)
+            # The access it has now: it may have been made private meanwhile.
             publish_serving_event(
                 "serving.deployment.failed", deployment_id,
-                {**event_base, "error": str(e)}, actor_id=actor, deployment=deployment)
+                {**event_base, "error": str(e)}, actor_id=actor,
+                deployment=current or deployment)
             return
 
         # Surge complete: the OLD pod stops only after the flip, and so does

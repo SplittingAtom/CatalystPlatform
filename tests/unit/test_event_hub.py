@@ -241,9 +241,9 @@ class TestEventHub:
         hub, mock_client = self._make_hub()
         mock_client.xtrim.return_value = 5
         result = hub.trim_streams()
-        # Every declared stream should be trimmed
-        assert len(result) == len(STREAM_RETENTION)
-        assert all(v == 5 for v in result.values())
+        # Every declared stream should be trimmed, by length and some by age
+        assert {s: 10 if r.always_trim_age else 5
+                for s, r in STREAM_RETENTION.items()} == result
 
     def test_trim_streams_no_trims(self):
         hub, mock_client = self._make_hub()
@@ -423,6 +423,35 @@ class TestAgeTrim:
             if "minid" in c[1]
         ]
 
+    def _gated_calls(self, mock_client):
+        """Age trims of the streams that need the flag and the marker."""
+        return [c for c in self._minid_calls(mock_client) if c[0][0] not in self.FOUNDRY]
+
+    FOUNDRY = ("events:serving", "events:compute")
+
+    def test_foundry_streams_are_always_trimmed_by_age_and_exactly(self):
+        import time as _time
+
+        hub, mock_client = self._make_hub()
+        mock_client.xtrim.return_value = 0
+        with patch("config.settings.is_feature_enabled", return_value=False):
+            hub.trim_streams()
+        calls = self._minid_calls(mock_client)
+        assert sorted(c[0][0] for c in calls) == sorted(self.FOUNDRY)
+        for c in calls:
+            assert c[1]["approximate"] is False
+            assert abs(c[1]["minid"] - (_time.time() * 1000 - 14 * 86_400_000)) < 60_000
+
+    def test_only_streams_the_lake_never_saves_skip_the_backfill_marker(self):
+        """The marker keeps age trimming from deleting history the drain has
+        yet to write. A stream may skip it only if it is never written."""
+        from config.settings import NEVER_PERSISTED_STREAMS
+        from core.event_hub import STREAM_RETENTION
+
+        skipping = {s for s, r in STREAM_RETENTION.items() if r.always_trim_age}
+        assert skipping == set(self.FOUNDRY)
+        assert skipping <= set(NEVER_PERSISTED_STREAMS)
+
     def test_age_trim_off_by_default(self):
         hub, mock_client = self._make_hub()
         mock_client.xtrim.return_value = 0
@@ -430,7 +459,7 @@ class TestAgeTrim:
         with patch("config.settings.is_feature_enabled", return_value=False):
             hub.trim_streams()
 
-        assert self._minid_calls(mock_client) == []
+        assert self._gated_calls(mock_client) == []
         mock_client.exists.assert_not_called()
 
     def test_flag_on_without_marker_never_issues_minid(self):
@@ -441,7 +470,7 @@ class TestAgeTrim:
         with patch("config.settings.is_feature_enabled", return_value=True):
             hub.trim_streams()
 
-        assert self._minid_calls(mock_client) == []
+        assert self._gated_calls(mock_client) == []
 
     def test_flag_on_with_marker_issues_minid(self):
         import time as _time
@@ -463,6 +492,9 @@ class TestAgeTrim:
         ]
         assert len(minid_calls) == len(aged_streams)
 
+        # Only the two streams the lake never saves are cut to the entry.
+        assert {c[0][0] for c in minid_calls if not c[1]["approximate"]} == set(self.FOUNDRY)
+
         # MINID math: now - max_age_days for the first aged stream
         first_stream = minid_calls[0][0][0]
         retention = STREAM_RETENTION[first_stream]
@@ -479,4 +511,4 @@ class TestAgeTrim:
         with patch("config.settings.is_feature_enabled", return_value=True):
             hub.trim_streams()
 
-        assert self._minid_calls(mock_client) == []
+        assert self._gated_calls(mock_client) == []

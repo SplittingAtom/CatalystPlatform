@@ -141,13 +141,60 @@ class TestEntryVisible:
 class TestStamps:
     def test_runtime_scope_uses_workspace_ref_then_project_org(self):
         row = SimpleNamespace(workspace_ref="Acme", project_ref="x/y", owner_id=ALICE,
+                              type=SimpleNamespace(value="application"),
                               access_tier=SimpleNamespace(value="workspace"))
         assert runtime_scope(row) == {"workspace": "acme", "visibility": "workspace",
                                       "owner_id": ALICE}
         row = SimpleNamespace(workspace_ref=None, project_ref="acme/app", owner_id=ALICE,
-                              access_tier="private")
+                              type="application", access_tier="private")
         assert runtime_scope(row) == {"workspace": "acme", "visibility": "private",
                                       "owner_id": ALICE}
+
+    @pytest.mark.parametrize("rtype,tier", [
+        ("model", "private"), ("model", "workspace"), ("model", "authenticated"),
+        ("model", "public"), ("model", None), (None, "workspace"), ("new-type", "workspace"),
+        ("application", None), ("application", "new-tier"), ("development", None)])
+    def test_runtime_not_known_to_be_shared_stays_with_its_owner(self, rtype, tier):
+        """A model container's tier is the column default, "workspace": it says
+        nothing about who may know of the deployment."""
+        row = SimpleNamespace(workspace_ref="acme", project_ref=None, owner_id=ALICE,
+                              type=rtype, access_tier=tier)
+        assert runtime_scope(row) == ACME_PRIVATE
+
+    def test_no_runtime_event_shows_what_the_lists_hide(self):
+        """core/event_scope.py and services/compute/runtime_rows.py state one
+        rule twice; every type and tier there is must agree."""
+        from models.compute import AccessTier, RuntimeType
+        from services.compute.runtime_rows import hidden_from_members
+
+        for rtype in RuntimeType:
+            for tier in AccessTier:
+                row = SimpleNamespace(workspace_ref="acme", project_ref=None, owner_id=ALICE,
+                                      type=rtype, access_tier=tier)
+                shown = runtime_scope(row)["visibility"] == "workspace"
+                assert not (shown and hidden_from_members(row)), (rtype, tier)
+                if rtype is not RuntimeType.MODEL:
+                    assert shown == (tier is not AccessTier.PRIVATE), (rtype, tier)
+
+    @pytest.mark.parametrize("verb", [
+        "created", "ready", "updated", "hibernated", "woken", "paused", "unpaused",
+        "unstable", "deleted"])
+    def test_model_container_events_reach_only_the_owner(self, verb):
+        from core import event_publishers
+
+        row = SimpleNamespace(workspace_ref="acme", project_ref="acme/p", owner_id=ALICE,
+                              type="model", access_tier="workspace")
+        sent = []
+        with patch.object(event_publishers, "_safe_publish",
+                          side_effect=lambda s, e: sent.append(e.to_stream_dict())):
+            event_publishers.publish_runtime_event(
+                verb, "slug", "id-1", runtime=row, legacy_event=f"workspace.{verb}")
+        acme = frozenset({"acme"})
+        assert len(sent) == 2
+        for fields in sent:
+            assert not entry_visible("events:compute", fields, ReaderScope(BOB, acme))
+            assert entry_visible("events:compute", fields, ReaderScope(ALICE, acme))
+            assert entry_visible("events:compute", fields, ReaderScope(BOB, all_workspaces=True))
 
     def test_unattributed_runtime_has_no_scope(self):
         row = SimpleNamespace(workspace_ref=None, project_ref=None, owner_id=ALICE,

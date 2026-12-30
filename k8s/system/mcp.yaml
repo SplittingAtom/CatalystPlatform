@@ -75,7 +75,7 @@ spec:
                     app.kubernetes.io/name: mcp
       containers:
         - name: mcp
-          image: localhost:30500/catalyst/mcp@sha256:607456c988db15b979f8fd874b0dda1c963ceb222b75e72058702c62cda4389b
+          image: localhost:30500/catalyst/mcp@sha256:ae01c8f5bc3280dfa90866c1b0070326e9687c13da38a9f0861e27940bd35137
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8819

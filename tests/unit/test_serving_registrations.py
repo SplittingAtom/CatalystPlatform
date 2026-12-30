@@ -157,7 +157,7 @@ class World:
 
     def __init__(self):
         self.model, self.versions, self.deployment, self.history = None, [], None, {}
-        self.stored, self.events = [], []
+        self.stored, self.events, self.published = [], [], []
         self.verdict = Verdict(ok=True, implementation="sklearn")
         self.deploy_error, self.quota_error = None, None
         self.hold, self.release = threading.Event(), threading.Event()
@@ -166,7 +166,14 @@ class World:
         self.registry = self.deployments = self.orchestrator = self.artifacts = self
         self.validator = self
 
+    def record(self, kind, subject, data, **kw):
+        self.events.append(kind)
+        self.published.append((kind, subject, data, kw))
+
     # registry
+    def get_model_by_id(self, model_id):
+        return self.model if self.model and self.model["id"] == model_id else None
+
     def get_model(self, workspace, project, slug):
         return self.model if self.model and self.model["slug"] == slug else None
 
@@ -261,8 +268,7 @@ def forge(monkeypatch):
 def client(forge, monkeypatch):
     world = World()
     for module in (registry_api, registrations_api, work):
-        monkeypatch.setattr(module, "publish_serving_event",
-                            lambda kind, subject, data, **kw: world.events.append(kind))
+        monkeypatch.setattr(module, "publish_serving_event", world.record)
     monkeypatch.setattr(work, "HEARTBEAT_SECONDS", 0.01)
     app = FastAPI()
     app.include_router(registry_api.router)
@@ -500,7 +506,8 @@ def test_studio_deploy_key_cannot_use_the_new_routes():
 # -- a restart mid-flight -----------------------------------------------------
 
 def _state(world):
-    return SimpleNamespace(registrations=world.registrations, registry=world.registry)
+    return SimpleNamespace(registrations=world.registrations, registry=world.registry,
+                           deployments=world.deployments)
 
 
 def _orphan(world, **fields):
@@ -683,3 +690,141 @@ def test_an_mcp_sign_in_connection_deploys_with_a_temporary_key(monkeypatch):
     assert asyncio.run(run()) == "pk_live_temporary"
     assert store.create_instance_key.call_args.args == (user.id,)
     store.deactivate_key_by_id.assert_called_once_with(key_id)
+
+
+# -- CAT-396: a deploy that ends before it starts is an event too --------------
+
+def _failed(world):
+    """The one serving.deployment.failed event, and its Workspace stamp."""
+    from core.event_scope import deployment_scope
+
+    found = [p for p in world.published if p[0] == "serving.deployment.failed"]
+    assert len(found) == 1
+    _, subject, data, kw = found[0]
+    return subject, data, deployment_scope(data["workspace"], kw["deployment"])
+
+
+@pytest.mark.parametrize("access,visibility", [
+    (None, "workspace"), ("workspace", "workspace"), ("private", "private")])
+def test_failed_validation_of_a_first_deploy_is_published(client, access, visibility):
+    world = client.world
+    world.verdict = Verdict(ok=False, message="pandas==1.0.0")
+    body = {**BODY, "access": access} if access else BODY
+    rid = client.post(BASE, json=body).json()["id"]
+    _settled(client, rid)
+    client.get(f"{BASE}/{rid}"), work.sweep(_state(world))   # a later look adds nothing
+    subject, data, scope = _failed(world)
+    assert subject == world.model["id"]
+    assert data == {"workspace": "acme", "project": "web", "model": "churn", "version": 1,
+                    "registration_id": rid, "action": "deploy", "error": "pandas==1.0.0"}
+    assert scope == {"workspace": "acme", "visibility": visibility, "owner_id": "u-1"}
+
+
+@pytest.mark.parametrize("access", ["workspace", "private"])
+def test_failed_validation_of_an_update_follows_the_deployment(client, access):
+    world = client.world
+    _settled(client, client.post(BASE, json={**BODY, "access": access}).json()["id"])
+    world.verdict = SandboxError("no sandbox")
+    _settled(client, client.post(BASE, json=BODY).json()["id"])
+    subject, data, scope = _failed(world)
+    assert subject == data["deployment_id"] == world.deployment["id"]
+    assert (data["action"], data["version"]) == ("promote", 2)
+    assert "no sandbox" in data["error"]
+    assert (scope["visibility"], scope["owner_id"]) == (access, "u-1")
+
+
+def test_missing_file_quota_and_a_crash_are_published(client, monkeypatch):
+    world = client.world
+    client.forge.file = None
+    _settled(client, client.post(BASE, json=BODY).json()["id"])
+    assert "was not found at commit" in _failed(world)[1]["error"]
+    assert "version" not in _failed(world)[1]
+
+    client.forge.file = _model_tar()
+    monkeypatch.setattr(world, "history_start", lambda **kw: 1 / 0)
+    world.published.clear()
+    _settled(client, client.post(BASE, json=BODY).json()["id"])
+    assert "could not be started" in _failed(world)[1]["error"]
+
+    world.deployment, world.quota_error = None, None
+    world.published.clear()
+    world.hold_now = True
+    world.hold.clear()
+    rid = client.post(BASE, json=BODY).json()["id"]
+    assert world.hold.wait(5)
+    world.quota_error = "limit reached"
+    world.release.set()
+    _settled(client, rid)
+    assert "limit reached" in _failed(world)[1]["error"]
+
+
+def test_somebody_elses_deployment_is_not_told_about_the_attempt(client):
+    """It appeared during the validation. Only the requester hears of the
+    failure, and the event does not name the deployment."""
+    world = client.world
+    world.hold_now = True
+    rid = client.post(BASE, json=BODY).json()["id"]
+    assert world.hold.wait(5)
+    world.deployment = {"id": "d-9", "status": "healthy", "access": "workspace",
+                        "owner_id": "u-2", "created_by": "u-2", "runtime_id": "rt"}
+    world.log_deployment_audit = lambda **kw: None
+    world.release.set()
+    assert _settled(client, rid)["status"] == "failed"
+    subject, data, scope = _failed(world)
+    assert "d-9" not in (subject, *map(str, data.values())) and "deployment_id" not in data
+    assert (scope["visibility"], scope["owner_id"]) == ("private", "u-1")
+
+
+def test_unknown_deployment_makes_the_failure_private(client, monkeypatch):
+    world = client.world
+    world.verdict = Verdict(ok=False, message="bad")
+    world.hold_now = True
+    rid = client.post(BASE, json=BODY).json()["id"]
+    assert world.hold.wait(5)
+    real, calls = world.get_by_model, []
+
+    def broken(model_id):
+        calls.append(model_id)
+        if len(calls) == 1:                    # the publisher's look
+            raise RuntimeError("db down")
+        return real(model_id)
+
+    monkeypatch.setattr(world, "get_by_model", broken)
+    world.release.set()
+    deadline = time.monotonic() + 5
+    while "serving.deployment.failed" not in world.events and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert _failed(world)[2]["visibility"] == "private"
+
+
+def test_no_event_for_a_registration_that_was_not_to_deploy(client):
+    client.world.verdict = Verdict(ok=False, message="bad")
+    done = _settled(client, client.post(BASE, json={**BODY, "deploy": False}).json()["id"])
+    assert done["status"] == "failed"
+    assert "serving.deployment.failed" not in client.world.events
+
+
+@pytest.mark.parametrize("deployment,visibility", [
+    # Not created yet, and which access was asked for died with the process.
+    (None, "private"),
+    ({"id": "d-1", "status": "healthy", "access": "workspace", "owner_id": "u-1"}, "workspace"),
+    ({"id": "d-1", "status": "healthy", "access": "private", "owner_id": "u-1"}, "private"),
+    ({"id": "d-1", "status": "healthy", "access": "workspace", "owner_id": "u-2"}, "private"),
+])
+def test_interrupted_validation_is_published_once(monkeypatch, deployment, visibility):
+    world = World()
+    monkeypatch.setattr(work, "publish_serving_event", world.record)
+    world.deployment = deployment
+    _orphan(world)
+    world.registrations.clock = work.SILENT_SECONDS + 1
+    assert work.sweep(_state(world)) == 1 and work.sweep(_state(world)) == 0
+    _, data, scope = _failed(world)
+    assert data["error"] == work.INTERRUPTED
+    assert (scope["visibility"], scope["owner_id"]) == (visibility, "u-1")
+
+
+def test_a_failing_publisher_does_not_disturb_the_registration(client, monkeypatch):
+    monkeypatch.setattr(work, "publish_serving_event", lambda *a, **kw: 1 / 0)
+    client.world.verdict = Verdict(ok=False, message="bad")
+    done = _settled(client, client.post(BASE, json=BODY).json()["id"])
+    assert (done["status"], done["message"]) == ("failed", "bad")

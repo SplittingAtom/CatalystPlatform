@@ -80,10 +80,18 @@ _SERVING = (
     _deployment("serving.deployment.rolled_back", "A rollback finished, and the earlier version "
                 "serves.", _DEPLOYMENT, _VERSION,
                 F("action", "Always \"rollback\"", "rollback")),
-    _deployment("serving.deployment.failed", "A deploy, promote or rollback did not finish. If an "
-                "earlier version was serving, it still is.", _DEPLOYMENT, _VERSION, _ACTION,
+    _deployment("serving.deployment.failed", "A deploy, promote or rollback did not finish, or a "
+                "registration that was to deploy failed before that, in the validation for example. "
+                "If an earlier version was serving, it still is.",
+                F("deployment_id", "The deployment; absent when there was none yet", sample_id(30),
+                  optional=True),
+                F("version", "Version of the model; absent when none was stored", 3, optional=True),
+                F("registration_id", "The registration, when it ended before a deploy started",
+                  sample_id(33), optional=True),
+                _ACTION,
                 F("error", "What went wrong, at most 500 characters",
-                  "The model's container did not become ready.")),
+                  "The model's container did not become ready."),
+                subject_description="Id of the deployment, or of the model when there is none yet"),
     _deployment("serving.deployment.unhealthy", "A model that was serving no longer is: its "
                 "container stopped, failed or is gone.", *_STATUS_FIELDS, actor=_SYSTEM),
     _deployment("serving.deployment.status_changed", "The status of a deployment changed, "
