@@ -156,6 +156,17 @@ async def test_first_start_reaching_ready_is_deployed(published, monkeypatch):
     assert published[0].runtime.workspace_ref == "acme"
 
 
+async def test_the_start_after_a_transfer_or_a_stop_is_not_a_new_application(
+        published, monkeypatch):
+    """A start ends in ``provisioning`` too; it was ready before."""
+    ws = _row(WorkspaceStatus.PROVISIONING).model_copy(
+        update={"ready_at": datetime.now(timezone.utc)})
+    await _refresh(ws, ready=1, monkeypatch=monkeypatch)
+    assert published == []
+    await _refresh(ws, ready=0, crash="CrashLoopBackOff", monkeypatch=monkeypatch)
+    assert [(e.verb, e.data["kind"]) for e in published] == [("failed", "start")]
+
+
 async def test_resume_and_recovery_are_not_a_deploy(published, monkeypatch):
     for status in (WorkspaceStatus.STARTING, WorkspaceStatus.ERROR):
         await _refresh(_row(status), ready=1, monkeypatch=monkeypatch)

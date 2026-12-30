@@ -1150,6 +1150,8 @@ async def runtime_health(runtime_id: UUID,
     from core.compute.k8s_client import get_k8s_client
 
     ws, access = await _deploy_target(runtime_id, user, Action.VIEW)
+    if str(getattr(ws.status, "value", ws.status)) == "terminated":
+        raise HTTPException(status_code=404, detail="runtime not found")
     health = await get_provisioner().runtime_health(ws.namespace, ws.slug)
     pre_crash_logs = ""
     if health.get("crash_reason") and access.role not in ("member", "workspace_admin"):

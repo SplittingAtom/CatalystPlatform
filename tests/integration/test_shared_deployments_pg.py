@@ -18,10 +18,12 @@ import pytest
 import core.db_pool as db_pool
 from core.compute import provisioner as prov_module
 from core.compute.config import get_compute_settings
-from core.compute.provisioner import TransferConflict, TransferFailed, WorkspaceProvisioner
-from core.compute.repository import TRANSFER_MESSAGE, ComputeRepository
+from core.compute.provisioner import TransferFailed, WorkspaceProvisioner
+from core.compute.repository import TRANSFER_MESSAGE, ComputeRepository, SubdomainTaken
+from core.compute.retained import is_deleted
 from models.compute import WorkspaceStatus
-from tests.integration.oauth_support import DB
+from services.compute import app_deploys, runtime_transfer
+from tests.integration.oauth_support import DB, ROOT
 from tests.integration.test_serving_status_pg import database, world  # noqa: F401
 
 pytestmark = pytest.mark.skipif(not DB, reason="AUTH_TEST_DATABASE_URL not set")
@@ -64,6 +66,13 @@ def _raw(db, ws, columns="owner_id, status, lake_key_id, model_key_id, serving_t
 
 # ── the statements ─────────────────────────────────────────────────────────
 
+def _claim(db, ws, owner=None, tier=None, **over):
+    owner, tier = owner or db.olga, tier or "workspace"
+    t = {"id": str(uuid4()), "from": str(owner), "to": str(db.mo), "to_name": "Mo",
+         "by": str(db.olga), "by_email": "olga@example.com", "role": "owner", **over}
+    return t if db.repo.claim_transfer(ws.id, owner, tier, t) else False
+
+
 def test_a_transfer_is_claimed_only_from_the_state_the_caller_was_checked_against(db):
     for kwargs, owner, tier in (
             ({}, db.mo, "workspace"), ({}, db.olga, "public"),
@@ -75,14 +84,14 @@ def test_a_transfer_is_claimed_only_from_the_state_the_caller_was_checked_agains
             ({"rtype": "model"}, db.olga, "workspace")):
         ws = _app(db, **kwargs)
         before = _raw(db, ws)
-        assert db.repo.claim_transfer(ws.id, owner, tier) is False, kwargs
+        assert _claim(db, ws, owner, tier) is False, kwargs
         assert _raw(db, ws) == before
     ws = _app(db)
     row = db.repo.create_app_deploy(ws.id, "deploy", "main", db.olga)
-    assert db.repo.claim_transfer(ws.id, db.olga, "workspace") is False
+    assert _claim(db, ws) is False
     db.repo.update_app_deploy(row["id"], status="failed")
-    assert db.repo.claim_transfer(ws.id, db.olga, "workspace") is True
-    assert db.repo.claim_transfer(ws.id, db.olga, "workspace") is False  # only once
+    assert _claim(db, ws) 
+    assert _claim(db, ws) is False  # only once
     assert db.repo.claim_workspace_start(ws.id, db.olga) is False
 
 
@@ -91,7 +100,7 @@ def test_a_start_is_claimed_for_one_owner_and_once(db):
     assert db.repo.claim_workspace_start(ws.id, db.mo) is False
     assert db.repo.claim_workspace_start(ws.id, db.olga) is True
     assert db.repo.claim_workspace_start(ws.id, db.olga) is False
-    assert db.repo.claim_transfer(ws.id, db.olga, "workspace") is False
+    assert _claim(db, ws) is False
 
 
 def test_a_start_a_stop_and_coming_up_void_a_failed_deletion(db):
@@ -122,19 +131,25 @@ def test_only_model_containers_change_owner_directly(db):
 
 class Cluster:
     def __init__(self):
-        self.running, self.stays, self.breaks, self.calls = True, False, False, []
+        self.deployed = self.running = True
+        self.stays, self.breaks, self.waits, self.calls = False, False, False, []
 
     async def delete_workspace_workload(self, namespace, slug):
         self.calls.append("delete")
         if self.breaks:
             raise RuntimeError("api server said no")
-        self.running = self.stays
+        self.deployed, self.running = False, self.stays
 
     async def read_workspace_deployment(self, namespace, slug):
-        return None
+        return SimpleNamespace(status=SimpleNamespace(ready_replicas=1)) if self.deployed else None
 
     async def read_workspace_pod(self, namespace, slug):
+        if self.waits:
+            await asyncio.sleep(3600)
         return object() if self.running else None
+
+    async def read_ssh_nodeport(self, namespace, slug):
+        return None
 
     async def delete_secret(self, namespace, name):
         self.calls.append("secret")
@@ -159,8 +174,25 @@ def transfer(db, monkeypatch):
     monkeypatch.setattr(p, "_revoke_lake_credential", lambda k: gone("lake", k))
     monkeypatch.setattr(p, "_revoke_model_key", lambda k: gone_async("model", k))
     monkeypatch.setattr(p, "_revoke_serving_token", lambda k: gone_async("serving", k))
-    return SimpleNamespace(p=p, k8s=k8s, revoked=revoked, fails=fails,
-                           run=lambda ws: asyncio.run(p.transfer_workspace(ws, db.mo)))
+    monkeypatch.setattr(runtime_transfer.ws_routes, "publish_runtime_event", lambda *a, **k: None)
+    monkeypatch.setattr(runtime_transfer, "get_forgejo", lambda: None)
+
+    async def eligible(person, _ref, _forgejo):
+        return person
+    monkeypatch.setattr(runtime_transfer, "eligible_owner", eligible)
+
+    def run(ws):
+        t = _claim(db, ws)
+        assert t
+        asyncio.run(runtime_transfer.run_transfer(db.repo, p, ws, t))
+        return db.repo.get_transfer(ws.id)
+    return SimpleNamespace(p=p, k8s=k8s, revoked=revoked, fails=fails, run=run)
+
+
+def _outcomes(db, ws):
+    db.cur.execute("SELECT details->>'outcome' FROM compute.compute_audit_log "
+                   "WHERE workspace_id = %s ORDER BY id", (str(ws.id),))
+    return [r[0] for r in db.cur.fetchall()]
 
 
 def test_a_transfer_revokes_everything_and_leaves_it_stopped_with_the_new_owner(db, transfer):
@@ -170,10 +202,11 @@ def test_a_transfer_revokes_everything_and_leaves_it_stopped_with_the_new_owner(
                    (g := str(uuid4()), "g-" + g[:8]))
     db.cur.execute("INSERT INTO compute.compute_workspace_access (workspace_id, group_id, access_level) "
                    "VALUES (%s, %s, 'editor')", (str(ws.id), g))
-    after = transfer.run(ws)
+    ended = transfer.run(ws)
+    assert ended["status"] == "succeeded" and ended["finished_at"]
+    assert _outcomes(db, ws) == ["succeeded"]
     assert transfer.revoked == list(zip(("lake", "model", "serving"), keys))
     assert _raw(db, ws) == (str(db.mo), "stopped", None, None, None)
-    assert after.owner_id == db.mo and after.status == WorkspaceStatus.STOPPED
     db.cur.execute("SELECT count(*) FROM compute.compute_workspace_access WHERE workspace_id = %s",
                    (str(ws.id),))
     assert db.cur.fetchone()[0] == 0
@@ -185,15 +218,47 @@ def test_a_transfer_revokes_everything_and_leaves_it_stopped_with_the_new_owner(
 
 
 @pytest.mark.parametrize("before", ["ready", "stopped", "error"])
-def test_a_container_that_cannot_be_removed_keeps_its_owner_and_credentials(db, transfer, before):
+def test_a_container_that_does_not_go_keeps_its_owner_and_is_not_called_ready(db, transfer, before):
+    """The lost transfer of 2026-12-30: the Deployment was gone, the pod took
+    longer than the time allowed, and the row went back to ``ready``."""
     for fault in ("stays", "breaks"):
         ws = _app(db, status=before)
         row = _raw(db, ws)
-        transfer.k8s.running, transfer.k8s.stays, transfer.k8s.breaks = True, False, False
-        setattr(transfer.k8s, fault, True)
-        with pytest.raises(TransferFailed):
-            transfer.run(ws)
-        assert _raw(db, ws) == row and transfer.revoked == []
+        k8s = transfer.k8s
+        k8s.deployed = k8s.running = True
+        k8s.stays, k8s.breaks = False, False
+        setattr(k8s, fault, True)
+        ended = transfer.run(ws)
+        assert (ended["status"], _outcomes(db, ws)) == ("failed", ["failed"])
+        assert _raw(db, ws) == (row[0], "error", *row[2:]) and transfer.revoked == []
+        # What the cluster says is what the status becomes.
+        now = asyncio.run(transfer.p.refresh_workspace_runtime_status(ws.id))
+        assert now.status.value == ("ready" if fault == "breaks" else "stopped")
+
+
+def test_a_transfer_voids_a_deletion_that_failed_before(db, transfer):
+    """Else a transfer that fails leaves "error" with the time of the deletion,
+    and the sweep takes the application for deleted and purges its volume."""
+    ws = _app(db, status="error")
+    db.cur.execute("UPDATE compute.compute_workspaces SET terminated_at = NOW() WHERE id = %s",
+                   (str(ws.id),))
+    assert is_deleted(db.repo.get_workspace(ws.id))
+    transfer.k8s.stays = True
+    assert transfer.run(ws)["status"] == "failed"
+    assert not is_deleted(db.repo.get_workspace(ws.id))
+
+
+def test_an_error_of_the_cluster_is_tried_again(db, transfer, monkeypatch):
+    monkeypatch.setattr(prov_module, "TRANSFER_TEARDOWN_SECONDS", 5)
+    real, failures = transfer.k8s.delete_workspace_workload, iter([True, True])
+
+    async def flaky(*a):
+        if next(failures, False):
+            raise RuntimeError("api server restarting")
+        await real(*a)
+    transfer.k8s.delete_workspace_workload = flaky
+    ws = _app(db)
+    assert transfer.run(ws)["status"] == "succeeded"
 
 
 @pytest.mark.parametrize("kind", ["lake", "model", "serving"])
@@ -201,8 +266,7 @@ def test_a_credential_that_cannot_be_revoked_stops_the_transfer(db, transfer, ki
     ws = _app(db)
     row = _raw(db, ws)
     transfer.fails.add(kind)
-    with pytest.raises(TransferFailed):
-        transfer.run(ws)
+    assert transfer.run(ws)["status"] == "failed"
     # The former owner's, not running, and the ids kept so that a retry revokes them again.
     assert _raw(db, ws) == (str(db.olga), "stopped", *row[2:])
     transfer.fails.clear()
@@ -210,28 +274,185 @@ def test_a_credential_that_cannot_be_revoked_stops_the_transfer(db, transfer, ki
     assert _raw(db, ws)[0] == str(db.mo)
 
 
-def test_a_transfer_that_lost_its_claim_changes_no_owner(db, transfer, monkeypatch):
-    ws = _app(db, tier="private")
-    stale = ws.model_copy(update={"access_tier": "workspace"})
-    with pytest.raises(TransferConflict):
-        transfer.run(stale)
-    assert transfer.k8s.calls == [] and _raw(db, ws)[:2] == (str(db.olga), "ready")
-
+def test_a_transfer_that_is_no_longer_its_workers_touches_nothing(db, transfer):
     ws = _app(db)
-    monkeypatch.setattr(db.repo, "complete_transfer", lambda *a: False)
-    with pytest.raises(TransferFailed):
-        transfer.run(ws)
-    assert _raw(db, ws)[0] == str(db.olga)
+    old = _claim(db, ws)
+    assert db.repo.abandon_transfer(ws.id, old["id"], "stopped", "test")
+    db.repo.claim_workspace_start(ws.id, db.olga)
+    for transfer_id in (old["id"], str(uuid4())):
+        with pytest.raises(TransferFailed):
+            asyncio.run(transfer.p.transfer_workspace(ws.id, {**old, "id": transfer_id}))
+        assert db.repo.complete_transfer(ws.id, transfer_id, db.olga, db.mo, "x") is False
+        assert db.repo.abandon_transfer(ws.id, transfer_id, "error", "x") is False
+    assert transfer.k8s.calls == [] and _raw(db, ws)[:2] == (str(db.olga), "starting")
 
 
-def test_the_status_check_leaves_a_transfer_alone_but_not_forever(db, transfer):
+def test_a_worker_replaced_while_it_waits_does_not_take_the_workload_down_again(db, transfer):
     ws = _app(db)
-    assert db.repo.claim_transfer(ws.id, db.olga, "workspace")
+    t = _claim(db, ws)
+    calls = []
+
+    async def refused(*_a):
+        calls.append(1)
+        db.repo.abandon_transfer(ws.id, t["id"], "stopped", "test")
+        raise RuntimeError("api server restarting")
+    transfer.k8s.delete_workspace_workload = refused
+    with pytest.raises(TransferFailed, match="changed during the transfer"):
+        asyncio.run(transfer.p.transfer_workspace(ws.id, t))
+    assert calls == [1] and transfer.revoked == []
+
+
+def test_a_status_written_meanwhile_is_kept_when_a_transfer_ends(db, transfer):
+    ws = _app(db)
+    t = _claim(db, ws)
+    db.repo.update_workspace_status(ws.id, WorkspaceStatus.TERMINATED, status_message="gone")
+    assert db.repo.complete_transfer(ws.id, t["id"], db.olga, db.mo, "x") is False
+    assert db.repo.abandon_transfer(ws.id, t["id"], "stopped", "changed") is True
+    assert _raw(db, ws)[:2] == (str(db.olga), "terminated")
+    assert db.repo.get_transfer(ws.id)["status"] == "failed"
+
+
+def test_the_status_check_a_stop_and_a_deletion_leave_a_transfer_alone(db, transfer):
+    ws = _app(db)
+    t = _claim(db, ws)
+    db.cur.execute("SET session_replication_role = replica")  # updated_at as given
+    db.cur.execute("UPDATE compute.compute_workspaces SET updated_at = NOW() - INTERVAL '1 day' "
+                   "WHERE id = %s", (str(ws.id),))
+    db.cur.execute("SET session_replication_role = DEFAULT")
     now = asyncio.run(transfer.p.refresh_workspace_runtime_status(ws.id))
     assert (now.status, now.status_message) == (WorkspaceStatus.STOPPING, TRANSFER_MESSAGE)
-    old = now.model_copy(update={"updated_at": now.updated_at.replace(year=2020)})
-    assert not prov_module._younger_than(old.updated_at, 300)
-    assert prov_module._younger_than(now.updated_at, 300)
+    for change in (transfer.p.stop_workspace, transfer.p.delete_workspace):
+        with pytest.raises(ValueError, match="owner is being changed"):
+            asyncio.run(change(ws.id, db.olga))
+    assert db.repo.touch_transfer(ws.id, t["id"]) and transfer.k8s.calls == []
+
+
+def test_a_transfer_cut_off_by_a_restart_of_compute_is_finished_by_another(db, transfer):
+    ws = _app(db)
+    t = _claim(db, ws)
+
+    async def scenario():
+        transfer.k8s.waits = True
+        task = app_deploys.spawn(runtime_transfer.run_transfer(db.repo, transfer.p, ws, t))
+        while "delete" not in transfer.k8s.calls:
+            await asyncio.sleep(0.01)
+        assert await runtime_transfer.resume_interrupted(db.repo, transfer.p) == 0  # alive
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        # The container is gone and nothing says that the application runs.
+        assert _raw(db, ws)[:2] == (str(db.olga), "stopping") and transfer.revoked == []
+        transfer.k8s.waits = False
+        assert await runtime_transfer.resume_interrupted(db.repo, transfer.p) == 1
+        assert await runtime_transfer.resume_interrupted(db.repo, transfer.p) == 0
+        await asyncio.gather(*app_deploys._TASKS)
+    asyncio.run(scenario())
+    assert _raw(db, ws) == (str(db.mo), "stopped", None, None, None)
+    assert _outcomes(db, ws) == ["succeeded"]
+
+
+def test_a_worker_that_vanished_is_replaced_and_the_new_owner_checked_again(
+        db, transfer, monkeypatch):
+    ws = _app(db)
+    _claim(db, ws)
+    db.cur.execute("UPDATE compute.compute_workspaces SET annotations = jsonb_set(annotations, "
+                   "'{transfer,beat}', to_jsonb(EXTRACT(EPOCH FROM NOW()) - 61)) WHERE id = %s",
+                   (str(ws.id),))
+
+    async def left(*_a):
+        return None
+    monkeypatch.setattr(runtime_transfer, "eligible_owner", left)
+
+    async def scenario():
+        assert await runtime_transfer.resume_interrupted(db.repo, transfer.p) == 1
+        await asyncio.gather(*app_deploys._TASKS)
+    asyncio.run(scenario())
+    assert _raw(db, ws)[:2] == (str(db.olga), "error") and transfer.k8s.calls == []
+    assert _outcomes(db, ws) == ["failed"]
+
+
+# ── the address of a deleted application (CAT-419) ─────────────────────────
+
+@pytest.fixture
+def addresses(db, transfer, monkeypatch):
+    """A deletion revokes the credentials first, unlike a transfer."""
+    async def revoked(_key):
+        return True
+    monkeypatch.setattr(transfer.p, "_revoke_lake_credential", lambda _key: True)
+    monkeypatch.setattr(transfer.p, "_revoke_model_key", revoked)
+    monkeypatch.setattr(transfer.p, "_revoke_serving_token", revoked)
+    # A live database has it from add_runtime_versions.sql; a fresh install does not.
+    db.cur.execute("ALTER TABLE compute.compute_workspaces "
+                   "ADD COLUMN IF NOT EXISTS runtime_version_id UUID")
+    return transfer
+
+
+INDEX = "SELECT indexdef FROM pg_indexes WHERE indexname = 'uq_compute_workspaces_subdomain'"
+OLD_INDEX = ("CREATE UNIQUE INDEX uq_compute_workspaces_subdomain "
+             "ON compute.compute_workspaces(subdomain) WHERE subdomain IS NOT NULL")
+
+
+def _named(db, sub, **kwargs):
+    ws = _app(db, **kwargs)
+    db.cur.execute("UPDATE compute.compute_workspaces SET subdomain = %s WHERE id = %s",
+                   (sub, str(ws.id)))
+    return db.repo.get_workspace(ws.id)
+
+
+def _create(db, sub):
+    slug = uuid4().hex[:10]
+    return db.repo.create_workspace(
+        slug=slug, name="shop", description=None, runtime_id=db.world.image, package_id=None,
+        template_id=None, cpus=1, memory_mb=512, storage_gb=1, namespace="ws-" + slug,
+        ingress_host=None, access_token_enc=None, owner_id=db.mo, runtime_type="application",
+        subdomain=sub)
+
+
+def test_the_migration_gives_the_index_of_a_fresh_install_and_can_be_repeated(db):
+    db.cur.execute("SET search_path TO compute, public")
+    db.cur.execute(INDEX)
+    fresh = db.cur.fetchall()
+    db.cur.execute("DROP INDEX compute.uq_compute_workspaces_subdomain")
+    db.cur.execute(OLD_INDEX)
+    for _ in range(2):
+        db.cur.execute((ROOT / "docker/supabase/migrations/subdomain_reuse.sql").read_text())
+    db.cur.execute(INDEX)
+    assert len(fresh) == 1 and db.cur.fetchall() == fresh
+
+
+def test_a_deleted_application_gives_its_address_up_and_keeps_its_row(db, addresses):
+    ws = _named(db, "shop")
+    with pytest.raises(SubdomainTaken, match="'shop' is in use by another application"):
+        _create(db, "shop")
+    asyncio.run(addresses.p.delete_workspace(ws.id, db.olga))
+    gone = db.repo.get_workspace(ws.id)
+    assert (gone.status, gone.subdomain) == (WorkspaceStatus.TERMINATED, "shop")
+    new = _create(db, "shop")
+    assert db.repo.get_workspace_by_subdomain("shop").id == new.id
+
+
+def test_a_deletion_that_fails_keeps_the_address(db, addresses):
+    ws = _named(db, "shop")
+    addresses.k8s.breaks = True
+    with pytest.raises(RuntimeError):
+        asyncio.run(addresses.p.delete_workspace(ws.id, db.olga))
+    with pytest.raises(SubdomainTaken):
+        _create(db, "shop")
+
+
+def test_a_deleted_application_does_not_come_back_on_an_address_given_away(db, addresses):
+    ws = _named(db, "shop")
+    asyncio.run(addresses.p.delete_workspace(ws.id, db.olga))
+    new = _create(db, "shop")
+    before = db.repo.get_workspace(ws.id)
+    addresses.k8s.calls.clear()
+    with pytest.raises(SubdomainTaken):          # a stop takes a row out of "terminated"
+        asyncio.run(addresses.p.stop_workspace(ws.id, db.olga))
+    with pytest.raises(ValueError, match="terminated"):
+        asyncio.run(addresses.p.start_workspace(ws.id, db.olga))
+    asyncio.run(addresses.p.delete_workspace(ws.id, db.olga))       # again: nothing left to do
+    assert addresses.k8s.calls == [] and db.repo.get_workspace(ws.id) == before
+    db.repo.delete_workspace_row(ws.id)                            # purged later
+    assert db.repo.get_workspace_by_subdomain("shop").id == new.id
 
 
 # ── grants, people, audit ──────────────────────────────────────────────────

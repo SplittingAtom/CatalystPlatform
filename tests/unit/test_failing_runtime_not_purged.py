@@ -132,6 +132,7 @@ def test_a_deletion_cut_off_by_a_restart_of_compute_is_finished():
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(provisioner(repo, k8s).delete_workspace(repo.row.id, uuid4()))
     assert repo.row.status == "terminating"
+    k8s.delete_workspace_workload.side_effect = None
     assert sweep(repo, k8s) is False
     assert repo.row.status == "terminated"  # not "stopped", which is never purged
     repo.age()

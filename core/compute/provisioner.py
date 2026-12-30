@@ -27,7 +27,7 @@ import shlex
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -50,7 +50,6 @@ from core.compute.lake_declaration import (
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import (
     TRANSFER_MESSAGE,
-    TRANSFER_WINDOW_SECONDS,
     ComputeRepository,
 )
 from core.compute.retained import is_deleted
@@ -65,19 +64,23 @@ from models.compute import (
 
 logger = logging.getLogger(__name__)
 
-# Change of owner (CAT-399): how long the old pod may take to go. Longer than a
-# pod's 30 s grace period, well inside the portal's 120 s proxy timeout.
-TRANSFER_TEARDOWN_SECONDS = 60
+# Change of owner (CAT-399): how long the old pod may take to go. Nobody waits
+# for it in a request, and seen live it can take longer than a minute.
+TRANSFER_TEARDOWN_SECONDS = 300
 TRANSFER_POLL_SECONDS = 1.0
 OWNER_CHANGED = "the Runtime was changed meanwhile; read it again and retry"
-
-
-class TransferConflict(Exception):
-    """The application cannot change owner now; nothing was touched."""
+BEING_TRANSFERRED = "its owner is being changed; try again in a few minutes"
+# A stop or delete still marked as under way after this long was cut off.
+CUT_OFF_SECONDS = 60
 
 
 class TransferFailed(Exception):
-    """The change of owner did not happen; the former owner still owns it."""
+    """The change of owner did not happen; the former owner still owns it.
+    ``status`` is what is known of the application now."""
+
+    def __init__(self, reason: str, status: WorkspaceStatus = WorkspaceStatus.STOPPED):
+        super().__init__(reason)
+        self.status = status
 
 
 def _younger_than(moment: Any, seconds: int) -> bool:
@@ -1523,6 +1526,8 @@ class WorkspaceProvisioner:
             raise ValueError("Workspace not found")
         if workspace.locked:
             raise ValueError("Workspace is locked")
+        if self._being_transferred(workspace):
+            raise ValueError(BEING_TRANSFERRED)
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.STOPPING,
@@ -1539,6 +1544,15 @@ class WorkspaceProvisioner:
             )
             raise
 
+        await self._finish_stop(workspace)
+        self._repo.log_audit(
+            action="workspace.stop",
+            actor_id=actor_id,
+            workspace_id=workspace_id,
+        )
+
+    async def _finish_stop(self, workspace: Workspace) -> None:
+        """The workload is gone: revoke its credentials and record it stopped."""
         # Revoke the lake key too (CAT-381). Its id stays on the row: resume
         # revokes it again, which covers a revoke that failed here.
         self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
@@ -1548,16 +1562,11 @@ class WorkspaceProvisioner:
         # one. Cleared so resume's revoke is a no-op, but only once it is known
         # to be revoked: a resume or a change of owner then tries again.
         if await self._revoke_model_key(getattr(workspace, "model_key_id", None)):
-            self._repo.update_workspace_model_key(workspace_id, None)
+            self._repo.update_workspace_model_key(workspace.id, None)
 
         self._repo.update_workspace_status(
-            workspace_id, WorkspaceStatus.STOPPED,
+            workspace.id, WorkspaceStatus.STOPPED,
             status_message=None, stopped_at_now=True,
-        )
-        self._repo.log_audit(
-            action="workspace.stop",
-            actor_id=actor_id,
-            workspace_id=workspace_id,
         )
 
     async def _ensure_runtime_pvc(self, workspace: Workspace, labels: dict) -> bool:
@@ -1866,21 +1875,41 @@ class WorkspaceProvisioner:
             volume_mounts=[("workspace-data", "/home/workspace")],
         )
 
-    async def _workload_gone(self, workspace: Workspace) -> bool:
-        """Wait until neither the Deployment nor a pod of it is left."""
+    def _being_transferred(self, workspace: Workspace) -> bool:
+        if (workspace.status != WorkspaceStatus.STOPPING
+                or workspace.status_message != TRANSFER_MESSAGE):
+            return False
+        return (self._repo.get_transfer(workspace.id) or {}).get("status") == "running"
+
+    async def _take_down(self, workspace: Workspace, mine: Callable[[], None]) -> bool:
+        """Remove the workload and wait until neither the Deployment nor a pod
+        of it is left. An error of the cluster is tried again until the time is
+        up. ``mine`` raises when the transfer is no longer this worker's: the
+        workload could then be the new owner's."""
         deadline = time.monotonic() + TRANSFER_TEARDOWN_SECONDS
+        asked = False
         while True:
-            if (await self._k8s.read_workspace_deployment(
-                    workspace.namespace, workspace.slug) is None
-                    and await self._k8s.read_workspace_pod(
-                        workspace.namespace, workspace.slug) is None):
-                return True
+            mine()
+            try:
+                if not asked:
+                    await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
+                    asked = True
+                if (await self._k8s.read_workspace_deployment(
+                        workspace.namespace, workspace.slug) is None
+                        and await self._k8s.read_workspace_pod(
+                            workspace.namespace, workspace.slug) is None):
+                    return True
+            except Exception as e:
+                logger.warning("transfer: teardown of %s, trying again: %s", workspace.slug, e)
+                asked = False
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(TRANSFER_POLL_SECONDS)
 
-    async def transfer_workspace(self, workspace: Workspace, new_owner_id: UUID) -> Workspace:
-        """Give an application to another person and leave it stopped.
+    async def transfer_workspace(self, workspace_id: UUID, transfer: dict[str, Any]) -> Workspace:
+        """Give an application, claimed with ``claim_transfer``, to another
+        person and leave it stopped. Every step can be repeated, so a transfer
+        that was cut off is finished by calling this again.
 
         The pod runs with credentials of its owner: the lake key, the Model
         Gateway key and the serving token. So the order is: take it out of
@@ -1888,63 +1917,40 @@ class WorkspaceProvisioner:
         the owner. Nothing is minted here: the next start mints for the owner
         on the row, and only the new owner (or a super-admin) can start it.
 
-        Any failure leaves the FORMER owner on the row, the application stopped
-        (or as it was, when the pod could not be removed) and the ids of the
-        credentials still recorded, so a retry or a start revokes them again.
-        Raises :class:`TransferConflict` or :class:`TransferFailed`."""
-        old_owner_id = workspace.owner_id
-        tier = str(getattr(workspace.access_tier, "value", workspace.access_tier))
-        before = WorkspaceStatus(workspace.status)
-        if not self._repo.claim_transfer(workspace.id, old_owner_id, tier):
-            raise TransferConflict(
-                "the application is busy, locked, being deployed to, or was changed "
-                "meanwhile; nothing was transferred")
+        Raises :class:`TransferFailed` and leaves ending the transfer to the
+        caller. The FORMER owner is then still on the row, and so are the ids
+        of the credentials, so a retry or a start revokes them again. The
+        workload was already asked to go, so its former status is never put
+        back: ``stopped`` when it was seen gone, else ``error``, which the
+        status refresh corrects from what the cluster says."""
+        transfer_id = transfer["id"]
 
-        def give_up(status: WorkspaceStatus, reason: str) -> TransferFailed:
-            try:
-                self._repo.abandon_transfer(
-                    workspace.id, old_owner_id, status.value, f"Not transferred: {reason}")
-            except Exception:  # the status refresh corrects the row later
-                logger.exception("could not end the transfer of %s", workspace.slug)
-            return TransferFailed(reason)
-
-        # Re-read: a start that finished just before the claim minted new ones.
-        workspace = self._repo.get_workspace(workspace.id) or workspace
-        try:
-            await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
-            gone = await self._workload_gone(workspace)
-        except Exception as e:
-            logger.exception("transfer: teardown of %s failed", workspace.slug)
-            raise give_up(before, "its container could not be stopped") from e
-        except asyncio.CancelledError:
-            give_up(before, "the transfer was interrupted")
-            raise
-        if not gone:
-            raise give_up(before, "its container did not stop in time")
-
-        try:
-            lake = self._revoke_lake_credential(workspace.lake_key_id)
-            model = await self._revoke_model_key(
-                str(workspace.model_key_id) if workspace.model_key_id else None)
-            serving = await self._revoke_serving_token(
-                str(workspace.serving_token_id) if workspace.serving_token_id else None)
-            if not (lake and model and serving):
-                raise give_up(WorkspaceStatus.STOPPED,
-                              "the former owner's credentials could not all be revoked")
-            token = _encrypt_token(self._mint_bootstrap_token(),
-                                   self._settings.token_encryption_key)
-            if not self._repo.complete_transfer(
-                    workspace.id, old_owner_id, new_owner_id, token):
+        def mine() -> None:
+            if not self._repo.touch_transfer(workspace_id, transfer_id):
                 raise TransferFailed("the application was changed during the transfer")
-        except TransferFailed:
-            raise
-        except asyncio.CancelledError:
-            give_up(WorkspaceStatus.STOPPED, "the transfer was interrupted")
-            raise
-        except Exception as e:
-            logger.exception("transfer of %s failed", workspace.slug)
-            raise give_up(WorkspaceStatus.STOPPED, "an internal error") from e
-        return self._repo.get_workspace(workspace.id) or workspace
+
+        mine()
+        # Read after the claim: a start that finished just before it minted new ones.
+        workspace = self._repo.get_workspace(workspace_id)
+        if workspace is None:
+            raise TransferFailed("the application no longer exists")
+        if not await self._take_down(workspace, mine):
+            raise TransferFailed("its container did not stop in time", WorkspaceStatus.ERROR)
+
+        mine()
+        lake = self._revoke_lake_credential(workspace.lake_key_id)
+        model = await self._revoke_model_key(
+            str(workspace.model_key_id) if workspace.model_key_id else None)
+        serving = await self._revoke_serving_token(
+            str(workspace.serving_token_id) if workspace.serving_token_id else None)
+        if not (lake and model and serving):
+            raise TransferFailed("the former owner's credentials could not all be revoked")
+        token = _encrypt_token(self._mint_bootstrap_token(), self._settings.token_encryption_key)
+        if not self._repo.complete_transfer(
+                workspace_id, transfer_id, UUID(str(transfer["from"])),
+                UUID(str(transfer["to"])), token):
+            raise TransferFailed("the application was changed during the transfer")
+        return self._repo.get_workspace(workspace_id) or workspace
 
     # ------------------------------------------------------------------
     # Workspace SSH access (authorized_keys sync)
@@ -2123,12 +2129,19 @@ class WorkspaceProvisioner:
         requested, so one that fails half-way is still reaped, and again when
         the row becomes ``terminated``. Use :meth:`purge_workspace`
         for an immediate hard delete (namespace + volume + row).
+
+        An application's address is free for another one from the moment the
+        row is ``terminated``, which is after its Ingress is gone (CAT-419).
         """
         workspace = self._repo.get_workspace(workspace_id)
         if workspace is None:
             raise ValueError("Workspace not found")
         if workspace.locked:
             raise ValueError("Workspace is locked")
+        if self._being_transferred(workspace):
+            raise ValueError(BEING_TRANSFERRED)
+        if workspace.status == WorkspaceStatus.TERMINATED:
+            return  # already deleted; another application may have its address
 
         # Revoke the instance-bound lake credential (decision 8).
         self._revoke_lake_credential(getattr(workspace, "lake_key_id", None))
@@ -2229,10 +2242,9 @@ class WorkspaceProvisioner:
         if workspace.agent_state is not None:
             return workspace
 
-        # A change of owner is taking it down (CAT-399); it ends by itself.
-        if (workspace.status == WorkspaceStatus.STOPPING
-                and workspace.status_message == TRANSFER_MESSAGE
-                and _younger_than(workspace.updated_at, TRANSFER_WINDOW_SECONDS)):
+        # A change of owner is taking it down (CAT-399); it ends by itself, or
+        # is finished by services/compute/runtime_transfer.resume_interrupted.
+        if self._being_transferred(workspace):
             return workspace
 
         # Terminal-ish states: don't touch. ERROR is intentionally NOT here
@@ -2273,11 +2285,14 @@ class WorkspaceProvisioner:
                     return self._repo.get_workspace(workspace_id) or workspace
                 return workspace
             if is_deleted(workspace):
-                # A deletion that failed or was cut off after the workload went.
-                self._repo.update_workspace_status(
-                    workspace_id, WorkspaceStatus.TERMINATED,
-                    status_message="Volume retained (orphaned) — pending reap",
-                )
+                # A deletion that failed or was cut off after the Deployment went.
+                return await self._finish_deletion(workspace)
+            if workspace.status == WorkspaceStatus.STOPPING:
+                # A stop between its two halves, or one that was cut off there
+                # and left the credentials valid.
+                if _younger_than(workspace.updated_at, CUT_OFF_SECONDS):
+                    return workspace
+                await self._finish_stop(workspace)
                 return self._repo.get_workspace(workspace_id) or workspace
             # Deployment missing but row thinks we're active — flip to stopped.
             if workspace.status != WorkspaceStatus.STOPPED:
@@ -2287,6 +2302,13 @@ class WorkspaceProvisioner:
                 )
                 self._repo.set_provision_phase(workspace_id, None)
             return self._repo.get_workspace(workspace_id) or workspace
+
+        if workspace.status == WorkspaceStatus.TERMINATING:
+            # Still up because its deletion has not got to it, or was cut off
+            # before. Its credentials are revoked: never "ready" again.
+            if _younger_than(workspace.terminated_at, CUT_OFF_SECONDS):
+                return workspace
+            return await self._finish_deletion(workspace)
 
         ready_replicas = (getattr(dep.status, "ready_replicas", None) or 0)
 
@@ -2424,6 +2446,16 @@ class WorkspaceProvisioner:
         refreshed = self._repo.get_workspace(workspace_id)
         return refreshed or workspace
 
+    async def _finish_deletion(self, workspace: Workspace) -> Workspace:
+        """Record a deletion only once the whole workload is gone: the address
+        is free from then on, so no Ingress of this one may be left."""
+        await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
+        self._repo.update_workspace_status(
+            workspace.id, WorkspaceStatus.TERMINATED,
+            status_message="Volume retained (orphaned) — pending reap",
+        )
+        return self._repo.get_workspace(workspace.id) or workspace
+
     def _emit_application_transition(
         self, before: Workspace, status: WorkspaceStatus, reason: str = "",
     ) -> None:
@@ -2434,14 +2466,16 @@ class WorkspaceProvisioner:
         * never became ready             -> ``failed`` (step ``start``)
         * was ready, now in error        -> ``unhealthy``
 
-        A resume and a recovery from error publish nothing here:
-        ``compute.runtime.ready`` already reports those. Fail-safe.
+        A resume, the start after a change of owner included, and a recovery
+        from error publish nothing here: ``compute.runtime.ready`` already
+        reports those. A start also passes through ``provisioning``, so what
+        makes it the first is that it was never ready. Fail-safe.
         """
         try:
             if str(getattr(before.type, "value", before.type)) != "application":
                 return
-            first_start = before.status in (
-                WorkspaceStatus.PENDING, WorkspaceStatus.PROVISIONING)
+            starting = before.status in (WorkspaceStatus.PENDING, WorkspaceStatus.PROVISIONING)
+            first_start = starting and before.ready_at is None
             if status == WorkspaceStatus.READY:
                 if not first_start:
                     return
@@ -2449,7 +2483,7 @@ class WorkspaceProvisioner:
             elif status == WorkspaceStatus.ERROR:
                 if before.status == WorkspaceStatus.READY:
                     verb, data = "unhealthy", {"reason": reason}
-                elif first_start or before.status == WorkspaceStatus.STARTING:
+                elif starting or before.status == WorkspaceStatus.STARTING:
                     verb, data = "failed", {
                         "kind": "provision" if first_start else "start",
                         "step": "start", "reason": reason}

@@ -1132,10 +1132,14 @@ class K8sClient:
 
         Mirrors CribPOC's ``stop_workspace``. The namespace itself is left
         in place so Start can recreate the workload against the same data.
+
+        Every part is attempted; a refusal of the cluster is then raised, so
+        that no caller records as gone what may still be running.
         """
         if self._settings.dry_run:
             return
         await self.load()
+        failure: Optional[ApiException] = None
         app_name = names.workspace_app_name(slug)
         ssh_name = names.workspace_ssh_service_name(slug)
         for fn in (
@@ -1152,6 +1156,9 @@ class K8sClient:
             except ApiException as e:
                 if e.status != 404:
                     logger.warning("delete_workspace_workload: %s", e)
+                    failure = failure or e
+        if failure is not None:
+            raise failure
 
     # ------------------------------------------------------------------
     # Headless Agent Runtime — run-to-completion Job (spec 0caa3c5e P1)
