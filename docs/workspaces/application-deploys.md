@@ -33,7 +33,7 @@ message names the running deploy), a ref that is not a valid branch, tag or sha
 (400), and for a rollback no previous deploy (409) or a sha outside the last 5
 (400).
 
-The portal reaches the same routes through the BFF (`/api/runtimes/...`), and
+The portal reaches the same routes through the BFF (`/bff/runtimes/...`), and
 the Manage dialog of an application shows the step while a deploy runs and the
 reason and log lines when it failed.
 

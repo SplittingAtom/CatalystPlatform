@@ -95,10 +95,14 @@ runs must declare that type in its `supported_types`:
   tier** (`authenticated` / `workspace` / `private` / `public`, enforced by
   Traefik forward-auth → BFF `/auth/forward-app`). The owner can change the
   tier after creation with `PATCH /runtimes/{id}/access
-  {"access_tier": "private"}`: between the first three the next request sees
+  {"access_tier": "private"}` (through the portal's BFF:
+  `PATCH /bff/runtimes/{id}/access`, same body, same refusals): between the first three the next request sees
   it, with no restart; a change to or from `public` restarts the application,
   because a public application has no forward-auth on its Ingress, and going
-  public needs `apps.allow_public` and a Workspace admin. Never idle-hibernated;
+  public needs `apps.allow_public` and a Workspace admin. A `private`
+  application opens for its owner only: the forward-auth compares the owner
+  with the caller's Catalyst user id, which it asks the API for, and refuses
+  when it cannot get one. Never idle-hibernated;
   supports git-ref deploy/rollback (in the background, with a status to
   poll: [application-deploys.md](application-deploys.md)), health, image
   upgrade, and Longhorn snapshot/revert. Cap: `max_application_runtimes`.

@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..auth import CatalystUser, decode_token, forgejo_username_for, require_user
+from ..catalyst_identity import catalyst_user_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -161,7 +162,12 @@ async def forward_auth_app(request: Request):
     if tier in ("public", "authenticated"):
         allowed = True
     elif tier == "private":
-        allowed = (str(app.get("owner_id")) == str(uid))
+        # The owner is recorded by Catalyst user id, which is not the token's
+        # subject (``uid``): comparing the two refused every owner (CAT-391).
+        # No id, or no recorded owner, is nobody.
+        owner_id = str(app.get("owner_id") or "")
+        caller_id = await catalyst_user_id(token, uid)
+        allowed = bool(owner_id) and bool(caller_id) and caller_id == owner_id
     elif tier == "workspace":
         org = app.get("workspace")
         if org:
