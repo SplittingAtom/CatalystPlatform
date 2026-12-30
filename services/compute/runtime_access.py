@@ -37,7 +37,9 @@ from api.routes import workspaces as ws_routes
 from api.routes.workspaces import require_workspaces_enabled
 from models.auth import CurrentUser
 from models.compute import AccessTier, WorkspaceStatus
-from services.compute.runtimes import _owned_or_403
+from services.compute import deployment_access as da
+from services.compute.deployment_access import Action
+from services.compute.runtimes import owned_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +104,7 @@ async def update_runtime_access(runtime_id: UUID, body: RuntimeAccessUpdate,
     """Change an application's access tier. Returns the Runtime (as
     ``GET /runtimes/{id}``) plus ``rolled``."""
     ws_routes._require_module_edit(user)
-    ws = _owned_or_403(runtime_id, user)
+    ws = await owned_runtime(runtime_id, user, Action.SHARE)
     if ws.status == WorkspaceStatus.TERMINATED:
         raise HTTPException(status_code=404, detail="runtime not found")
     if str(getattr(ws.type, "value", ws.type) or "development") != "application":
@@ -113,8 +115,12 @@ async def update_runtime_access(runtime_id: UUID, body: RuntimeAccessUpdate,
 
     repo = ws_routes.get_repository()
     current, target = _tier_of(ws), body.access_tier
-    rolled = False
-    if target != current:
+    if target == current:
+        return _answer(repo, runtime_id, user, rolled=False)
+    access = await da.authorize(ws, user, Action.SHARE, repo)
+    async with da.audited(repo, ws, user, access, Action.SHARE,
+                          previous_access=current.value, new_access=target.value):
+        rolled = False
         crosses_public = AccessTier.PUBLIC in (current, target)
         if target == AccessTier.PUBLIC:
             await _require_may_publish(ws, user)
@@ -137,13 +143,17 @@ async def update_runtime_access(runtime_id: UUID, body: RuntimeAccessUpdate,
                 raise HTTPException(status_code=502, detail=REROLL_FAILED)
         try:
             ws_routes.publish_runtime_event(
-                "updated", ws.slug, str(ws.id), runtime_type="application",
+                "updated", ws.slug, str(ws.id), runtime=ws, runtime_type="application",
                 user_id=str(user.id), user_email=getattr(user, "email", "") or "",
                 data={"fields": ["access_tier"], "access_tier": target.value,
                       "previous_access_tier": current.value, "rolled": rolled})
         except Exception as e:  # never fail the request on an event
             logger.warning("publish compute.runtime.updated failed: %s", e)
 
+    return _answer(repo, runtime_id, user, rolled=rolled)
+
+
+def _answer(repo, runtime_id: UUID, user: CurrentUser, *, rolled: bool) -> dict:
     refreshed = repo.get_workspace(runtime_id)
     if refreshed is None:
         raise HTTPException(status_code=404, detail="runtime not found")

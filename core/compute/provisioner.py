@@ -24,7 +24,9 @@ import os
 import re
 import secrets
 import shlex
+import time
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID
 
@@ -44,7 +46,11 @@ from core.compute.k8s_client import (
 )
 from core.compute.lake_declaration import DEPLOY_KEY_CONTAINERS, declared_lake_tables
 from core.compute.metrics import record_provisioning_duration
-from core.compute.repository import ComputeRepository
+from core.compute.repository import (
+    TRANSFER_MESSAGE,
+    TRANSFER_WINDOW_SECONDS,
+    ComputeRepository,
+)
 from core.compute.retired import refuse_if_retired
 from core.compute.ssh_keys import build_authorized_keys
 from models.compute import (
@@ -55,6 +61,29 @@ from models.compute import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Change of owner (CAT-399): how long the old pod may take to go. Longer than a
+# pod's 30 s grace period, well inside the portal's 120 s proxy timeout.
+TRANSFER_TEARDOWN_SECONDS = 60
+TRANSFER_POLL_SECONDS = 1.0
+OWNER_CHANGED = "the Runtime was changed meanwhile; read it again and retry"
+
+
+class TransferConflict(Exception):
+    """The application cannot change owner now; nothing was touched."""
+
+
+class TransferFailed(Exception):
+    """The change of owner did not happen; the former owner still owns it."""
+
+
+def _younger_than(moment: Any, seconds: int) -> bool:
+    if not isinstance(moment, datetime):
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - moment < timedelta(seconds=seconds)
+
 
 def _parse_cpu(value: str) -> float:
     """Parse a k8s CPU quantity ("16", "500m") to vCPU cores."""
@@ -557,13 +586,19 @@ class WorkspaceProvisioner:
         except Exception as e:
             logger.warning("favorites purge for workspace %s failed: %s", workspace_id, e)
 
-    def _revoke_lake_credential(self, key_id: "UUID | None") -> None:
+    # The three revokes answer True when the credential is known to be dead (or
+    # there was none). Stop, start and delete go on either way; a change of
+    # owner does not (CAT-399).
+
+    def _revoke_lake_credential(self, key_id: "UUID | None") -> bool:
         if not key_id:
-            return
+            return True
         try:
             self._lake_keys().deactivate_key_by_id(key_id)
+            return True
         except Exception as e:
             logger.warning("lake credential revoke failed (%s): %s", key_id, e)
+            return False
 
     def _lake_env(self, lake_key: str, runtime_slug: str = "") -> dict[str, str]:
         """Env vars a container uses to query the lake AS the provisioning
@@ -623,9 +658,11 @@ class WorkspaceProvisioner:
             logger.warning("model key mint failed for %s: %s", slug, e)
             return "", None
 
-    async def _revoke_model_key(self, key_id: "str | None") -> None:
-        if not key_id or not self._models_enabled():
-            return
+    async def _revoke_model_key(self, key_id: "str | None") -> bool:
+        if not key_id:
+            return True
+        if not self._models_enabled():
+            return False
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 resp = await client.delete(
@@ -637,8 +674,11 @@ class WorkspaceProvisioner:
                 # a models hiccup can't strand a namespace.
                 logger.error("model key revoke for key_id=%s returned %s: %s",
                              key_id, resp.status_code, resp.text[:200])
+                return False
+            return True
         except Exception as e:
             logger.error("model key revoke FAILED for key_id=%s: %s", key_id, e)
+            return False
 
     # -- Model Serving instance tokens (spec fb278c86 phase 3, D13) --------
     # Same lifecycle as the gateway key: mint at spin-up, rotate on resume,
@@ -675,9 +715,11 @@ class WorkspaceProvisioner:
             logger.warning("serving token mint failed for %s: %s", slug, e)
             return "", None
 
-    async def _revoke_serving_token(self, token_id: "str | None") -> None:
-        if not token_id or not self._serving_enabled():
-            return
+    async def _revoke_serving_token(self, token_id: "str | None") -> bool:
+        if not token_id:
+            return True
+        if not self._serving_enabled():
+            return False
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 resp = await client.delete(
@@ -687,8 +729,11 @@ class WorkspaceProvisioner:
             if resp.status_code not in (200, 204, 404):
                 logger.error("serving token revoke for %s returned %s: %s",
                              token_id, resp.status_code, resp.text[:200])
+                return False
+            return True
         except Exception as e:
             logger.error("serving token revoke FAILED for %s: %s", token_id, e)
+            return False
 
     def _serving_env(self, serving_token: str) -> dict[str, str]:
         """In-cluster model inference without a deployment key: sample code's
@@ -1517,9 +1562,10 @@ class WorkspaceProvisioner:
 
         # Revoke the Model Gateway key on hibernate (WS 29c90b93 ac-2): a
         # hibernated instance's key must stop working. Resume mints a fresh
-        # one. Cleared so resume's revoke is a no-op.
-        await self._revoke_model_key(getattr(workspace, "model_key_id", None))
-        self._repo.update_workspace_model_key(workspace_id, None)
+        # one. Cleared so resume's revoke is a no-op, but only once it is known
+        # to be revoked: a resume or a change of owner then tries again.
+        if await self._revoke_model_key(getattr(workspace, "model_key_id", None)):
+            self._repo.update_workspace_model_key(workspace_id, None)
 
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.STOPPED,
@@ -1543,11 +1589,18 @@ class WorkspaceProvisioner:
                                    storage_gb=int(workspace.storage_gb), labels=labels)
         return True
 
-    async def start_workspace(self, workspace_id: UUID, actor_id: UUID) -> Workspace:
-        """Recreate workload against the retained PVC using current DB config."""
+    async def start_workspace(self, workspace_id: UUID, actor_id: UUID,
+                              expected_owner_id: Optional[UUID] = None) -> Workspace:
+        """Recreate workload against the retained PVC using current DB config.
+
+        The credentials minted here are the owner's, so the start is claimed
+        for the owner that was read: it loses to a change of owner (CAT-399).
+        ``expected_owner_id`` is the owner the caller was authorized against."""
         workspace = self._repo.get_workspace(workspace_id)
         if workspace is None:
             raise ValueError("Workspace not found")
+        if expected_owner_id is not None and workspace.owner_id != expected_owner_id:
+            raise ValueError(OWNER_CHANGED)
         if workspace.status not in (WorkspaceStatus.STOPPED, WorkspaceStatus.ERROR):
             raise ValueError(
                 f"Cannot start workspace in status {workspace.status.value}"
@@ -1603,11 +1656,8 @@ class WorkspaceProvisioner:
         # ago) during the STARTING window and could flip a healthy resume to
         # ERROR — which the orphan reaper hard-purges after the retention
         # window.
-        self._repo.update_workspace_status(
-            workspace_id, WorkspaceStatus.STARTING,
-            status_message="Recreating workload",
-            started_at_now=True,
-        )
+        if not self._repo.claim_workspace_start(workspace_id, workspace.owner_id):
+            raise ValueError(OWNER_CHANGED)
 
         # Decrypt the original token (best effort) so the restarted pod keeps
         # the same URL auth. The encrypted token lives in compute_workspaces
@@ -1720,6 +1770,10 @@ class WorkspaceProvisioner:
             pod_spec = self._build_pod_spec(
                 cfg, slug=workspace.slug, token=token, lake_key=lake_key,
                 model_key=model_key, serving_token=serving_token)
+            git_rekey = await self._git_rekey_container(workspace, _wtype)
+            if git_rekey is not None:
+                pod_spec = replace(
+                    pod_spec, init_containers=[*pod_spec.init_containers, git_rekey])
             cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
@@ -1793,8 +1847,131 @@ class WorkspaceProvisioner:
         probe, resources, Service/Ingress) from the updated row — so there is
         exactly one render path and nothing can drift between them.
         """
+        before = self._repo.get_workspace(workspace_id)
         await self.stop_workspace(workspace_id, actor_id)
-        return await self.start_workspace(workspace_id, actor_id)
+        return await self.start_workspace(
+            workspace_id, actor_id, expected_owner_id=getattr(before, "owner_id", None))
+
+    # ------------------------------------------------------------------
+    # Change of owner (CAT-399)
+    # ------------------------------------------------------------------
+
+    async def _git_rekey_container(self, workspace: Workspace,
+                                   wtype: str) -> Optional[InitContainerSpec]:
+        """The clone on the volume keeps the Git credential it was made with.
+        Once an application has changed owner, every start replaces it with a
+        read-only token of the present owner's, or with none when that cannot be minted
+        (deploys then fail at the fetch instead of using the former owner's).
+
+        The remote is written from the row, never read from the volume: the
+        former owner's code could have pointed it at another host."""
+        if wtype != "application" or not workspace.project_ref:
+            return None
+        email = self._repo.transferred_to(workspace.id)
+        if not email:
+            return None
+        from core.compute.forgejo_authz import forgejo_username_for
+        from services.compute.clone_token import _mint_for
+
+        username = forgejo_username_for(email)
+        token = await _mint_for(username, email) if username else None
+        credential = f"oauth2:{token}@" if token else ""
+        url = (f"https://{credential}{self._settings.forgejo_public_host}/"
+               f"{workspace.project_ref}.git")
+        return InitContainerSpec(
+            name="rekey-git",
+            image="alpine/git:latest",
+            command=["sh", "-c", (
+                "cd /home/workspace && [ -d .git ] || exit 0; "
+                "git config --global --add safe.directory /home/workspace; "
+                f"{{ git remote set-url origin {shlex.quote(url)} || "
+                f"git remote add origin {shlex.quote(url)}; }} && "
+                "chown 1000:1000 .git/config")],
+            volume_mounts=[("workspace-data", "/home/workspace")],
+        )
+
+    async def _workload_gone(self, workspace: Workspace) -> bool:
+        """Wait until neither the Deployment nor a pod of it is left."""
+        deadline = time.monotonic() + TRANSFER_TEARDOWN_SECONDS
+        while True:
+            if (await self._k8s.read_workspace_deployment(
+                    workspace.namespace, workspace.slug) is None
+                    and await self._k8s.read_workspace_pod(
+                        workspace.namespace, workspace.slug) is None):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(TRANSFER_POLL_SECONDS)
+
+    async def transfer_workspace(self, workspace: Workspace, new_owner_id: UUID) -> Workspace:
+        """Give an application to another person and leave it stopped.
+
+        The pod runs with credentials of its owner: the lake key, the Model
+        Gateway key and the serving token. So the order is: take it out of
+        service, see the pod gone, see all three revoked, and only then change
+        the owner. Nothing is minted here: the next start mints for the owner
+        on the row, and only the new owner (or a super-admin) can start it.
+
+        Any failure leaves the FORMER owner on the row, the application stopped
+        (or as it was, when the pod could not be removed) and the ids of the
+        credentials still recorded, so a retry or a start revokes them again.
+        Raises :class:`TransferConflict` or :class:`TransferFailed`."""
+        old_owner_id = workspace.owner_id
+        tier = str(getattr(workspace.access_tier, "value", workspace.access_tier))
+        before = WorkspaceStatus(workspace.status)
+        if not self._repo.claim_transfer(workspace.id, old_owner_id, tier):
+            raise TransferConflict(
+                "the application is busy, locked, being deployed to, or was changed "
+                "meanwhile; nothing was transferred")
+
+        def give_up(status: WorkspaceStatus, reason: str) -> TransferFailed:
+            try:
+                self._repo.abandon_transfer(
+                    workspace.id, old_owner_id, status.value, f"Not transferred: {reason}")
+            except Exception:  # the status refresh corrects the row later
+                logger.exception("could not end the transfer of %s", workspace.slug)
+            return TransferFailed(reason)
+
+        # Re-read: a start that finished just before the claim minted new ones.
+        workspace = self._repo.get_workspace(workspace.id) or workspace
+        try:
+            await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
+            gone = await self._workload_gone(workspace)
+            if gone:
+                await self._k8s.delete_secret(
+                    workspace.namespace, names.workspace_mcp_secret_name(workspace.slug))
+        except Exception as e:
+            logger.exception("transfer: teardown of %s failed", workspace.slug)
+            raise give_up(before, "its container could not be stopped") from e
+        except asyncio.CancelledError:
+            give_up(before, "the transfer was interrupted")
+            raise
+        if not gone:
+            raise give_up(before, "its container did not stop in time")
+
+        try:
+            lake = self._revoke_lake_credential(workspace.lake_key_id)
+            model = await self._revoke_model_key(
+                str(workspace.model_key_id) if workspace.model_key_id else None)
+            serving = await self._revoke_serving_token(
+                str(workspace.serving_token_id) if workspace.serving_token_id else None)
+            if not (lake and model and serving):
+                raise give_up(WorkspaceStatus.STOPPED,
+                              "the former owner's credentials could not all be revoked")
+            token = _encrypt_token(self._mint_bootstrap_token(),
+                                   self._settings.token_encryption_key)
+            if not self._repo.complete_transfer(
+                    workspace.id, old_owner_id, new_owner_id, token):
+                raise TransferFailed("the application was changed during the transfer")
+        except TransferFailed:
+            raise
+        except asyncio.CancelledError:
+            give_up(WorkspaceStatus.STOPPED, "the transfer was interrupted")
+            raise
+        except Exception as e:
+            logger.exception("transfer of %s failed", workspace.slug)
+            raise give_up(WorkspaceStatus.STOPPED, "an internal error") from e
+        return self._repo.get_workspace(workspace.id) or workspace
 
     # ------------------------------------------------------------------
     # Workspace SSH access (authorized_keys sync)
@@ -1901,7 +2078,7 @@ class WorkspaceProvisioner:
         if duration_seconds is not None:
             data["duration_seconds"] = round(duration_seconds, 3)
         publish_runtime_event(
-            verb, ws.slug, str(ws.id), runtime_type="agent",
+            verb, ws.slug, str(ws.id), runtime=ws, runtime_type="agent",
             user_id=str(ws.owner_id), data=data)
 
     async def finalize_agent_run(
@@ -2076,6 +2253,12 @@ class WorkspaceProvisioner:
         if workspace.agent_state is not None:
             return workspace
 
+        # A change of owner is taking it down (CAT-399); it ends by itself.
+        if (workspace.status == WorkspaceStatus.STOPPING
+                and workspace.status_message == TRANSFER_MESSAGE
+                and _younger_than(workspace.updated_at, TRANSFER_WINDOW_SECONDS)):
+            return workspace
+
         # Terminal-ish states: don't touch. ERROR is intentionally NOT here
         # so that a workspace that was flagged crashed can recover to READY
         # automatically once its pod heals (e.g. after a runtime image
@@ -2108,6 +2291,9 @@ class WorkspaceProvisioner:
                         ),
                     )
                     self._repo.set_provision_phase(workspace_id, None)
+                    self._emit_application_transition(
+                        workspace, WorkspaceStatus.ERROR,
+                        "Workload not found in cluster after provisioning")
                     return self._repo.get_workspace(workspace_id) or workspace
                 return workspace
             # Deployment missing but row thinks we're active — flip to stopped.
@@ -2151,6 +2337,8 @@ class WorkspaceProvisioner:
                     status_message=f"Workspace container crashed: {crash}",
                 )
                 self._repo.set_provision_phase(workspace_id, None)
+                self._emit_application_transition(
+                    workspace, WorkspaceStatus.ERROR, f"The container crashed: {crash}")
                 refreshed = self._repo.get_workspace(workspace_id)
                 return refreshed or workspace
 
@@ -2163,6 +2351,7 @@ class WorkspaceProvisioner:
                 ready_at_now=True,
             )
             self._repo.set_provision_phase(workspace_id, None)
+            self._emit_application_transition(workspace, WorkspaceStatus.READY)
             # Sync the owner's SSH keys into the pod. Covers first provision,
             # resume, and crash-recovery back to READY; also re-fixes home-dir
             # perms if fsGroup re-applied group-write on pod start. Fail-soft:
@@ -2178,7 +2367,7 @@ class WorkspaceProvisioner:
             try:
                 from core import event_publishers
                 event_publishers.publish_runtime_event(
-                    "ready", workspace.slug, workspace.id,
+                    "ready", workspace.slug, workspace.id, runtime=workspace,
                     runtime_type=getattr(workspace, "type", "development"),
                 )
             except Exception:
@@ -2242,6 +2431,7 @@ class WorkspaceProvisioner:
                     status_message=message,
                 )
                 self._repo.set_provision_phase(workspace_id, None)
+                self._emit_application_transition(workspace, WorkspaceStatus.ERROR, message)
             elif stall and stall != workspace.status_message:
                 self._repo.update_workspace_status(
                     workspace_id, workspace.status, status_message=stall,
@@ -2249,6 +2439,45 @@ class WorkspaceProvisioner:
 
         refreshed = self._repo.get_workspace(workspace_id)
         return refreshed or workspace
+
+    def _emit_application_transition(
+        self, before: Workspace, status: WorkspaceStatus, reason: str = "",
+    ) -> None:
+        """Publish ``compute.application.*`` for a status change this refresh
+        just wrote (CAT-396). ``before`` is the row as it was.
+
+        * first start reached ready      -> ``deployed`` (kind ``provision``)
+        * never became ready             -> ``failed`` (step ``start``)
+        * was ready, now in error        -> ``unhealthy``
+
+        A resume and a recovery from error publish nothing here:
+        ``compute.runtime.ready`` already reports those. Fail-safe.
+        """
+        try:
+            if str(getattr(before.type, "value", before.type)) != "application":
+                return
+            first_start = before.status in (
+                WorkspaceStatus.PENDING, WorkspaceStatus.PROVISIONING)
+            if status == WorkspaceStatus.READY:
+                if not first_start:
+                    return
+                verb, data = "deployed", {"kind": "provision"}
+            elif status == WorkspaceStatus.ERROR:
+                if before.status == WorkspaceStatus.READY:
+                    verb, data = "unhealthy", {"reason": reason}
+                elif first_start or before.status == WorkspaceStatus.STARTING:
+                    verb, data = "failed", {
+                        "kind": "provision" if first_start else "start",
+                        "step": "start", "reason": reason}
+                else:
+                    return
+            else:
+                return
+            from core import event_publishers
+            event_publishers.publish_application_event(verb, before, data=data)
+        except Exception:
+            logger.debug("application event publish failed for %s",
+                         getattr(before, "slug", "?"), exc_info=True)
 
     async def runtime_health(self, namespace: str, slug: str) -> dict:
         """Structured health for a Runtime (v1.3 D10): readiness, restart count,

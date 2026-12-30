@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Callable, Optional
+from types import SimpleNamespace
+from typing import Any, Callable, Optional
 
 from core.compute.config import get_compute_settings
 from core.compute.forgejo_authz import ForgejoAuthz, forgejo_username_for
@@ -90,3 +91,24 @@ async def member_workspace_refs(user, forgejo_factory: Callable[[], ForgejoAuthz
         return frozenset()
     refs = (normalise_workspace_ref(str(o.get("username") or o.get("name") or "")) for o in orgs)
     return frozenset(r for r in refs if r)
+
+
+# One answer for an unknown, a deactivated and a non-member person: which of
+# them it is would say who has an account here.
+NOT_ELIGIBLE = "the new owner must be an active member of this Workspace"
+
+
+async def eligible_owner(person: Optional[dict[str, Any]], workspace_ref: str,
+                         forgejo: ForgejoAuthz) -> Optional[dict[str, Any]]:
+    """``person`` when they are a member of the Workspace in their own right: a
+    super-admin's pass does not count, and neither does another person's
+    membership under the same derived Forgejo name. Fails closed."""
+    if person is None or not workspace_ref:
+        return None
+    email = person["email"] or ""
+    if not await forgejo.is_same_person(forgejo_username_for(email), email):
+        return None
+    if not await is_workspace_member(
+            workspace_ref, SimpleNamespace(email=email), lambda: forgejo):
+        return None
+    return person

@@ -5,8 +5,11 @@ A deploy runs in the background: the call that starts it returns at once with
 an id, and the status of that id says which step it is on and, when it fails,
 why (CAT-390; spec "Foundry for Kaiju Agents", MCP-1, MCP-4 and MCP-7).
 
-Only the application's owner or a super-admin may deploy, roll back or read
-its deploys. One deploy runs per application at a time.
+Only the application's owner or a super-admin may deploy. An admin of its
+Workspace may also roll a shared application back, and members may read its
+deploys (without the log tail, which stays with the owner): see
+[Who sees and manages a deployment](overview.md#who-sees-and-manages-a-deployment).
+One deploy runs per application at a time.
 
 ## Start a deploy
 
@@ -27,7 +30,11 @@ Both answer **202** in well under a second:
 }
 ```
 
-Refused before anything starts: an unknown runtime (404), not the owner (403),
+A rollback goes to the recorded commit itself: a branch or tag that has the
+same name as its short sha is not followed.
+
+Refused before anything starts: an unknown runtime or a private one of somebody
+else's (404), a shared one the caller may not change (403),
 a runtime that is not an application or a deploy already in progress (409, the
 message names the running deploy), a ref that is not a valid branch, tag or sha
 (400), and for a rollback no previous deploy (409) or a sha outside the last 5

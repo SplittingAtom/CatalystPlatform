@@ -60,7 +60,16 @@ def _follow_container(deployments, row: dict[str, Any]) -> bool:
         return False
     publish_serving_event(
         "serving.deployment.status_changed", str(row["id"]),
-        _event(row, previous_status=row["status"], status=status, message=message))
+        _event(row, previous_status=row["status"], status=status, message=message),
+        deployment=row)
+    if row["status"] == "healthy":
+        # A model that was serving no longer is (CAT-396). ``status_changed``
+        # above reports every transition, the recovery included; this one is
+        # the event to start an agent from.
+        publish_serving_event(
+            "serving.deployment.unhealthy", str(row["id"]),
+            _event(row, previous_status=row["status"], status=status, message=message),
+            deployment=row)
     logger.info("deployment %s: %s -> %s", row["id"], row["status"], status)
     return True
 
@@ -69,8 +78,8 @@ def _end_interrupted(deployments, row: dict[str, Any]) -> bool:
     """The new container came up: finish the deploy. Otherwise abort it, and
     fall back to whatever the previous container is doing.
 
-    The container that loses is not removed here, because that needs a user's
-    credential; the next promote or delete of this deployment removes it."""
+    The container that loses is not removed here; the next promote or delete of
+    this deployment removes it."""
     action, version = row["action"] or "deploy", row["version"]
     if row["new_runtime_status"] == "ready" and row["version_id"]:
         if not deployments.transition(
@@ -84,7 +93,7 @@ def _end_interrupted(deployments, row: dict[str, Any]) -> bool:
         publish_serving_event(
             "serving.deployment.rolled_back" if action == "rollback"
             else "serving.deployment.deployed",
-            str(row["id"]), _event(row, version=version, action=action))
+            str(row["id"]), _event(row, version=version, action=action), deployment=row)
         logger.info("deployment %s: finished interrupted %s", row["id"], action)
         return True
 
@@ -103,7 +112,7 @@ def _end_interrupted(deployments, row: dict[str, Any]) -> bool:
             status="aborted" if row["runtime_id"] else "failed")
     publish_serving_event(
         "serving.deployment.failed", str(row["id"]),
-        _event(row, version=version, action=action, error=error))
+        _event(row, version=version, action=action, error=error), deployment=row)
     logger.warning("deployment %s: ended interrupted %s as %s", row["id"], action, status)
     return True
 

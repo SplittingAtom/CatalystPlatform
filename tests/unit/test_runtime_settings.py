@@ -49,6 +49,12 @@ class FakeRepo:
     def get_workspace(self, _id):
         return self.ws
 
+    def resolve_effective_access(self, _id, _user_id):
+        return None
+
+    def log_deployment_audit(self, **_kw):
+        pass
+
     def update_workspace_settings(self, workspace_id, **fields):
         self.updates.append((workspace_id, fields))
         self.ws = self.ws.model_copy(update=fields)
@@ -116,10 +122,12 @@ def test_stopped_runtime_persists_without_reroll(make):
     assert r.json()["rolled"] is False
 
 
-def test_non_owner_is_403_and_nothing_persisted(make):
-    h = make(caller=_user())
+@pytest.mark.parametrize("rtype,status", [
+    (RuntimeType.APPLICATION, 404), (RuntimeType.DEVELOPMENT, 403)])
+def test_non_owner_is_refused_and_nothing_persisted(make, rtype, status):
+    h = make({"rtype": rtype}, caller=_user())
     r = _patch(h, {"app_port": 9000})
-    assert r.status_code == 403
+    assert r.status_code == status
     assert h.repo.updates == [] and h.prov.rerolled == []
 
 

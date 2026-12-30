@@ -43,7 +43,9 @@ from services.compute.native import router as native_router
 from services.compute.reactions import router as reactions_router
 from services.compute.runtimes import alias_router as instances_alias_router
 from services.compute.runtimes import router as runtimes_router
+from services.compute.model_runtimes_internal import router as model_runtimes_internal_router
 from services.compute.runtime_access import router as runtime_access_router
+from services.compute.runtime_transfer import router as runtime_transfer_router
 from services.compute.runtime_settings import router as runtime_settings_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -83,6 +85,8 @@ app.include_router(compute_ws.router)
 app.include_router(runtimes_router)
 app.include_router(runtime_settings_router)
 app.include_router(runtime_access_router)
+app.include_router(runtime_transfer_router)
+app.include_router(model_runtimes_internal_router)
 app.include_router(instances_alias_router)
 
 # PV artifact source for Model Serving (spec fb278c86 D7): owner-only,

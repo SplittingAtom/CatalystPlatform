@@ -272,6 +272,19 @@ class ForgejoAuthz:
                             json={"active": True, "prohibit_login": False})
         return True
 
+    async def is_same_person(self, username: str, email: str) -> bool:
+        """Does the shadow user ``username`` belong to ``email``, and is it
+        active? Usernames come from the part before the ``@``, so two people
+        can share one. Creates nothing; fails closed (CAT-399)."""
+        if not (self.enabled and username and email):
+            return False
+        try:
+            status, body = await self._get_json(f"/users/{username}")
+            return status == 200 and isinstance(body, dict) and _same_identity(body, email)
+        except Exception as e:  # fail closed
+            logger.warning("identity check of %s failed: %s", username, type(e).__name__)
+            return False
+
     async def create_org(self, org: str, creator: str) -> int:
         """``POST /orgs`` impersonating ``creator`` (who lands in Owners); status."""
         status, _ = await self._request("POST", "/orgs", sudo=creator, json={"username": org})

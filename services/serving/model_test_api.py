@@ -7,7 +7,8 @@ holds the platform test credential. A client that only has a person's
 credential (the Foundry MCP server's ``test_model`` tool) had no such path,
 and must not be given that credential. This route is the same relay, made by
 the service that already owns it and every authorization decision of the
-feature: it checks that the caller can read the project, then calls the router
+feature: it checks that the caller can read the project and may know of the deployment (a private
+one is 404 to everyone but its owner, CAT-399), then calls the router
 as the test tool and states who is testing. The router applies the rule of a
 private model itself: it answers only its owner.
 
@@ -27,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from api.middleware.auth import get_current_user
 from models.auth import CurrentUser
-from services.serving.registry_api import _model_or_404, _require_access
+from services.serving import deployment_access as da
 
 logger = logging.getLogger(__name__)
 
@@ -55,13 +56,8 @@ async def test_model(
     """Send sample records to the model and return what it answers. The
     status and body are the router's own, so a wrong column or a model that
     is not serving reads here exactly as it does for a real caller."""
-    await _require_access(request, user, workspace, project, write=False)
+    await da.authorize(request, user, workspace, project, slug, da.Action.VIEW)
     state = request.app.state
-    model = _model_or_404(request, workspace, project, slug)
-    if state.deployments.get_by_model(str(model["id"])) is None:
-        raise HTTPException(
-            status_code=404,
-            detail="this model is not deployed, so there is nothing to test")
     config = state.config
     if not config.internal_token:
         raise HTTPException(

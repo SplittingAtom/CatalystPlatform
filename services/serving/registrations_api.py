@@ -28,6 +28,7 @@ from services.serving.authz import (ForgePathError, check_forge_ref,
 from services.serving.deployments_api import (_compute_credential,
                                               _revoke_on_error, _spawn_watch,
                                               _then_revoke)
+from services.serving.deployment_access import require_may_deploy, visible
 from services.serving.events import publish_serving_event
 from services.serving.orchestrator import (RESOURCE_PROFILES,
                                            QuotaExceededError)
@@ -87,7 +88,19 @@ def _registrations(request: Request):
     return state
 
 
-def _public(state, registration: dict, model: dict) -> dict:
+def _may_see(state, registration: dict, model: dict, user: CurrentUser) -> bool:
+    """A registration tells of the deployment it made or is about to update.
+    Someone else's is not shown when that deployment, or the one the model has
+    now, is private to its owner (CAT-399)."""
+    if str(registration.get("created_by") or "") == str(user.id):
+        return True
+    made = registration.get("deployment_id")
+    told_of = [state.deployments.get_by_model(str(model["id"])),
+               state.deployments.get(str(made)) if made else None]
+    return all(visible(d, user) for d in told_of if d is not None)
+
+
+def _public(state, registration: dict, model: dict, user: CurrentUser) -> dict:
     """What a client polls. ``deployment`` is the model's live deployment row
     once the registration reached the deploy step."""
     out = {k: v for k, v in registration.items()
@@ -96,8 +109,8 @@ def _public(state, registration: dict, model: dict) -> dict:
     out["model"] = model["slug"]
     out["in_flight"] = registration["status"] in ("validating", "deploying")
     deployment_id = registration.get("deployment_id")
-    out["deployment"] = (
-        state.deployments.get(str(deployment_id)) if deployment_id else None)
+    deployment = state.deployments.get(str(deployment_id)) if deployment_id else None
+    out["deployment"] = deployment if visible(deployment, user) else None
     return out
 
 
@@ -124,6 +137,13 @@ async def start_registration(
             detail="Model slug must be lowercase letters, numbers, and hyphens, "
                    "starting with a letter (max 63 chars)")
 
+    if body.deploy:
+        # First, so that no other refusal tells of a deployment the caller may
+        # not know about.
+        existing = state.registry.get_model(workspace, project, slug)
+        if existing is not None:
+            require_may_deploy(
+                state, existing, state.deployments.get_by_model(str(existing["id"])), user)
     if body.access is not None:
         if body.access not in ACCESS_LEVELS:
             raise HTTPException(
@@ -198,7 +218,7 @@ async def start_registration(
             state, registration=registration, model=model, user=user,
             signature=body.signature, credential=credential,
             access=body.access), temporary_key))
-    return _public(state, registration, model)
+    return _public(state, registration, model, user)
 
 
 def _check_quota(state, workspace: str) -> None:
@@ -236,8 +256,9 @@ async def list_registrations(
     state = _registrations(request)
     model = _model_or_404(state, workspace, project, slug)
     return {"registrations": [
-        _public(state, work.refresh(state, r), model)
-        for r in state.registrations.list_for_model(str(model["id"]))]}
+        _public(state, work.refresh(state, r), model, user)
+        for r in state.registrations.list_for_model(str(model["id"]))
+        if _may_see(state, r, model, user)]}
 
 
 @router.get("/{registration_id}")
@@ -253,6 +274,7 @@ async def get_registration(
     state = _registrations(request)
     model = _model_or_404(state, workspace, project, slug)
     registration = state.registrations.get(str(registration_id))
-    if registration is None or str(registration["model_id"]) != str(model["id"]):
+    if (registration is None or str(registration["model_id"]) != str(model["id"])
+            or not _may_see(state, registration, model, user)):
         raise HTTPException(status_code=404, detail="registration not found")
-    return _public(state, work.refresh(state, registration), model)
+    return _public(state, work.refresh(state, registration), model, user)

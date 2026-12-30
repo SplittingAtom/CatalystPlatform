@@ -35,11 +35,29 @@ def attributed_ref(w: Any) -> str:
     return (getattr(w, "project_ref", None) or "").split("/", 1)[0].strip().lower()
 
 
+# The access tiers that open an application to someone besides its owner.
+SHARED_TIERS = frozenset({"workspace", "authenticated", "public"})
+
+
+def hidden_from_members(w: Any) -> bool:
+    """Is this Runtime one that only its owner and super-admins may know about
+    (CAT-399)? A private application, where any unknown tier is private, and
+    the container of a model deployment, whose access the serving service
+    keeps. ``ComputeRepository`` applies the same rule in SQL (_OWNER_ONLY)."""
+    rtype = str(_value(getattr(w, "type", None)) or "")
+    if rtype == "application":
+        return str(_value(getattr(w, "access_tier", None)) or "") not in SHARED_TIERS
+    return rtype == "model"
+
+
 def visible_to_member(rows: list, user_id: Any, member_refs: frozenset[str]) -> list:
-    """Rows the caller owns, or attributed to a Workspace in ``member_refs``.
-    Unattributed rows are visible only to their owner. Returns a new list."""
+    """Rows the caller owns, or attributed to a Workspace in ``member_refs``
+    and not private to their owner. Unattributed rows are visible only to their
+    owner. Returns a new list."""
     return [w for w in rows
-            if w.owner_id == user_id or (attributed_ref(w) and attributed_ref(w) in member_refs)]
+            if w.owner_id == user_id or (
+                attributed_ref(w) and attributed_ref(w) in member_refs
+                and not hidden_from_members(w))]
 
 
 def serialize_runtime_row(w: Any, user: Any) -> dict[str, Any]:

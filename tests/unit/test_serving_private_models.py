@@ -198,10 +198,13 @@ def _serving_app(deployment, *, user, allow_public=True, project_write=True,
     class Deployments:
         def __init__(self):
             self.row = deployment
-            self.access_writes, self.settings_writes = [], []
+            self.access_writes, self.settings_writes, self.audits = [], [], []
 
         def get_by_model(self, _model_id):
             return self.row
+
+        def log_deployment_audit(self, *, action, details, **_kw):
+            self.audits.append((action, details["outcome"], details["actor_role"]))
 
         def list_all_for_router(self):
             return [{**self.row, "workspace": "acme", "project": "churn",
@@ -240,6 +243,9 @@ def _serving_app(deployment, *, user, allow_public=True, project_write=True,
             return project_write
 
         async def is_org_owner(self, *_a):
+            return True
+
+        async def is_same_person(self, *_a):
             return True
 
     app = FastAPI()
@@ -312,11 +318,13 @@ def test_owner_makes_model_private_and_opens_it_again(events):
     assert [e[0] for e in events] == ["serving.deployment.access_changed"] * 2
 
 
-@pytest.mark.parametrize("start,target", [("private", "workspace"), ("workspace", "private")])
-def test_someone_else_with_project_write_cannot_change_access(events, start, target):
+@pytest.mark.parametrize("start,target,status", [
+    ("private", "workspace", 404), ("workspace", "private", 403)])
+def test_not_even_a_workspace_admin_can_change_access(events, start, target, status):
     app = _serving_app(_row(access=start), user=_user(OTHER))
     r = TestClient(app).put(f"{BASE}/access", json={"access": target})
-    assert r.status_code == 403
+    assert r.status_code == status
+    assert app.state.deployments.audits[0][:2] == ("access", "refused")
     assert app.state.deployments.access_writes == [] and events == []
 
 

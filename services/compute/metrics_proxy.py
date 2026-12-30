@@ -132,6 +132,24 @@ def _runtime_or_403(runtime_id: UUID, user: CurrentUser):
     raise HTTPException(status_code=403, detail="not a member of this runtime's workspace")
 
 
+async def _viewable_runtime(runtime_id: UUID, user: CurrentUser, cache: "dict | None" = None):
+    """:func:`_runtime_or_403`, plus what a Workspace member may see of a shared
+    deployment (CAT-399). A private one answers 404, like one that is not there."""
+    from services.compute import deployment_access as da
+
+    try:
+        return await run_in_threadpool(_runtime_or_403, runtime_id, user)
+    except HTTPException as refused:
+        if refused.status_code != 403:
+            raise
+        repo = get_repository()
+        ws = await run_in_threadpool(repo.get_workspace, runtime_id)
+        if ws is None or not da.is_deployed(ws):
+            raise
+        await da.authorize(ws, user, da.Action.VIEW, repo, cache=cache)
+        return ws
+
+
 def _workspace_namespaces(workspace: str, user: CurrentUser) -> list[str]:
     """Namespaces of the caller's visible Runtimes in a Workspace (org).
 
@@ -380,7 +398,7 @@ async def _sse(request: Request, tick):
 async def runtime_metric_series(runtime_id: UUID, query: str, window: str = "1h",
                                 user: CurrentUser = Depends(get_current_user),
                                 _: None = Depends(require_workspaces_enabled)):
-    ws = await run_in_threadpool(_runtime_or_403, runtime_id, user)
+    ws = await _viewable_runtime(runtime_id, user)
     return await runtime_series(ws.namespace, query, window)
 
 
@@ -397,7 +415,7 @@ async def runtime_metric_stream(runtime_id: UUID, request: Request, query: str,
     the Runtime's limits so the client can normalize to percent without a
     second call.
     """
-    ws = await run_in_threadpool(_runtime_or_403, runtime_id, user)
+    ws = await _viewable_runtime(runtime_id, user)
     names = [part.strip() for part in query.split(",") if part.strip()]
     if not names:
         raise HTTPException(status_code=400, detail="query is required")
@@ -453,7 +471,7 @@ async def project_runtime_stream(request: Request, ids: str,
     per-Runtime stream stays for the metrics dialog.
 
     Scoping is identical to the per-Runtime endpoint: every id goes through
-    ``_runtime_or_403``, so a non-member is rejected rather than served an
+    ``_viewable_runtime``, so a non-member is rejected rather than served an
     empty stream.
     """
     raw = [part.strip() for part in ids.split(",") if part.strip()]
@@ -468,7 +486,7 @@ async def project_runtime_stream(request: Request, ids: str,
     except ValueError:
         raise HTTPException(status_code=400, detail="ids must be runtime UUIDs")
 
-    def _scope() -> list[tuple[str, str]]:
+    async def _scope() -> list[tuple[str, str]]:
         """(runtime_id, namespace) for the ids the caller may view.
 
         Each id goes through the same check as the per-Runtime stream. Ids the
@@ -478,9 +496,10 @@ async def project_runtime_stream(request: Request, ids: str,
         none of them they are not a member at all — that is the 403 case.
         """
         out: list[tuple[str, str]] = []
+        roles: dict = {}
         for rid in runtime_ids:
             try:
-                out.append((str(rid), _runtime_or_403(rid, user).namespace))
+                out.append((str(rid), (await _viewable_runtime(rid, user, roles)).namespace))
             except HTTPException:
                 continue
         if not out:
@@ -488,7 +507,7 @@ async def project_runtime_stream(request: Request, ids: str,
                 status_code=403, detail="not a member of these runtimes' workspace")
         return out
 
-    scoped = await run_in_threadpool(_scope)
+    scoped = await _scope()
     namespaces = [ns for _rid, ns in scoped]
     selector = _ns_selector(namespaces)
     repo = get_repository()
@@ -577,11 +596,12 @@ ALL_KNOWN |= set(MODEL_QUERIES)
 _LABEL_SAFE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 
 
-def _model_scope_or_403(workspace: str, project: str, user: CurrentUser) -> None:
+def _model_scope_or_403(workspace: str, project: str, model: str, user: CurrentUser) -> None:
     """Project membership for model metrics: the caller must have at least one
     visible Runtime in this workspace/project (the Model Deployment itself
     counts). Same derivation as the workspace rollup; non-members get 403,
-    and the browser never reaches Prometheus."""
+    and the browser never reaches Prometheus. A private deployment's metrics are
+    its owner's and super-admins' (CAT-399): anyone else gets 404."""
     for part in (workspace, project):
         if not _LABEL_SAFE.match(part or ""):
             raise HTTPException(status_code=400, detail="invalid scope")
@@ -593,6 +613,11 @@ def _model_scope_or_403(workspace: str, project: str, user: CurrentUser) -> None
     if not any((getattr(w, "project_ref", "") or "") == ref for w in rows):
         raise HTTPException(status_code=403,
                             detail="no visible runtimes in this project")
+    deployment = repo.model_deployment_access(workspace, project, model)
+    if (deployment is not None and deployment["access"] != "workspace"
+            and not getattr(user, "is_super_admin", False)
+            and str(deployment["owner_id"] or "") != str(user.id)):
+        raise HTTPException(status_code=404, detail="no deployment for this model")
 
 
 def _model_promql(workspace: str, project: str, model: str, name: str) -> str:
@@ -608,7 +633,7 @@ async def model_metric_series(workspace: str, project: str, model: str,
                               _: None = Depends(require_workspaces_enabled)):
     _validate_query_name(query, set(MODEL_QUERIES))
     window_s, step_s = _validate_window(window)
-    await run_in_threadpool(_model_scope_or_403, workspace, project, user)
+    await run_in_threadpool(_model_scope_or_403, workspace, project, model, user)
     series = await _range_series(
         _model_promql(workspace, project, model, query), window_s, step_s)
     return {"query": query, "unit": MODEL_UNITS[query], "series": series}
@@ -626,7 +651,7 @@ async def model_metric_stream(request: Request, workspace: str, project: str,
         raise HTTPException(status_code=400, detail="query is required")
     for name in names:
         _validate_query_name(name, set(MODEL_QUERIES))
-    await run_in_threadpool(_model_scope_or_403, workspace, project, user)
+    await run_in_threadpool(_model_scope_or_403, workspace, project, model, user)
 
     async def tick():
         values = await asyncio.gather(

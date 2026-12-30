@@ -123,7 +123,18 @@ def _record_deploy_baseline(repo, ws, out: str, new_sha: str, at: str) -> None:
 
 # ── The three scripts run in the application's pod ──────────────────────────
 
-def _fetch_script(ref: str) -> str:
+def _recorded_commit(sha: str) -> str:
+    """Shell that prints the one commit whose id starts with ``sha``. By object,
+    never by name: a branch or tag somebody pushed under that name would
+    otherwise turn a rollback into a deploy of its code (CAT-399). Nothing when
+    two commits match: the history keeps short ids, and one can be made to
+    collide."""
+    return (f"for o in $(git rev-parse --disambiguate={shlex.quote(sha)} 2>/dev/null); do "
+            '[ "$(git cat-file -t "$o" 2>/dev/null)" = commit ] && echo "$o"; done '
+            "| awk '{l=$0} END {if (NR==1) print l}'")
+
+
+def _fetch_script(ref: str, rollback: bool = False) -> str:
     remote = shlex.quote(f"refs/remotes/origin/{ref}^{{commit}}")
     local = shlex.quote(f"{ref}^{{commit}}")
     return (
@@ -138,8 +149,10 @@ def _fetch_script(ref: str) -> str:
         "git fetch --all --tags --quiet 2>&1 || { echo FETCH_FAIL; exit 5; }; "
         # A branch deploys its tip on the remote (what checkout + pull lands
         # on); a tag or sha deploys itself.
-        f"T=$(git rev-parse -q --verify {remote} 2>/dev/null "
-        f"|| git rev-parse -q --verify {local} 2>/dev/null); "
+        # A rollback goes back to a commit that was recorded here.
+        + (f"T=$({_recorded_commit(ref)}); " if rollback else
+           f"T=$(git rev-parse -q --verify {remote} 2>/dev/null "
+           f"|| git rev-parse -q --verify {local} 2>/dev/null); ") +
         'if [ -z "$T" ]; then echo NOREF; exit 6; fi; '
         "echo TARGET:$T; "
         'if git cat-file -e "$T:requirements.txt" 2>/dev/null; '
@@ -301,16 +314,40 @@ async def _start_logs(k8s, ws) -> str:
     return ""
 
 
+def _publish_outcome(verb: str, ws, deploy_id, ref: str, note: str, actor_id: str,
+                     **data: Any) -> None:
+    """Publish ``compute.application.deployed|failed`` for a finished attempt
+    (CAT-396). The reason is the one the deploy row shows; the log tail stays
+    in the row, because application output can hold anything. Fail-safe."""
+    try:
+        from core.event_publishers import publish_application_event
+        publish_application_event(
+            verb, ws, user_id=actor_id or "system",
+            data={"deploy_id": str(deploy_id), "ref": ref,
+                  "kind": "rollback" if note == "rollback" else "deploy",
+                  **{k: v for k, v in data.items() if v is not None}})
+    except Exception as e:
+        logger.warning("compute.application.%s not published for %s: %s",
+                       verb, getattr(ws, "slug", "?"), type(e).__name__)
+
+
 async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]], ws,
                          deploy_id, ref: str, note: str = "",
-                         rolled: "Optional[asyncio.Future]" = None) -> None:
+                         rolled: "Optional[asyncio.Future]" = None,
+                         actor_id: str = "system") -> None:
     """Run one deploy attempt to its end, writing each step to its row.
 
     ``rolled`` (for a caller that waits) resolves with the legacy deploy
     response once the new commit is checked out and the restart requested, or
     with :class:`DeployFailed`.
+
+    The outcome is also published as ``compute.application.deployed`` or
+    ``compute.application.failed``. An attempt whose compute pod died without
+    warning is failed later as stale by whoever looks at it next
+    (``fail_stale_app_deploys``); that path publishes nothing.
     """
     step = "fetch"
+    sha: Optional[str] = None
     beat = asyncio.get_running_loop().create_task(_heartbeat(repo, deploy_id))
 
     def settle(result: Any = None, error: Optional[BaseException] = None) -> None:
@@ -322,7 +359,9 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
 
     try:
         _advance(repo, deploy_id, status="running", step=step)
-        out = await _exec(k8s, ws, _fetch_script(ref), FETCH_TIMEOUT_SECONDS, "git fetch")
+        rollback = note == "rollback"
+        out = await _exec(k8s, ws, _fetch_script(ref, rollback), FETCH_TIMEOUT_SECONDS,
+                          "git fetch")
         if "NOGIT" in out or "NOWORKDIR" in out:
             raise DeployFailed("no git repo in this app", http_status=409)
         target = _marker(out, "TARGET")
@@ -349,7 +388,8 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
 
         step = "checkout"
         _advance(repo, deploy_id, step=step)
-        out = await _exec(k8s, ws, _checkout_script(ref), CHECKOUT_TIMEOUT_SECONDS, "git checkout")
+        out = await _exec(k8s, ws, _checkout_script(target if rollback else ref),
+                          CHECKOUT_TIMEOUT_SECONDS, "git checkout")
         sha = _marker(out, "SHA")
         if "CHECKOUT_FAIL" in out or not sha:
             raise DeployFailed(f"git could not check out '{ref}'. Nothing was deployed and the "
@@ -375,10 +415,13 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
         _advance(repo, deploy_id, step=step)
         await _watch_start(k8s, health, ws, now, sha)
         repo.update_app_deploy(deploy_id, status="succeeded", step="done")
+        _publish_outcome("deployed", ws, deploy_id, ref, note, actor_id, commit_sha=sha)
     except DeployFailed as f:
         logger.info("deploy %s of %s failed at %s: %s", deploy_id, ws.slug, step, f.reason)
         repo.update_app_deploy(deploy_id, status="failed", reason=f.reason,
                                log_tail=f.log_tail or None)
+        _publish_outcome("failed", ws, deploy_id, ref, note, actor_id,
+                         step=step, reason=f.reason, commit_sha=sha)
         settle(error=f)
     except _Superseded:
         logger.warning("deploy %s of %s was failed as stale; stopping at %s",
@@ -393,6 +436,9 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
                 reason=f"{STALE_REASON} (it stopped at the {step} step)")
         except Exception:
             pass
+        _publish_outcome("failed", ws, deploy_id, ref, note, actor_id, step=step,
+                         reason=f"{STALE_REASON} (it stopped at the {step} step)",
+                         commit_sha=sha)
         settle(error=DeployFailed(STALE_REASON, http_status=503))
         raise
     except Exception as e:
@@ -403,6 +449,8 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
             repo.update_app_deploy(deploy_id, status="failed", reason=failure.reason)
         except Exception:
             pass
+        _publish_outcome("failed", ws, deploy_id, ref, note, actor_id,
+                         step=step, reason=failure.reason, commit_sha=sha)
         settle(error=failure)
     finally:
         beat.cancel()

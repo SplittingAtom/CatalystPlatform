@@ -21,10 +21,11 @@ from pydantic import BaseModel, Field
 from api.middleware.auth import get_current_user
 from core.compute.forgejo_authz import forgejo_username_for
 from models.auth import CurrentUser
+from services.serving import deployment_access as da
+from services.serving.deployment_access import Action
 from services.serving.events import publish_serving_event
 from services.serving.keys_repository import (DEFAULT_RPS_LIMIT, hash_key,
                                               mint_raw_key)
-from services.serving.registry_api import _model_or_404, _require_access
 
 logger = logging.getLogger(__name__)
 
@@ -51,20 +52,14 @@ def _state(request: Request):
     return request.app.state
 
 
-def _deployment_or_404(state, model: dict) -> dict:
-    deployment = state.deployments.get_by_model(str(model["id"]))
-    if deployment is None:
-        raise HTTPException(status_code=404, detail="no deployment for this model")
-    return deployment
-
-
-def _key_event(event: str, key_row: dict, model: dict, user: CurrentUser) -> None:
+def _key_event(event: str, key_row: dict, model: dict, user: CurrentUser,
+               deployment: dict) -> None:
     publish_serving_event(
         event, str(key_row["id"]),
         {"workspace": model["workspace"], "project": model["project"],
          "model": model["slug"], "deployment_id": str(key_row["deployment_id"]),
          "key_prefix": key_row["prefix"], "key_name": key_row["name"]},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=deployment)
 
 
 @router.get("/keys")
@@ -72,9 +67,8 @@ async def list_keys(
     request: Request, workspace: str, project: str, slug: str,
     user: CurrentUser = Depends(get_current_user),
 ):
-    await _require_access(request, user, workspace, project, write=False)
-    model = _model_or_404(request, workspace, project, slug)
-    deployment = _deployment_or_404(_state(request), model)
+    deployment = (await da.authorize(
+        request, user, workspace, project, slug, Action.VIEW)).deployment
     return {"keys": _state(request).keys.list_keys(str(deployment["id"]))}
 
 
@@ -85,16 +79,15 @@ async def mint_key(
 ):
     """Mint a key. The response's ``key`` field is the ONLY time the raw
     value is visible."""
-    await _require_access(request, user, workspace, project, write=True)
     state = _state(request)
-    model = _model_or_404(request, workspace, project, slug)
-    deployment = _deployment_or_404(state, model)
+    target = await da.authorize(request, user, workspace, project, slug, Action.KEYS)
+    model, deployment = target.model, target.deployment
     raw, prefix = mint_raw_key()
     row = state.keys.create_key(
         deployment_id=str(deployment["id"]), name=body.name,
         key_hash=hash_key(raw), prefix=prefix, rps_limit=body.rps_limit,
         created_by=str(user.id))
-    _key_event("serving.key.created", row, model, user)
+    _key_event("serving.key.created", row, model, user, deployment)
     public = {k: v for k, v in row.items() if k != "key_hash"}
     return {**public, "key": raw,
             "notice": "Store this key now — it is shown exactly once."}
@@ -106,10 +99,9 @@ async def rotate_key(
     user: CurrentUser = Depends(get_current_user),
 ):
     """Create-then-revoke: the replacement is live before the old key dies."""
-    await _require_access(request, user, workspace, project, write=True)
     state = _state(request)
-    model = _model_or_404(request, workspace, project, slug)
-    deployment = _deployment_or_404(state, model)
+    target = await da.authorize(request, user, workspace, project, slug, Action.KEYS)
+    model, deployment = target.model, target.deployment
     old = state.keys.get(key_id)
     if old is None or str(old["deployment_id"]) != str(deployment["id"]):
         raise HTTPException(status_code=404, detail="key not found")
@@ -120,10 +112,10 @@ async def rotate_key(
         deployment_id=str(deployment["id"]), name=old["name"],
         key_hash=hash_key(raw), prefix=prefix,
         rps_limit=int(old["rps_limit"]), created_by=str(user.id))
-    _key_event("serving.key.created", new, model, user)
+    _key_event("serving.key.created", new, model, user, deployment)
     revoked = state.keys.revoke(key_id)
     if revoked is not None:
-        _key_event("serving.key.revoked", revoked, model, user)
+        _key_event("serving.key.revoked", revoked, model, user, deployment)
     public = {k: v for k, v in new.items() if k != "key_hash"}
     return {**public, "key": raw, "rotated_from": key_id,
             "notice": "Store this key now — it is shown exactly once."}
@@ -134,17 +126,18 @@ async def revoke_key(
     request: Request, workspace: str, project: str, slug: str, key_id: str,
     user: CurrentUser = Depends(get_current_user),
 ):
-    await _require_access(request, user, workspace, project, write=True)
     state = _state(request)
-    model = _model_or_404(request, workspace, project, slug)
-    deployment = _deployment_or_404(state, model)
+    target = await da.authorize(request, user, workspace, project, slug, Action.VIEW)
+    model, deployment = target.model, target.deployment
     key = state.keys.get(key_id)
     if key is None or str(key["deployment_id"]) != str(deployment["id"]):
         raise HTTPException(status_code=404, detail="key not found")
+    if str(key.get("created_by") or "") != str(user.id):  # one's own may always go
+        await da.authorize(request, user, workspace, project, slug, Action.KEYS)
     revoked = state.keys.revoke(key_id)
     if revoked is None:
         raise HTTPException(status_code=409, detail="key is already revoked")
-    _key_event("serving.key.revoked", revoked, model, user)
+    _key_event("serving.key.revoked", revoked, model, user, deployment)
     return {"revoked": True, "id": key_id}
 
 
@@ -157,10 +150,9 @@ async def change_auth_mode(
     """Switch api_key <-> public. Going public is DOUBLE-gated: the Helm
     ``serving.allow_public`` flag AND a workspace-admin confirmation
     (``confirm_public: true``) — both audited (D11)."""
-    await _require_access(request, user, workspace, project, write=True)
     state = _state(request)
-    model = _model_or_404(request, workspace, project, slug)
-    deployment = _deployment_or_404(state, model)
+    target = await da.authorize(request, user, workspace, project, slug, Action.SHARE)
+    deployment = target.deployment
     if body.auth_mode not in ("api_key", "public"):
         raise HTTPException(status_code=400, detail="auth_mode must be api_key or public")
 
@@ -187,16 +179,19 @@ async def change_auth_mode(
                 detail="Only a workspace admin can make a model endpoint public.")
         confirmed_by = str(user.id)
 
-    updated = state.deployments.update_settings(
-        str(deployment["id"]), auth_mode=body.auth_mode,
-        public_confirmed_by=confirmed_by)
-    if updated is None:
-        # Made private between the check above and the write: the statement
-        # itself refuses to make a private deployment public.
-        raise HTTPException(status_code=409, detail=_PRIVATE_NOT_PUBLIC)
+    async with da.audited(state, target, user, Action.SHARE,
+                          previous_auth_mode=deployment.get("auth_mode"),
+                          new_auth_mode=body.auth_mode):
+        updated = state.deployments.update_settings(
+            str(deployment["id"]), auth_mode=body.auth_mode,
+            public_confirmed_by=confirmed_by)
+        if updated is None:
+            # Made private between the check above and the write: the statement
+            # itself refuses to make a private deployment public.
+            raise HTTPException(status_code=409, detail=_PRIVATE_NOT_PUBLIC)
     publish_serving_event(
         "serving.deployment.auth_mode_changed", str(deployment["id"]),
         {"workspace": workspace, "project": project, "model": slug,
          "auth_mode": body.auth_mode, "confirmed_by": confirmed_by or ""},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=updated)
     return updated

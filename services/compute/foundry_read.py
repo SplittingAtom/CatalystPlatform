@@ -14,8 +14,9 @@ Forgejo org membership as the authorization rule:
 The Runtime routes are the ONLY place that widens the repository fetch, and the
 result is filtered to the Workspace before anything is returned. Attribution:
 ``row.workspace_ref`` when set, else the org part of ``row.project_ref``
-(case-insensitive). Agent Runtimes are never shown; a teammate's Runtime is
-cut to the ``foundry_projection`` allowlist.
+(case-insensitive). Agent Runtimes are never shown, nor is a teammate's private
+application; a teammate's other Runtimes are cut to the ``foundry_projection``
+allowlist.
 """
 
 from __future__ import annotations
@@ -33,8 +34,8 @@ from api.routes import workspaces as ws_routes
 from api.routes.workspaces import require_workspaces_enabled
 from core.compute.forgejo_authz import ForgejoUnavailable, forgejo_username_for
 from models.auth import CurrentUser
-from services.compute.foundry_projection import project_detail, project_list_row
-from services.compute.runtime_rows import attributed_ref
+from services.compute.foundry_projection import project_detail, project_list_row, sees_full_row
+from services.compute.runtime_rows import attributed_ref, hidden_from_members
 from services.compute.workspace_membership import (get_forgejo, is_service_account, is_workspace_member,
                                                    normalise_workspace_ref)
 
@@ -111,9 +112,11 @@ def _attributed(w: Any, ref: str) -> bool:
     return bool(ref) and attributed_ref(w) == ref
 
 
-def _visible(w: Any, ref: str) -> bool:
-    """Agent Runtimes are out of scope for this surface: never listed or shown."""
-    return not _is_agent(w) and _attributed(w, ref)
+def _visible(w: Any, ref: str, user: Any) -> bool:
+    """Agent Runtimes are out of scope for this surface: never listed or shown.
+    A private application is shown to its owner and super-admins only (CAT-399)."""
+    return (not _is_agent(w) and _attributed(w, ref)
+            and (sees_full_row(w, user) or not hidden_from_members(w)))
 
 
 async def _member_workspace_ref(workspace_ref: str, user: CurrentUser) -> str:
@@ -139,7 +142,7 @@ async def list_workspace_runtimes(workspace_ref: str,
     )
     # No opportunistic k8s refresh here: refresh_workspace_runtime_status does
     # synchronous DB reads/writes on the event loop. Stored status only.
-    return [project_list_row(w, user) for w in rows if _visible(w, ref)]
+    return [project_list_row(w, user) for w in rows if _visible(w, ref, user)]
 
 
 @router.get("/workspaces/{workspace_ref}/runtimes/{runtime_id}")
@@ -149,7 +152,7 @@ async def get_workspace_runtime(workspace_ref: str, runtime_id: UUID,
     ref = await _member_workspace_ref(workspace_ref, user)
     ws = await run_in_threadpool(ws_routes.get_repository().get_workspace, runtime_id)
     status = str(getattr(getattr(ws, "status", None), "value", getattr(ws, "status", "")))
-    if ws is None or status == "terminated" or not _visible(ws, ref):
+    if ws is None or status == "terminated" or not _visible(ws, ref, user):
         raise HTTPException(status_code=404, detail=RUNTIME_NOT_FOUND)
     # Stored status only (no refresh_workspace_runtime_status: blocking DB on the loop).
     hydrated = await run_in_threadpool(ws_routes._hydrate_workspace_effective, user, ws)

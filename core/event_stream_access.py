@@ -37,6 +37,13 @@ STREAM_READ_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
     # side effect of holding catalog or query access.
     "events:models": ("configurations", AccessLevel.READER),
     "events:features": ("features", AccessLevel.READER),
+    # Foundry streams (CAT-396). The module grant only opens the stream; each
+    # entry is then delivered by Workspace membership (core/event_scope.py).
+    # They are deliberately absent from STREAM_PUBLISH_ACCESS: the Workspace
+    # an event claims is what the filter trusts, so only the platform's own
+    # publishers (and super admins) may write there.
+    "events:serving": ("workspaces", AccessLevel.READER),
+    "events:compute": ("workspaces", AccessLevel.READER),
     "agents:tasks": ("agents", AccessLevel.READER),
     "agents:results": ("agents", AccessLevel.READER),
     "agents:messages": ("agents", AccessLevel.READER),
@@ -73,7 +80,8 @@ STREAM_PUBLISH_ACCESS: dict[str, tuple[Module, AccessLevel]] = {
 # Streams whose webhook subscriptions are re-authorized against the CURRENT
 # owner permissions on every dispatch (subscriptions outlive permission
 # changes; these streams carry data other users must not be able to forward).
-REAUTHORIZE_AT_DISPATCH: frozenset[str] = frozenset({"events:auth"})
+REAUTHORIZE_AT_DISPATCH: frozenset[str] = frozenset(
+    {"events:auth", "events:serving", "events:compute"})
 
 
 def filter_accessible_streams(

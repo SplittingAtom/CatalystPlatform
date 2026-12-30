@@ -35,8 +35,11 @@ def _build_envelope(
     subject_namespace: str = "",
     data: Optional[dict[str, Any]] = None,
     deprecated: bool = False,
+    scope: Optional[dict[str, str]] = None,
 ) -> Any:
-    """Build an EventEnvelope."""
+    """Build an EventEnvelope. ``scope`` is the Workspace scope of the event
+    (``core.event_scope.event_scope``); without one an event on a
+    Workspace-scoped stream reaches super-admins only."""
     from models.events import Actor, ActorType, EventEnvelope, EventMetadata, Subject
 
     actor_type = ActorType.SYSTEM if user_id == "system" else ActorType.USER
@@ -51,8 +54,18 @@ def _build_envelope(
             namespace=subject_namespace,
         ),
         data=data or {},
-        metadata=EventMetadata(module=module, deprecated=deprecated),
+        metadata=EventMetadata(module=module, deprecated=deprecated, **(scope or {})),
     )
+
+
+def _runtime_scope(runtime: Any) -> dict[str, str]:
+    """Workspace scope of a Runtime row; {} (super-admins only) on any error."""
+    try:
+        from core.event_scope import runtime_scope
+        return runtime_scope(runtime)
+    except Exception as e:
+        logger.warning("Runtime event scope not resolved: %s", type(e).__name__)
+        return {}
 
 
 def publish_query_event(
@@ -429,8 +442,13 @@ def publish_runtime_event(
     user_id: str = "system",
     user_email: str = "system",
     data: Optional[dict[str, Any]] = None,
+    runtime: Any = None,
 ) -> None:
     """Publish a canonical Foundry Runtime lifecycle event (spec D21).
+
+    ``runtime`` is the Runtime row. Its Workspace, owner and access tier go
+    into the envelope so that subscribers receive only their own Workspaces'
+    events (CAT-396); without it the event reaches super-admins only.
 
     Emits ``compute.runtime.<verb>`` on ``events:compute`` with ``runtime_type``
     in the payload, then — for one release — dual-emits the legacy
@@ -441,6 +459,7 @@ def publish_runtime_event(
     """
     rt = str(getattr(runtime_type, "value", runtime_type) or "development")
     payload = {"workspace_id": str(workspace_id), "runtime_type": rt, **(data or {})}
+    scope = _runtime_scope(runtime)
 
     _safe_publish("events:compute", _build_envelope(
         event_type=f"compute.runtime.{verb}",
@@ -448,7 +467,7 @@ def publish_runtime_event(
         subject_type="runtime",
         subject_identifier=workspace_slug,
         user_id=user_id, user_email=user_email, module="compute",
-        data=payload,
+        data=payload, scope=scope,
     ))
 
     if legacy_event:
@@ -459,8 +478,54 @@ def publish_runtime_event(
             subject_identifier=workspace_slug,
             user_id=user_id, user_email=user_email, module="compute",
             data=payload,
-            deprecated=True,
+            deprecated=True, scope=scope,
         ))
+
+
+APPLICATION_EVENT_VERBS = ("deployed", "failed", "unhealthy")
+_APPLICATION_REASON_CHARS = 500
+
+
+def publish_application_event(
+    verb: str,
+    runtime: Any,
+    *,
+    user_id: str = "system",
+    user_email: str = "system",
+    data: Optional[dict[str, Any]] = None,
+) -> None:
+    """Publish ``compute.application.<verb>`` on ``events:compute`` (CAT-396).
+
+    ``deployed``: a deploy or rollback finished, or a new application became
+    ready. ``failed``: a deploy, a rollback or the first start did not finish.
+    ``unhealthy``: an application that was serving stopped doing so.
+
+    The payload names the application and, where it applies, the deploy
+    attempt, the git ref and commit, the step and a reason. It never carries
+    log output, environment values or credentials. Fail-safe on the
+    transport, loud on a bad verb.
+    """
+    if verb not in APPLICATION_EVENT_VERBS:
+        raise ValueError(f"unknown application event verb: {verb!r}")
+    payload: dict[str, Any] = {
+        "runtime_id": str(getattr(runtime, "id", "")),
+        "workspace_id": str(getattr(runtime, "id", "")),
+        "runtime_type": "application",
+        "name": getattr(runtime, "name", None),
+        "project_ref": getattr(runtime, "project_ref", None),
+        "workspace_ref": getattr(runtime, "workspace_ref", None),
+        **(data or {}),
+    }
+    if isinstance(payload.get("reason"), str):
+        payload["reason"] = payload["reason"][:_APPLICATION_REASON_CHARS]
+    _safe_publish("events:compute", _build_envelope(
+        event_type=f"compute.application.{verb}",
+        source="compute",
+        subject_type="application",
+        subject_identifier=str(getattr(runtime, "slug", "")),
+        user_id=user_id, user_email=user_email, module="compute",
+        data=payload, scope=_runtime_scope(runtime),
+    ))
 
 
 def publish_reaction_event(

@@ -14,6 +14,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from core.base_repository import BaseRepository
+from core.compute.deployment_audit import find_active_person, insert_audit
 from services.serving.repository import (ACCESS_LEVELS, ACCESS_WORKSPACE,
                                          AUTH_MODES, DEPLOYMENT_STATUSES)
 
@@ -62,6 +63,53 @@ class DeploymentsRepository(BaseRepository):
             )
             row = cursor.fetchone()
             return dict(row) if row else None
+
+    def transfer_owner(self, deployment_id: str, *, old_owner_id: str, new_owner_id: str,
+                       access: str) -> Optional[dict[str, Any]]:
+        """Give a live deployment to someone else (CAT-399). None when it
+        changed since the caller was authorized (its owner or its access) or a
+        deploy is in flight, so an admin's right over a shared deployment
+        cannot be used on one just made private."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE serving.deployments
+                   SET owner_id = %s, updated_at = now()
+                   WHERE id = %s AND deleted_at IS NULL
+                     AND COALESCE(owner_id, created_by) = %s AND access = %s
+                     AND status NOT IN ('deploying', 'promoting')
+                   RETURNING *""",
+                (new_owner_id, deployment_id, old_owner_id, access))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def log_deployment_audit(self, *, action: str, actor_id: Any,
+                             details: dict[str, Any], workspace_id: Any = None) -> None:
+        with self._get_cursor() as cursor:
+            insert_audit(cursor, action=action, actor_id=actor_id, details=details,
+                         workspace_id=workspace_id)
+
+    def find_active_person(self, *, user_id: Any = None,
+                           email: Optional[str] = None) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            return find_active_person(cursor, user_id=user_id, email=email)
+
+    def history_outcome(self, history_id: str) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "SELECT status, message FROM serving.deploy_history WHERE id = %s",
+                (history_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def was_served(self, deployment_id: str, version_id: str) -> bool:
+        """Has this deployment served that version before?"""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT 1 FROM serving.deploy_history
+                   WHERE deployment_id = %s AND version_id::text = %s
+                     AND status = 'succeeded' LIMIT 1""",
+                (deployment_id, version_id))
+            return cursor.fetchone() is not None
 
     def get_by_model(self, model_id: str) -> Optional[dict[str, Any]]:
         with self._get_cursor() as cursor:
@@ -175,7 +223,7 @@ class DeploymentsRepository(BaseRepository):
         (``runtime_status`` is NULL when compute has no such Runtime)."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                """SELECT d.id, d.status, d.runtime_id,
+                """SELECT d.id, d.status, d.runtime_id, d.access, d.owner_id,
                           m.workspace, m.project, m.slug,
                           w.status::text AS runtime_status,
                           w.status_message AS runtime_message
@@ -192,7 +240,7 @@ class DeploymentsRepository(BaseRepository):
         of the container being replaced and of the new one."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                """SELECT d.id, d.status, d.runtime_id,
+                """SELECT d.id, d.status, d.runtime_id, d.access, d.owner_id,
                           m.workspace, m.project, m.slug,
                           w.status::text AS runtime_status,
                           w.status_message AS runtime_message,

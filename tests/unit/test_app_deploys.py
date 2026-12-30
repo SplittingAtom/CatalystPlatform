@@ -222,7 +222,7 @@ async def test_second_deploy_while_one_runs_is_refused_and_names_the_running_one
 
 
 @pytest.mark.parametrize("call", ["deploy", "rollback", "list", "status"])
-async def test_only_the_owner_or_a_super_admin_may_deploy_or_read_deploys(call):
+async def test_a_private_applications_deploys_do_not_exist_for_a_stranger(call):
     history = [{"sha": "def5678", "ref": "main", "at": "t1", "note": ""},
                {"sha": "abc1234", "ref": "main", "at": "t0", "note": ""}]
     calls = {
@@ -234,7 +234,7 @@ async def test_only_the_owner_or_a_super_admin_may_deploy_or_read_deploys(call):
     with Ctx(FakeRepo(history)) as ctx:
         with pytest.raises(HTTPException) as exc:
             await calls[call](user(OTHER_ID))
-        assert exc.value.status_code == 403
+        assert exc.value.status_code == 404
         assert ctx.repo.rows == {} and ctx.pod.scripts == []
         if call != "status":
             await calls[call](user(OTHER_ID, super_admin=True))

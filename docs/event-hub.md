@@ -125,6 +125,9 @@ Every event published to the Event Hub follows a standardized envelope structure
 | `metadata.module` | string | Catalyst module that produced the event |
 | `metadata.access_level_required` | string | Minimum permission level to read this event |
 | `metadata.ttl_hours` | int | Suggested time-to-live in hours (default: 168 = 7 days) |
+| `metadata.workspace` | string | Foundry Workspace the event belongs to. Set only on `events:serving` and `events:compute` (section 4.1) |
+| `metadata.visibility` | string | `workspace` (every member) or `private` (the owner only). Empty outside the Foundry streams |
+| `metadata.owner_id` | string | User id of the owner of the deployment or Runtime the event is about |
 
 ### Serialization
 
@@ -148,10 +151,65 @@ The Event Hub defines 10 streams, each with its own retention policy.
 | `events:workloads` | 25,000 | 7 | Reactor workload events |
 | `events:storage` | 5,000 | 30 | S3 storage operations |
 | `events:system` | 10,000 | 7 | System-level events (startup, shutdown, health) |
+| `events:serving` | 25,000 | 14 | Foundry Model Serving: models, versions, deployments, keys. Workspace-scoped (section 4.1) |
+| `events:compute` | 25,000 | 14 | Foundry Runtimes and applications. Workspace-scoped (section 4.1) |
+
+The table lists the streams this page describes. `STREAM_RETENTION` in `core/event_hub.py` is the full list.
 
 Retention is enforced in two ways:
 1. **On publish** -- `XADD` with approximate `MAXLEN` trims the stream when adding new entries.
 2. **Background trimmer** -- A daemon thread runs `XTRIM` on all streams at a configurable interval (default: every 5 minutes).
+
+---
+
+### 4.1 Foundry streams: one Workspace's events for its members only
+
+`events:serving` and `events:compute` carry the events of every Foundry Workspace. Reading them takes two checks (CAT-396):
+
+1. **The stream.** Reader access to the `workspaces` module, like any other stream's module rule.
+2. **Each event.** An event is delivered only to a member of the Workspace it belongs to. An event of a **private** deployment or application is delivered only to its owner, and only while the owner is still a member. Super admins receive everything.
+
+An event whose Workspace cannot be determined is delivered to super admins only. That covers an event published without a scope, one whose metadata does not parse, and every entry written to these streams before this change.
+
+**Where the rule runs.** `core/event_scope.py::entry_visible` is the one decision, and every path that hands out events calls it:
+
+| Path | What a reader who may not see an entry gets |
+|------|---------------------------------------------|
+| `GET /event-hub/streams/{stream}/events` | The entry is skipped; the cursor still moves past it |
+| `POST .../groups/{group}/read` | The entry is acknowledged for the group, so it is never delivered and never pending |
+| `GET /event-hub/sse` | The message is not sent |
+| `events:all` (the firehose), by any of the three | The same, decided by the stream the entry came from |
+| Webhooks | Not available on these streams, except to super admins: a webhook fires with nobody present, so membership cannot be checked |
+| `catalyst.system.events` (the lake log, which the console's Cascade view reads) | These two streams are never written to the lake: the table has no per-row access rule |
+| Reaction dry run and the Reaction dispatcher | Only entries the Reaction's owner may see are scanned or dispatched |
+| MCP tools `poll_events`, `read_group`, `ack_group`, `subscribe_webhook` | They call the REST endpoints above as the signed-in person. `query_event_log` reads the lake log, which no longer receives these streams |
+
+**Who is a member.** The API asks the compute service (`GET /foundry/workspaces`) with the caller's own credential, and reuses the answer for 30 seconds per person. So a person removed from a Workspace stops receiving its events within 30 seconds. If the lookup fails, the request is answered `503` and nothing is read: a failed lookup is never treated as "no Workspaces", because a consumer group would then acknowledge, and so lose, the reader's own events. Service accounts have no Workspace identity and receive nothing from these streams.
+
+**Consumer groups.** A group belongs to the person who created its subscription and delivers what that person may see. Only the owner can read or acknowledge a group on these streams or on `events:all`; a super admin can still delete it. The cost of filtering inside a group: every group reads every entry of the stream and discards the ones of other Workspaces, so a reader in a small Workspace pays for the traffic of all of them.
+
+**Publishing.** Nobody but the platform and super admins can publish to these streams (they are absent from `STREAM_PUBLISH_ACCESS`), because the Workspace an event claims is what the rule trusts.
+
+**The stamp is taken when the event is published.** Making a deployment private later does not hide the events it published while it was shared, and opening it does not reveal the ones it published while private.
+
+#### Model and application events
+
+| Event | Stream | When |
+|-------|--------|------|
+| `serving.deployment.deployed` | `events:serving` | A model deploy or promote finished and serves |
+| `serving.deployment.rolled_back` | `events:serving` | A rollback finished |
+| `serving.deployment.failed` | `events:serving` | A deploy, promote or rollback did not finish (`data.error`, at most 500 characters) |
+| `serving.deployment.unhealthy` | `events:serving` | A model that was healthy no longer is: its container stopped, failed or is gone (`data.status`, `data.message`). New in CAT-396 |
+| `serving.deployment.status_changed` | `events:serving` | Every status change, the recovery included |
+| `compute.application.deployed` | `events:compute` | A deploy or rollback of an application finished (`data.kind` is `deploy` or `rollback`, with `ref`, `commit_sha`, `deploy_id`), or a new application became ready (`kind` is `provision`). New in CAT-396 |
+| `compute.application.failed` | `events:compute` | A deploy or rollback failed (`data.step`, `data.reason`), or an application never became ready. New in CAT-396 |
+| `compute.application.unhealthy` | `events:compute` | An application that was serving crashed, or restarted three times in 15 minutes (`data.reason`). New in CAT-396 |
+
+`data` on the model events has `workspace`, `project`, `model` and `deployment_id`; on the application events `runtime_id`, `name`, `project_ref` and `workspace_ref`. Reasons are capped at 500 characters. No event carries log output, environment values, key material or tokens; a key event carries the key's prefix and name only.
+
+Not published: a failed application deploy whose compute pod was killed without warning. Its row is marked failed later, when somebody next looks at it, and that path publishes nothing.
+
+The other events on these streams (`serving.model.*`, `serving.version.*`, `serving.key.*`, `compute.runtime.*`) follow the same Workspace rule. `agent.*` and `compute.envvar.*` events carry no Workspace scope and reach super admins only.
 
 ---
 
@@ -242,7 +300,7 @@ The `CatalogManager._publish_event()` method is called after each catalog audit 
 
 ## 6. API Endpoints
 
-All endpoints are gated by the `event_hub_enabled` feature flag and return 404 when the flag is disabled. Stream-level access is enforced via GBAC (`core/event_stream_access.py`): reading a stream requires reader access to its module, publishing requires contributor access.
+All endpoints are gated by the `event_hub_enabled` feature flag and return 404 when the flag is disabled. Stream-level access is enforced via GBAC (`core/event_stream_access.py`): reading a stream requires reader access to its module, publishing requires contributor access. The Foundry streams add a per-event Workspace rule (section 4.1).
 
 | Endpoint | Description |
 |----------|-------------|
@@ -250,12 +308,65 @@ All endpoints are gated by the `event_hub_enabled` feature flag and return 404 w
 | `GET /event-hub/streams` | Stream list with retention and current length |
 | `POST /event-hub/publish` | Publish an event to a stream |
 | `GET /event-hub/streams/{stream}/events` | Cursor-paginated polling with optional `event_type` and `subject_*` glob filters |
-| `POST /event-hub/streams/{stream}/groups/{group}/read` | Consumer-group read (poll-only; `block_ms` rejected) |
+| `POST /event-hub/streams/{stream}/groups/{group}/read` | Consumer-group poll: unacknowledged entries again after a set time, then new ones (poll-only; `block_ms` rejected). Section 6.1 |
 | `POST /event-hub/streams/{stream}/groups/{group}/ack` | Acknowledge consumer-group entries |
+| `GET /event-hub/streams/{stream}/groups/{group}/status` | Lag of a consumer group: undelivered, pending, expired, dead letters |
+| `GET /event-hub/streams/{stream}/groups/{group}/dead-letter` | Entries delivered the maximum number of times and never acknowledged |
+| `POST /event-hub/streams/{stream}/groups/{group}/dead-letter/ack` | Discard dead letters |
 | `POST /event-hub/subscriptions` | Create an SSE, webhook, or consumer_group subscription (provisions the group) |
 | `GET /event-hub/subscriptions` | List the caller's subscriptions |
 | `DELETE /event-hub/subscriptions/{id}` | Delete a subscription (tears down the group) |
 | `GET /event-hub/sse` | Server-Sent Events live stream (auth via `token` query param; `?streams=events:all` serves the firehose) |
+
+### 6.1 Consumer groups: at-least-once delivery
+
+A consumer group is the delivery method for a subscriber that must not lose events and has no inbound address: it polls, handles each event, and acknowledges it. Create one with `POST /event-hub/subscriptions` (`delivery: consumer_group`); it starts at the end of the stream. (CAT-397)
+
+**Redelivery.** An entry that was read and not acknowledged is returned again by a later `read` once it has waited 60 seconds since its last delivery. Whichever consumer name asks gets it. Set the time for the deployment with `EVENT_HUB_REDELIVER_AFTER_SECONDS`, or per call with `?redeliver_after_seconds=` (5 to 86400). Choose it longer than the subscriber needs to handle and acknowledge an event; shorter only produces duplicates.
+
+**Stable id.** Every event has `entry_id`, the Valkey stream id of the entry. It is the same on every delivery of that entry, so it is the key to drop duplicates by. It is unique within a stream; an entry read from `events:all` has the firehose's own id, not the id it has on the stream it came from, so a subscriber reading both should key on stream and id together.
+
+**Delivery counter.** `delivery_count` is 1 on the first delivery and one higher each time; `redelivered` is true from the second.
+
+**Dead letters.** After 5 deliveries (`EVENT_HUB_MAX_DELIVERIES`) an entry that is still not acknowledged is not delivered a sixth time. It moves to the group's dead-letter list and stops being pending. Nothing is dropped: `GET .../dead-letter` returns the full events with their `delivery_count`, and they stay until the subscriber discards them with `POST .../dead-letter/ack` (`entry_ids` are the `dead_letter_id` values). The list holds 10,000 entries; beyond that the oldest go, and `status` reports how many as `dead_letter.dropped`.
+
+**Response of `read`.**
+
+```json
+{
+  "events": [{"entry_id": "1798652817553-1", "delivery_count": 2, "redelivered": true,
+              "event_type": "serving.deployment.failed", "...": "..."}],
+  "stream": "events:serving", "group": "kaiju", "consumer": "default",
+  "filtered": 12, "redelivered": 1, "dead_lettered": 0,
+  "expired": {"unread": 0, "pending": 0, "last_at": null},
+  "has_more": false,
+  "redeliver_after_seconds": 60, "max_deliveries": 5
+}
+```
+
+`filtered` counts entries acknowledged on the subscriber's behalf because the subscription's filters or the Workspace rule (section 4.1) exclude them. One call never returns more than `count` events; it looks at up to 1,000 entries to find them, and `has_more` says whether to poll again at once. `expired` holds the group's running totals (see below).
+
+**Access is checked on every call**, never remembered from when the subscription was made. The caller's credential, account and permissions are resolved by the request itself (the API reuses a resolved credential for at most 30 seconds, `AUTH_RESOLVED_CACHE_TTL`). A deactivated account or a revoked key is refused `401`, a person who lost the module grant `403`, and Workspace membership is looked up again (reused for at most 30 seconds). When a super admin operates somebody else's group, the owner's account and stream access are checked instead, and the call is refused if the owner is gone. An open SSE connection is checked the same way every 30 seconds and closed with an `error` event when access has ended.
+
+**Lag: `GET .../status`.**
+
+| Field | Meaning |
+|-------|---------|
+| `undelivered` | Entries in the stream not yet handed to the group. `undelivered_exact` is false when it is a lower bound (counted up to 1,000) |
+| `pending` | Entries handed out and not acknowledged. `oldest_pending_age_ms` is the longest wait since a delivery |
+| `behind_ms` | Time between the last entry delivered and the newest entry in the stream; 0 when caught up |
+| `expired.unread` | Entries that retention removed **before the group read them**. These events are lost to this subscriber |
+| `expired.pending` | Entries that were delivered, not acknowledged, and removed by retention before they could be delivered again |
+| `expired.any`, `expired.last_at` | Whether either counter is above zero, and when it last rose |
+| `expired.tracked` | False for a group created before CAT-397 that has not read to the end of its stream since: it cannot tell yet |
+| `dead_letter.count`, `.total`, `.dropped` | Dead letters now, ever, and pushed out by the list's limit |
+| `last_delivered_id`, `first_entry_id`, `last_entry_id`, `stream_length`, `consumers` | Positions and sizes |
+
+The counts are of the stream before any filter. On a Workspace-scoped stream `undelivered` includes other Workspaces' entries, which the group will read and discard.
+
+How `expired.unread` is found: the server keeps, per group, how many entries the group has been given the chance to read (`entries-read`) and, per stream, how many were ever added (`entries-added`). When the group's position has fallen behind the first entry still in the stream, the difference, less what is still there, is what was trimmed unread. The server forgets this at the group's next read, so the Event Hub records it before each read and each status call. Valkey's own `lag` field is used for `undelivered` when it is present. Both fields exist since Redis 7.0; the behaviour was checked on Valkey 7.2 (the version in the cluster) and 8.1. A group is created with `ENTRIESREAD` so that these numbers are valid from its first entry.
+
+**Keys.** Besides the streams, the Event Hub database holds `eventhub:dlq:{stream}:{group}` (a stream: the dead letters) and `eventhub:groupstats:{stream}:{group}` (a hash: the counters). Both are removed with the subscription.
 
 ### GET /event-hub/health
 
@@ -331,6 +442,9 @@ The Event Hub uses the shared Valkey connection settings plus its own configurat
 | `EVENT_HUB_VALKEY_DB` | `1` | Valkey database number for Event Hub streams. Must differ from `VALKEY_DB` (default: 0) used by cache and rate-limiting. |
 | `EVENT_HUB_MAX_CONNECTIONS` | `10` | Maximum connections in the Event Hub connection pool |
 | `EVENT_HUB_TRIM_INTERVAL_SECONDS` | `300` | Seconds between background stream trim operations (default: 5 minutes) |
+| `EVENT_HUB_REDELIVER_AFTER_SECONDS` | `60` | Seconds an entry read from a consumer group and not acknowledged waits before it is delivered again (5 to 86400) |
+| `EVENT_HUB_MAX_DELIVERIES` | `5` | Deliveries after which an unacknowledged entry becomes a dead letter |
+| `COMPUTE_SERVICE_URL` | `http://compute:8000` | Where the API asks for a caller's Workspaces (section 4.1) |
 
 ### Feature Flag
 
@@ -465,6 +579,9 @@ if hub is not None:
 | `core/event_hub_trimmer.py` | Background daemon thread for stream trimming |
 | `core/event_type_mapping.py` | CatalogOperationType to stream/event_type mapping |
 | `models/events.py` | EventEnvelope, Actor, Subject, EventMetadata Pydantic models |
+| `core/event_scope.py` | Workspace scoping of the Foundry streams: the stamp, the membership lookup, the per-entry rule |
+| `core/event_delivery.py` | Consumer-group delivery: redelivery, delivery counter, dead letters, lag |
+| `core/event_stream_access.py` | Stream to module access map |
 | `api/routes/event_hub.py` | Health and streams API endpoints |
 | `core/metrics.py` | Prometheus metric definitions (3 Event Hub metrics) |
 | `core/catalog.py` | CatalogManager._publish_event() integration |

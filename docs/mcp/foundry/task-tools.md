@@ -152,10 +152,13 @@ for models, and their answer stands:
 
 - A person who is not a member of the Workspace is refused by compute's
   membership check; a person who cannot read the project is refused by serving.
-- Deploying a model needs write access to the project.
-- Deploying to, rolling back, sharing or deleting an application is its
-  owner's (or a super-admin's) alone.
-- Changing who can use a model is its owner's alone.
+- Deploying a model needs write access to the project, and once the model has
+  a deployment only its owner deploys to it.
+- Deploying to an application and changing who can use an application or a
+  model is its owner's (or a super-admin's) alone.
+- Rolling back or deleting a shared one is also a Workspace admin's.
+- Somebody else's private deployment is reported as not found.
+  ([The whole table](../../workspaces/overview.md#who-sees-and-manages-a-deployment))
 
 The mutating tools share the mutation limits of the other tools (by default 2
 at a time and 10 a minute per caller, per pod). A call that is refused before

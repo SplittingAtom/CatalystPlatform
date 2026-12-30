@@ -536,7 +536,11 @@ class IngestionConfig:
 # (CAT-208): the lake has no per-table ACL, so anything in
 # catalyst.system.events is visible to every query-module user. They live
 # only in the hot tier, behind user_management GBAC.
-NEVER_PERSISTED_STREAMS: tuple[str, ...] = ("events:auth",)
+#
+# The Foundry streams stay out for the same reason (CAT-396): each of their
+# events belongs to one Workspace, and a table every query user can read
+# cannot keep one Workspace's events from another's members.
+NEVER_PERSISTED_STREAMS: tuple[str, ...] = ("events:auth", "events:serving", "events:compute")
 
 
 def _excluded_event_log_streams() -> tuple[str, ...]:

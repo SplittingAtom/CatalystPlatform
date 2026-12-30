@@ -294,6 +294,26 @@ async def update_access(runtime_id: UUID, request: Request,
     return resp.json()
 
 
+@router.post("/{runtime_id}/transfer")
+async def transfer(runtime_id: UUID, request: Request,
+                   user: CatalystUser = Depends(require_user)):
+    """Give an application to another Workspace member (CAT-399). Compute
+    decides who may, from the caller's own token."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="a JSON body is required")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="a JSON object is required")
+    resp = await _compute_body(request, "POST", f"/runtimes/{runtime_id}/transfer", body)
+    if resp.status_code != 200:
+        detail = "transfer failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
 # ── Application: upgrade (Container version bump) + Longhorn snapshots (v1.3) ─
 
 @router.post("/{runtime_id}/upgrade")

@@ -44,6 +44,14 @@ class EventMetadata(BaseModel):
     # True on deprecated dual-emit duplicates (e.g. legacy workspace.* events
     # shadowing canonical compute.runtime.*). Consumers should ignore these.
     deprecated: bool = False
+    # Workspace scope (CAT-396). Set by the publisher on the Workspace-scoped
+    # streams (events:serving, events:compute); the Event Hub delivers such an
+    # event only to members of ``workspace``, and when ``visibility`` is
+    # "private" only to ``owner_id``. An event on those streams without a
+    # workspace and a known visibility reaches super-admins only.
+    workspace: str = ""
+    visibility: str = ""
+    owner_id: str = ""
 
 
 class EventEnvelope(BaseModel):

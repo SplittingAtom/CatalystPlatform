@@ -149,7 +149,8 @@ class TestIdentityEventsNeverPersisted:
         from config.settings import EventLogConfig
 
         monkeypatch.setenv("EVENT_LOG_EXCLUDED_STREAMS", "events:foo,events:auth")
-        assert EventLogConfig().excluded_streams == ("events:auth", "events:foo")
+        assert EventLogConfig().excluded_streams == (
+            "events:auth", "events:serving", "events:compute", "events:foo")
 
     def test_ingest_skips_auth_even_with_empty_config(self):
         drain = _make_drain(excluded_streams=())

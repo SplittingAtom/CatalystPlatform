@@ -35,6 +35,7 @@ def workspace(type_: str = "application"):
     return SimpleNamespace(
         id=RUNTIME_ID, slug="ws-abc", name="proj--web", status="ready", type=type_,
         namespace="catalyst-ws-abc", owner_id=OWNER_ID, ready_at=None, last_started_at=None,
+        access_tier="private", workspace_ref=None, project_ref="acme/web",
     )
 
 
@@ -47,6 +48,13 @@ class FakeRepo:
         self.history = list(history or [])
         self.rows: dict[str, dict] = {}
         self.steps: list[str] = []
+        self.audits: list[tuple[str, dict]] = []
+
+    def resolve_effective_access(self, _id, _user_id):
+        return None
+
+    def log_deployment_audit(self, *, action, actor_id, details, workspace_id=None):
+        self.audits.append((action, details))
 
     def get_workspace(self, _id):
         return self.workspace
