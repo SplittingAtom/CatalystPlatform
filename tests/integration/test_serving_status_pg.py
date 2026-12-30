@@ -129,10 +129,13 @@ def test_status_follows_a_container_that_no_longer_serves(world, container, expe
     assert world.check() == 1
     row = world.now(d)
     assert row["status"] == expected and row["status_message"]
-    (kind, subject, data), = world.events
-    assert kind == "serving.deployment.status_changed" and subject == str(d["id"])
-    assert (data["previous_status"], data["status"]) == ("healthy", expected)
-    assert world.check() == 0 and len(world.events) == 1  # once, not every pass
+    # The transition, and the event to start an agent from (CAT-396).
+    assert [kind for kind, _, _ in world.events] == [
+        "serving.deployment.status_changed", "serving.deployment.unhealthy"]
+    for _, subject, data in world.events:
+        assert subject == str(d["id"])
+        assert (data["previous_status"], data["status"]) == ("healthy", expected)
+    assert world.check() == 0 and len(world.events) == 2  # once, not every pass
 
 
 def test_a_missing_container_is_a_failure(world):
