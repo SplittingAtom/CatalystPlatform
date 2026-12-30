@@ -51,6 +51,7 @@ from core.compute.repository import (
     TRANSFER_WINDOW_SECONDS,
     ComputeRepository,
 )
+from core.compute.retained import is_deleted
 from core.compute.retired import refuse_if_retired
 from core.compute.ssh_keys import build_authorized_keys
 from models.compute import (
@@ -1540,6 +1541,7 @@ class WorkspaceProvisioner:
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.STOPPING,
             status_message="Tearing down workload",
+            clear_terminated_at=True,  # in use again after a failed deletion
         )
         try:
             await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
@@ -1654,8 +1656,7 @@ class WorkspaceProvisioner:
         # started_at_now resets the provisioning-deadline baseline: without
         # it the deadline would measure from the PREVIOUS start (hours/days
         # ago) during the STARTING window and could flip a healthy resume to
-        # ERROR — which the orphan reaper hard-purges after the retention
-        # window.
+        # ERROR.
         if not self._repo.claim_workspace_start(workspace_id, workspace.owner_id):
             raise ValueError(OWNER_CHANGED)
 
@@ -2152,8 +2153,9 @@ class WorkspaceProvisioner:
         The volume becomes an *orphaned volume* — visible on the Storage page
         and recoverable (Inspect / commit-and-push) — until the reconciler's
         orphaned-volume reaper hard-deletes it after ``orphan_retention_hours``
-        (default 48h). The row is marked ``terminated`` with ``terminated_at``
-        stamping the start of the retention window. Use :meth:`purge_workspace`
+        (default 48h). ``terminated_at`` is stamped when the deletion is
+        requested, so one that fails half-way is still reaped, and again when
+        the row becomes ``terminated``. Use :meth:`purge_workspace`
         for an immediate hard delete (namespace + volume + row).
         """
         workspace = self._repo.get_workspace(workspace_id)
@@ -2179,6 +2181,7 @@ class WorkspaceProvisioner:
         self._repo.update_workspace_status(
             workspace_id, WorkspaceStatus.TERMINATING,
             status_message="Removing workload (retaining volume)",
+            terminated_at_now=True,
         )
         # Best-effort teardown of the per-instance env-var objects (WS 2e20b90c).
         # The PVC is deliberately left in place — that IS the retained volume.
@@ -2201,6 +2204,7 @@ class WorkspaceProvisioner:
             self._repo.update_workspace_status(
                 workspace_id, WorkspaceStatus.ERROR,
                 status_message=f"Delete failed: {e}",
+                terminated_at_now=True,
             )
             raise
 
@@ -2302,6 +2306,13 @@ class WorkspaceProvisioner:
                         "Workload not found in cluster after provisioning")
                     return self._repo.get_workspace(workspace_id) or workspace
                 return workspace
+            if is_deleted(workspace):
+                # A deletion that failed or was cut off after the workload went.
+                self._repo.update_workspace_status(
+                    workspace_id, WorkspaceStatus.TERMINATED,
+                    status_message="Volume retained (orphaned) — pending reap",
+                )
+                return self._repo.get_workspace(workspace_id) or workspace
             # Deployment missing but row thinks we're active — flip to stopped.
             if workspace.status != WorkspaceStatus.STOPPED:
                 self._repo.update_workspace_status(
@@ -2355,6 +2366,7 @@ class WorkspaceProvisioner:
                 clear_status_message=True,
                 ssh_nodeport=ssh_port,
                 ready_at_now=True,
+                clear_terminated_at=True,  # it serves: a failed deletion is void
             )
             self._repo.set_provision_phase(workspace_id, None)
             self._emit_application_transition(workspace, WorkspaceStatus.READY)

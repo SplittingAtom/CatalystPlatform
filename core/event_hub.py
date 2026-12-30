@@ -88,6 +88,11 @@ STREAM_RETENTION: dict[str, StreamRetention] = {
 # endpoint reports how many.
 DEAD_LETTER_MAX_LENGTH = 10_000
 
+# Test events waiting for one consumer group (CAT-398): how many, and how long
+# they wait for somebody to poll.
+TEST_EVENT_MAX_LENGTH = 100
+TEST_EVENT_TTL_SECONDS = 86_400
+
 # XGROUP CREATE <stream> <group> $ MKSTREAM ENTRIESREAD <entries-added>, with
 # the count read in the same script (see create_tracked_consumer_group).
 _CREATE_TRACKED_GROUP = """
@@ -267,6 +272,23 @@ class EventHub:
         except Exception as e:
             logger.warning("Event Hub read_recent error on %s: %s", stream, e)
             return []
+
+    def read_before(
+        self, stream: str, before: Optional[str] = None, count: int = 500,
+    ) -> Optional[list[tuple[str, dict[str, str]]]]:
+        """Entries older than ``before`` (the newest when None), newest first.
+
+        None on error, unlike the other reads: a caller that reports "nothing
+        matched" must know that it could not look.
+        """
+        client = self._valkey.client
+        if client is None:
+            return None
+        try:
+            return client.xrevrange(stream, f"({before}" if before else "+", "-", count=count)
+        except Exception as e:
+            logger.warning("Event Hub read_before error on %s: %s", stream, e)
+            return None
 
     # -- consumer groups ---------------------------------------------------
 
@@ -574,6 +596,59 @@ class EventHub:
     def group_stats_key(stream: str, group: str) -> str:
         return f"eventhub:groupstats:{stream}:{group}"
 
+    # -- test events (CAT-398) ----------------------------------------------
+    #
+    # A test event is for one consumer group. It waits in a stream of its own
+    # that only that group's reads look at: never on ``stream``, the firehose
+    # or a pub/sub channel. The group has the same name there, so pending_idle,
+    # claim and subscribe work on ``test_event_key`` as on any stream.
+
+    @staticmethod
+    def test_event_key(stream: str, group: str) -> str:
+        return f"eventhub:test:{stream}:{group}"
+
+    def add_test_event(self, stream: str, group: str, event: Any) -> Optional[str]:
+        """Queue an ``EventEnvelope`` for one group. Returns its id, None on error."""
+        client = self._valkey.client
+        if client is None:
+            return None
+        key = self.test_event_key(stream, group)
+        if not self.create_consumer_group(key, group, start_id="0"):
+            return None
+        try:
+            pipe = client.pipeline(transaction=True)
+            pipe.xadd(key, event.to_stream_dict(), maxlen=TEST_EVENT_MAX_LENGTH, approximate=False)
+            pipe.expire(key, TEST_EVENT_TTL_SECONDS)
+            return pipe.execute()[0]
+        except Exception as e:
+            logger.warning("Event Hub add_test_event error (%s/%s): %s", stream, group, e)
+            return None
+
+    def has_test_events(self, stream: str, group: str) -> bool:
+        client = self._valkey.client
+        if client is None:
+            return False
+        try:
+            return client.xlen(self.test_event_key(stream, group)) > 0
+        except Exception as e:
+            logger.warning("Event Hub has_test_events error (%s/%s): %s", stream, group, e)
+            return False
+
+    def remove_test_events(self, stream: str, group: str, entry_ids: list[str]) -> int:
+        """Acknowledge and delete test events. Returns how many were pending."""
+        client = self._valkey.client
+        if client is None or not entry_ids:
+            return 0
+        key = self.test_event_key(stream, group)
+        try:
+            pipe = client.pipeline(transaction=True)
+            pipe.xack(key, group, *entry_ids)
+            pipe.xdel(key, *entry_ids)
+            return int(pipe.execute()[0])
+        except Exception as e:
+            logger.warning("Event Hub remove_test_events error (%s/%s): %s", stream, group, e)
+            return 0
+
     def dead_letter(
         self, stream: str, group: str, entry_id: str, fields: dict[str, str],
         deliveries: int,
@@ -729,12 +804,13 @@ class EventHub:
             return None
 
     def delete_group_state(self, stream: str, group: str) -> None:
-        """Remove a destroyed group's dead letters and counters."""
+        """Remove a destroyed group's dead letters, counters and test events."""
         client = self._valkey.client
         if client is None:
             return
         try:
-            client.delete(self.dead_letter_key(stream, group), self.group_stats_key(stream, group))
+            client.delete(self.dead_letter_key(stream, group), self.group_stats_key(stream, group),
+                          self.test_event_key(stream, group))
         except Exception as e:
             logger.warning("Event Hub delete_group_state error (%s/%s): %s", stream, group, e)
 

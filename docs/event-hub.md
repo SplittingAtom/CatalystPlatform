@@ -128,6 +128,7 @@ Every event published to the Event Hub follows a standardized envelope structure
 | `metadata.workspace` | string | Foundry Workspace the event belongs to. Set only on `events:serving` and `events:compute` (section 4.1) |
 | `metadata.visibility` | string | `workspace` (every member) or `private` (the owner only). Empty outside the Foundry streams |
 | `metadata.owner_id` | string | User id of the owner of the deployment or Runtime the event is about |
+| `metadata.test` | bool | `true` on a sample event somebody sent to their own subscription (section 6.2); otherwise `false` |
 
 ### Serialization
 
@@ -316,6 +317,9 @@ All endpoints are gated by the `event_hub_enabled` feature flag and return 404 w
 | `POST /event-hub/subscriptions` | Create an SSE, webhook, or consumer_group subscription (provisions the group) |
 | `GET /event-hub/subscriptions` | List the caller's subscriptions |
 | `DELETE /event-hub/subscriptions/{id}` | Delete a subscription (tears down the group) |
+| `POST /event-hub/subscriptions/{id}/test` | Send a sample event to one of your own subscriptions. Section 6.2 |
+| `GET /event-hub/catalog` | Every event type, with description, schema and sample. Section 6.2 |
+| `POST /event-hub/filter-trial` | Which recent events a filter would have matched. Section 6.2 |
 | `GET /event-hub/sse` | Server-Sent Events live stream (auth via `token` query param; `?streams=events:all` serves the firehose) |
 
 ### 6.1 Consumer groups: at-least-once delivery
@@ -367,6 +371,48 @@ The counts are of the stream before any filter. On a Workspace-scoped stream `un
 How `expired.unread` is found: the server keeps, per group, how many entries the group has been given the chance to read (`entries-read`) and, per stream, how many were ever added (`entries-added`). When the group's position has fallen behind the first entry still in the stream, the difference, less what is still there, is what was trimmed unread. The server forgets this at the group's next read, so the Event Hub records it before each read and each status call. Valkey's own `lag` field is used for `undelivered` when it is present. Both fields exist since Redis 7.0; the behaviour was checked on Valkey 7.2 (the version in the cluster) and 8.1. A group is created with `ENTRIESREAD` so that these numbers are valid from its first entry.
 
 **Keys.** Besides the streams, the Event Hub database holds `eventhub:dlq:{stream}:{group}` (a stream: the dead letters) and `eventhub:groupstats:{stream}:{group}` (a hash: the counters). Both are removed with the subscription.
+
+### 6.2 The event catalog, and trying a trigger
+
+(CAT-398) All three are also in the Foundry console under **Event Hub > Catalog**. Agents read the catalog with the MCP tool `list_event_types`.
+
+**Catalog.** `GET /event-hub/catalog` lists every event type the platform publishes: stream, description, who receives it (`audience`: `stream_readers`, `workspace_members` or `super_admins`), whether it is deprecated and what replaces it, and whether the caller may read the stream (`can_read`). `?stream=` narrows it. `?event_type=` returns one type with the JSON schema of its `data` and a sample event; `?detail=true` does so for the whole list (about 200 KB). It is documentation, the same for every signed-in person; samples are made up.
+
+The entries live in `core/event_catalog/`, by area: `lake.py`, `foundry.py` and `agents.py` (Foundry's own agents and Reactions, apart so they can be deleted together). `tests/unit/test_event_catalog.py` reads the publish calls out of the source and fails when
+
+- a published type has no entry, or an entry is left for a type nobody publishes;
+- a publish call names its type in a way the test cannot follow;
+- something writes to a stream without an `EventEnvelope`.
+
+So a new event type needs an `EventType` in the same change. The schema comes from the same field list as the sample. Publishers may add keys: a subscriber must ignore what it does not know.
+
+**Filter trial.** `POST /event-hub/filter-trial` takes what a subscription would have and answers which events of the last `hours` (default 24, at most 168) it would have received:
+
+```json
+{"streams": ["events:serving"], "event_types": ["serving.deployment.failed"],
+ "filters": {"subject_identifier": "*"}, "hours": 24, "limit": 20}
+```
+
+```json
+{"hours": 24, "considered": 41, "matched": 2,
+ "streams": [{"stream": "events:serving", "considered": 41, "matched": 2, "complete": true}],
+ "events": [{"entry_id": "...", "event_type": "serving.deployment.failed", "...": "..."}]}
+```
+
+It consumes nothing. The caller needs read access to each stream, and the Workspace rule (section 4.1) applies before anything is counted: `considered` and `matched` cover only events the caller may read, and nothing in the answer depends on how many others there are. `complete` is false when the 2,000 newest readable events did not reach back to the start of the period. If Workspace membership or the Event Hub cannot be reached the answer is `503`, never "no matches". Events past their retention are gone, so a long period can reach further back than the stream does. 30 trials per person and minute.
+
+**Test event.** `POST /event-hub/subscriptions/{id}/test` with `{"event_type": "serving.deployment.failed"}` sends the catalog's sample to that subscription.
+
+- Only the subscription's owner may; anybody else, super admins included, gets `404`. The owner must be able to read the stream now, and the subscription must be active and take the type (`400` otherwise).
+- It is marked: `metadata.test` is `true`, `entry_id` starts with `test:`, and a webhook call has the header `X-Event-Test: true`. The actor is the person who sent it.
+- It never enters a stream. It does not reach the firehose, SSE, `catalyst.system.events`, metrics, a Reaction or another subscription.
+- A **consumer group** gets it with its next read, ahead of real events. It comes again until acknowledged on the usual `ack` endpoint. After the maximum number of deliveries it is discarded, not dead-lettered. It waits at most 24 hours, and is not counted in the group's `status`.
+- A **webhook** gets it like any event, signature and retries included. On `events:serving` and `events:compute` only a super admin's webhook does, as with real events.
+- An **SSE** subscription cannot be tested (`400`): an open connection is not tied to a subscription.
+- The subscription's filters are not applied, since the sample's names are made up. `passes_filters` in the answer says whether the sample would have passed them.
+- 20 per person and minute.
+
+A subscriber decides itself what a test does. One that must not act on made-up data has to look at `metadata.test`.
 
 ### GET /event-hub/health
 
@@ -581,6 +627,8 @@ if hub is not None:
 | `models/events.py` | EventEnvelope, Actor, Subject, EventMetadata Pydantic models |
 | `core/event_scope.py` | Workspace scoping of the Foundry streams: the stamp, the membership lookup, the per-entry rule |
 | `core/event_delivery.py` | Consumer-group delivery: redelivery, delivery counter, dead letters, lag |
+| `core/event_catalog/` | Every published event type: description, schema, sample |
+| `core/event_test_delivery.py` | Filter trial and test events |
 | `core/event_stream_access.py` | Stream to module access map |
 | `api/routes/event_hub.py` | Health and streams API endpoints |
 | `core/metrics.py` | Prometheus metric definitions (3 Event Hub metrics) |

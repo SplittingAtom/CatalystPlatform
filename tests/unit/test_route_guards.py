@@ -113,6 +113,8 @@ EXCEPTIONS = {
         GET /event-hub/subscriptions
         POST /event-hub/subscriptions
         DELETE /event-hub/subscriptions/{subscription_id}
+        POST /event-hub/subscriptions/{subscription_id}/test
+        POST /event-hub/filter-trial
         POST /event-hub/streams/{stream_name}/groups/{group}/read
         POST /event-hub/streams/{stream_name}/groups/{group}/ack
         GET /event-hub/streams/{stream_name}/groups/{group}/status
@@ -127,6 +129,9 @@ EXCEPTIONS = {
     """,
     "any signed-in caller: stream names, lengths and retention, never events": """
         GET /event-hub/streams
+    """,
+    "any signed-in caller: documentation with made-up samples, never events": """
+        GET /event-hub/catalog
     """,
     "forwarded with the caller's credential to the compute service, which checks it": """
         WS /workspaces/{workspace_id}/ws/terminal

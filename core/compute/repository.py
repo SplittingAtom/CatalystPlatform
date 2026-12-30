@@ -310,6 +310,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         stopped_at_now: bool = False,
         started_at_now: bool = False,
         terminated_at_now: bool = False,
+        clear_terminated_at: bool = False,
     ) -> None:
         """Transition status and optionally update derived fields."""
         sets = ["status = %s"]
@@ -344,6 +345,8 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
             sets.append("last_started_at = NOW()")
         if terminated_at_now:
             sets.append("terminated_at = NOW()")
+        elif clear_terminated_at:
+            sets.append("terminated_at = NULL")
 
         params.append(str(workspace_id))
         with self._get_cursor() as cursor:
@@ -1142,7 +1145,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
             cursor.execute(
                 """UPDATE compute_workspaces
                    SET status = 'starting', status_message = 'Recreating workload',
-                       last_started_at = NOW()
+                       last_started_at = NOW(), terminated_at = NULL
                    WHERE id = %s AND owner_id = %s
                      AND status::text IN ('stopped', 'error')""",
                 (str(workspace_id), str(owner_id)))
