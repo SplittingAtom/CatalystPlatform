@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #1a1a1a; }
+    form { display: flex; gap: .5rem; align-items: end; margin: 1.5rem 0; }
+    label { display: grid; gap: .25rem; font-size: .9rem; }
+    input, button { font: inherit; padding: .45rem .7rem; }
+    .result { font-size: 2rem; font-weight: 600; }
+    .error { color: #a40000; }
+    table { border-collapse: collapse; margin-top: 1rem; }
+    th, td { border-bottom: 1px solid #ddd; padding: .3rem .8rem; text-align: left; }
+  </style>
+</head>
+<body>
+  <h1>{{ title }}</h1>
+  <form method="get">
+    <label>Date <input type="date" name="day" value="{{ day }}" required></label>
+    <button type="submit">Predict</button>
+  </form>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if prediction is not none %}
+    <p>Prediction for {{ day }}</p>
+    <p class="result">{{ "{:,.0f}".format(prediction) }}</p>
+  {% endif %}
+  {% if lake_error %}<p class="error" role="alert">{{ lake_error }}</p>{% endif %}
+  {% if rows %}
+    <table>
+      <thead><tr>{% for name in rows[0] %}<th>{{ name }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in rows %}<tr>{% for value in row.values() %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+  {% endif %}
+</body>
+</html>

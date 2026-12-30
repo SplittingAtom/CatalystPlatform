@@ -163,6 +163,10 @@ anything is sent spends none, and neither does `get_deployment`.
 
 ## The order for an agent
 
+The "Deploy to Foundry" skill ([skills/deploy-to-foundry](../../../skills/deploy-to-foundry/SKILL.md))
+teaches an agent this order in full, with Flask and Django templates, a training
+script pinned to the serving image and the limits to tell a person about.
+
 1. Push the model file to the project with git, under `models/<name>/`
    (`model.tar.gz`: an MLflow model directory with a signature).
 2. `deploy_model` → poll `get_deployment` (`kind=model`) → `test_model`.

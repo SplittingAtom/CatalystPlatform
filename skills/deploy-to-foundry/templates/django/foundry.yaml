@@ -1,0 +1,13 @@
+# How Foundry runs this project's application. It is read from the default
+# branch: command, port and health_path when the application is created,
+# lake_tables each time it starts.
+app:
+  # foundry-app-run installs requirements.txt into a virtual environment kept
+  # on the application's volume, then runs the command from the repository root.
+  command: foundry-app-run -- gunicorn --bind 0.0.0.0:8080 --workers 2 webapp.wsgi:application
+  port: 8080             # the port the command binds, on 0.0.0.0
+  health_path: /healthz  # must answer 200 without signing in
+  # Tables the application may read, as catalog.namespace.table. With none it
+  # gets no lake key at all, which is right for an application that only calls
+  # a model.
+  lake_tables: []
