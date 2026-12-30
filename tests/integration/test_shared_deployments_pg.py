@@ -94,6 +94,23 @@ def test_a_start_is_claimed_for_one_owner_and_once(db):
     assert db.repo.claim_transfer(ws.id, db.olga, "workspace") is False
 
 
+def test_a_start_a_stop_and_coming_up_void_a_failed_deletion(db):
+    """CAT-416: a recorded deletion would get the volume purged later."""
+    def deleted():
+        ws = _app(db)
+        db.repo.update_workspace_status(ws.id, WorkspaceStatus.ERROR, terminated_at_now=True)
+        assert db.repo.get_workspace(ws.id).terminated_at is not None
+        return ws
+    ws = deleted()
+    assert db.repo.claim_workspace_start(ws.id, db.mo) is False
+    assert db.repo.get_workspace(ws.id).terminated_at is not None
+    assert db.repo.claim_workspace_start(ws.id, db.olga) is True
+    assert db.repo.get_workspace(ws.id).terminated_at is None
+    ws = deleted()
+    db.repo.update_workspace_status(ws.id, WorkspaceStatus.READY, clear_terminated_at=True)
+    assert db.repo.get_workspace(ws.id).terminated_at is None
+
+
 def test_only_model_containers_change_owner_directly(db):
     app, model = _app(db), _app(db, rtype="model")
     assert db.repo.set_model_runtime_owner(app.id, db.mo) is False
