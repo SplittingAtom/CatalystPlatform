@@ -125,6 +125,9 @@ Every event published to the Event Hub follows a standardized envelope structure
 | `metadata.module` | string | Catalyst module that produced the event |
 | `metadata.access_level_required` | string | Minimum permission level to read this event |
 | `metadata.ttl_hours` | int | Suggested time-to-live in hours (default: 168 = 7 days) |
+| `metadata.workspace` | string | Foundry Workspace the event belongs to. Set only on `events:serving` and `events:compute` (section 4.1) |
+| `metadata.visibility` | string | `workspace` (every member) or `private` (the owner only). Empty outside the Foundry streams |
+| `metadata.owner_id` | string | User id of the owner of the deployment or Runtime the event is about |
 
 ### Serialization
 
@@ -148,10 +151,65 @@ The Event Hub defines 10 streams, each with its own retention policy.
 | `events:workloads` | 25,000 | 7 | Reactor workload events |
 | `events:storage` | 5,000 | 30 | S3 storage operations |
 | `events:system` | 10,000 | 7 | System-level events (startup, shutdown, health) |
+| `events:serving` | 25,000 | 14 | Foundry Model Serving: models, versions, deployments, keys. Workspace-scoped (section 4.1) |
+| `events:compute` | 25,000 | 14 | Foundry Runtimes and applications. Workspace-scoped (section 4.1) |
+
+The table lists the streams this page describes. `STREAM_RETENTION` in `core/event_hub.py` is the full list.
 
 Retention is enforced in two ways:
 1. **On publish** -- `XADD` with approximate `MAXLEN` trims the stream when adding new entries.
 2. **Background trimmer** -- A daemon thread runs `XTRIM` on all streams at a configurable interval (default: every 5 minutes).
+
+---
+
+### 4.1 Foundry streams: one Workspace's events for its members only
+
+`events:serving` and `events:compute` carry the events of every Foundry Workspace. Reading them takes two checks (CAT-396):
+
+1. **The stream.** Reader access to the `workspaces` module, like any other stream's module rule.
+2. **Each event.** An event is delivered only to a member of the Workspace it belongs to. An event of a **private** deployment or application is delivered only to its owner, and only while the owner is still a member. Super admins receive everything.
+
+An event whose Workspace cannot be determined is delivered to super admins only. That covers an event published without a scope, one whose metadata does not parse, and every entry written to these streams before this change.
+
+**Where the rule runs.** `core/event_scope.py::entry_visible` is the one decision, and every path that hands out events calls it:
+
+| Path | What a reader who may not see an entry gets |
+|------|---------------------------------------------|
+| `GET /event-hub/streams/{stream}/events` | The entry is skipped; the cursor still moves past it |
+| `POST .../groups/{group}/read` | The entry is acknowledged for the group, so it is never delivered and never pending |
+| `GET /event-hub/sse` | The message is not sent |
+| `events:all` (the firehose), by any of the three | The same, decided by the stream the entry came from |
+| Webhooks | Not available on these streams, except to super admins: a webhook fires with nobody present, so membership cannot be checked |
+| `catalyst.system.events` (the lake log, which the console's Cascade view reads) | These two streams are never written to the lake: the table has no per-row access rule |
+| Reaction dry run and the Reaction dispatcher | Only entries the Reaction's owner may see are scanned or dispatched |
+| MCP tools `poll_events`, `read_group`, `ack_group`, `subscribe_webhook` | They call the REST endpoints above as the signed-in person. `query_event_log` reads the lake log, which no longer receives these streams |
+
+**Who is a member.** The API asks the compute service (`GET /foundry/workspaces`) with the caller's own credential, and reuses the answer for 30 seconds per person. So a person removed from a Workspace stops receiving its events within 30 seconds. If the lookup fails, the request is answered `503` and nothing is read: a failed lookup is never treated as "no Workspaces", because a consumer group would then acknowledge, and so lose, the reader's own events. Service accounts have no Workspace identity and receive nothing from these streams.
+
+**Consumer groups.** A group belongs to the person who created its subscription and delivers what that person may see. Only the owner can read or acknowledge a group on these streams or on `events:all`; a super admin can still delete it. The cost of filtering inside a group: every group reads every entry of the stream and discards the ones of other Workspaces, so a reader in a small Workspace pays for the traffic of all of them.
+
+**Publishing.** Nobody but the platform and super admins can publish to these streams (they are absent from `STREAM_PUBLISH_ACCESS`), because the Workspace an event claims is what the rule trusts.
+
+**The stamp is taken when the event is published.** Making a deployment private later does not hide the events it published while it was shared, and opening it does not reveal the ones it published while private.
+
+#### Model and application events
+
+| Event | Stream | When |
+|-------|--------|------|
+| `serving.deployment.deployed` | `events:serving` | A model deploy or promote finished and serves |
+| `serving.deployment.rolled_back` | `events:serving` | A rollback finished |
+| `serving.deployment.failed` | `events:serving` | A deploy, promote or rollback did not finish (`data.error`, at most 500 characters) |
+| `serving.deployment.unhealthy` | `events:serving` | A model that was healthy no longer is: its container stopped, failed or is gone (`data.status`, `data.message`). New in CAT-396 |
+| `serving.deployment.status_changed` | `events:serving` | Every status change, the recovery included |
+| `compute.application.deployed` | `events:compute` | A deploy or rollback of an application finished (`data.kind` is `deploy` or `rollback`, with `ref`, `commit_sha`, `deploy_id`), or a new application became ready (`kind` is `provision`). New in CAT-396 |
+| `compute.application.failed` | `events:compute` | A deploy or rollback failed (`data.step`, `data.reason`), or an application never became ready. New in CAT-396 |
+| `compute.application.unhealthy` | `events:compute` | An application that was serving crashed, or restarted three times in 15 minutes (`data.reason`). New in CAT-396 |
+
+`data` on the model events has `workspace`, `project`, `model` and `deployment_id`; on the application events `runtime_id`, `name`, `project_ref` and `workspace_ref`. Reasons are capped at 500 characters. No event carries log output, environment values, key material or tokens; a key event carries the key's prefix and name only.
+
+Not published: a failed application deploy whose compute pod was killed without warning. Its row is marked failed later, when somebody next looks at it, and that path publishes nothing.
+
+The other events on these streams (`serving.model.*`, `serving.version.*`, `serving.key.*`, `compute.runtime.*`) follow the same Workspace rule. `agent.*` and `compute.envvar.*` events carry no Workspace scope and reach super admins only.
 
 ---
 
@@ -242,7 +300,7 @@ The `CatalogManager._publish_event()` method is called after each catalog audit 
 
 ## 6. API Endpoints
 
-All endpoints are gated by the `event_hub_enabled` feature flag and return 404 when the flag is disabled. Stream-level access is enforced via GBAC (`core/event_stream_access.py`): reading a stream requires reader access to its module, publishing requires contributor access.
+All endpoints are gated by the `event_hub_enabled` feature flag and return 404 when the flag is disabled. Stream-level access is enforced via GBAC (`core/event_stream_access.py`): reading a stream requires reader access to its module, publishing requires contributor access. The Foundry streams add a per-event Workspace rule (section 4.1).
 
 | Endpoint | Description |
 |----------|-------------|
@@ -465,6 +523,8 @@ if hub is not None:
 | `core/event_hub_trimmer.py` | Background daemon thread for stream trimming |
 | `core/event_type_mapping.py` | CatalogOperationType to stream/event_type mapping |
 | `models/events.py` | EventEnvelope, Actor, Subject, EventMetadata Pydantic models |
+| `core/event_scope.py` | Workspace scoping of the Foundry streams: the stamp, the membership lookup, the per-entry rule |
+| `core/event_stream_access.py` | Stream to module access map |
 | `api/routes/event_hub.py` | Health and streams API endpoints |
 | `core/metrics.py` | Prometheus metric definitions (3 Event Hub metrics) |
 | `core/catalog.py` | CatalogManager._publish_event() integration |

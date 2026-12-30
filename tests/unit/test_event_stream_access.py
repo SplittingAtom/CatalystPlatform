@@ -82,9 +82,16 @@ class TestFilterAccessibleStreams:
     def test_all_streams_have_publish_access_defined(self):
         from core.event_hub import FIREHOSE_STREAM
 
+        from core.event_scope import WORKSPACE_SCOPED_STREAMS
+
         for stream in STREAM_RETENTION:
             if stream == FIREHOSE_STREAM:
                 continue  # nobody publishes to the firehose directly
+            if stream in WORKSPACE_SCOPED_STREAMS:
+                # CAT-396: the Workspace an event claims decides who reads it,
+                # so only the platform's own publishers write there.
+                assert stream not in STREAM_PUBLISH_ACCESS
+                continue
             assert stream in STREAM_PUBLISH_ACCESS, f"{stream} missing from STREAM_PUBLISH_ACCESS"
 
     def test_agent_streams_require_agents_module(self):

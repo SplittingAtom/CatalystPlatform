@@ -63,6 +63,13 @@ STREAM_RETENTION: dict[str, StreamRetention] = {
     # Model Gateway usage/attribution stream (WS 3a9ef509). Sized for busy
     # notebook/agent traffic; the Usage page rolls up from here.
     "events:models": StreamRetention(max_length=50_000, max_age_days=14),
+    # Foundry streams (CAT-396): model deployments and registry
+    # (events:serving), Runtimes and applications (events:compute). Each entry
+    # belongs to one Workspace; core/event_scope.py decides who receives it.
+    # Sized like events:ingestion, the other "something was deployed or
+    # failed" stream, so a subscriber that is down for days loses nothing.
+    "events:serving": StreamRetention(max_length=25_000, max_age_days=14),
+    "events:compute": StreamRetention(max_length=25_000, max_age_days=14),
     # Agent coordination streams (spec §4.2). Logical topics ride these
     # via subject.identifier — see docs/event-hub-agent-development.md.
     "agents:tasks": StreamRetention(max_length=25_000, max_age_days=7),

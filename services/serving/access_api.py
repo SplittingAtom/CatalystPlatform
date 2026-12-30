@@ -113,5 +113,5 @@ async def change_access(
         "serving.deployment.access_changed", str(deployment["id"]),
         {"workspace": workspace, "project": project, "model": slug,
          "access": body.access, "previous": previous},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=updated)
     return _view(updated, user)

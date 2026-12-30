@@ -543,7 +543,7 @@ def _publish_pause_event(verb: str, ws, user: CurrentUser, data: dict) -> None:
     try:
         from core.event_publishers import publish_runtime_event
         publish_runtime_event(
-            verb, ws.slug, str(ws.id),
+            verb, ws.slug, str(ws.id), runtime=ws,
             runtime_type=getattr(ws.type, "value", ws.type) or "development",
             user_id=str(user.id), user_email=getattr(user, "email", "") or "",
             data=data,
@@ -882,7 +882,8 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
         # Retrieved here so a caller that stopped waiting leaves no warning.
         rolled.add_done_callback(lambda f: f.cancelled() or f.exception())
     app_deploys.spawn(app_deploys.run_app_deploy(
-        repo, get_k8s_client(), _runtime_health, ws, row["id"], ref, note, rolled))
+        repo, get_k8s_client(), _runtime_health, ws, row["id"], ref, note, rolled,
+        actor_id=str(user.id)))
     if rolled is not None:
         try:
             done = await asyncio.wait_for(asyncio.shield(rolled), _DEPLOY_WAIT_SECONDS)

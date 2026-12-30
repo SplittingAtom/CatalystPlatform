@@ -230,7 +230,7 @@ async def create_deployment(
             "serving.deployment.created", str(deployment["id"]),
             {"workspace": workspace, "project": project, "model": slug,
              "version": version["version"], "auth_mode": body.auth_mode},
-            actor_id=str(user.id), actor_name=user.email)
+            actor_id=str(user.id), actor_name=user.email, deployment=deployment)
         _spawn_watch(state, _then_revoke(state.orchestrator.run_deploy(
             model=model, version=version, deployment=deployment, history=history,
             jwt=credential, actor=str(user.id)), temporary_key))
@@ -328,7 +328,7 @@ async def update_settings(
         {"workspace": workspace, "project": project, "model": slug,
          "logging_enabled": updated["logging_enabled"],
          "sampling_pct": updated["sampling_pct"]},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=deployment)
     return updated
 
 
@@ -354,7 +354,7 @@ async def delete_deployment(
     publish_serving_event(
         "serving.deployment.deleted", str(deployment["id"]),
         {"workspace": workspace, "project": project, "model": slug},
-        actor_id=str(user.id), actor_name=user.email)
+        actor_id=str(user.id), actor_name=user.email, deployment=deployment)
     return {"deleted": True}
 
 

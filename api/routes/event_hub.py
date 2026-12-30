@@ -37,6 +37,30 @@ def _get_user(request: Request):
     return user
 
 
+def _reader_scope(request: Request, user: Any, streams: list[str]):
+    """The caller's Workspace scope when any of ``streams`` needs one (CAT-396).
+
+    None for streams that are not Workspace-scoped. When membership cannot be
+    established the request is refused before anything is read, so nothing is
+    delivered and nothing is consumed from a consumer group.
+    """
+    from core.event_scope import (
+        ScopeUnavailable, any_workspace_scoped, credential_headers, resolve_reader_scope,
+    )
+
+    if not any_workspace_scoped(streams):
+        return None
+    try:
+        return resolve_reader_scope(user, credential_headers(request))
+    except ScopeUnavailable as e:
+        logger.warning("Workspace scope unavailable for user %s: %s", getattr(user, "id", "?"), e)
+        raise HTTPException(
+            status_code=503,
+            detail="Workspace membership could not be checked, so nothing was delivered. "
+                   "Try again.",
+        )
+
+
 def _get_subscription_repo():
     from core.event_subscription_repository import EventSubscriptionRepository
     conn_string = get_app_db_uri()
@@ -165,6 +189,7 @@ def read_stream_events(
 
     from core.event_filters import matches_subject_filters
     from core.event_hub import get_event_hub
+    from core.event_scope import entry_visible
     from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
     from models.events import EventEnvelope
 
@@ -172,6 +197,7 @@ def read_stream_events(
     accessible = filter_accessible_streams([stream_name], user, STREAM_READ_ACCESS)
     if not accessible:
         raise HTTPException(status_code=403, detail="Insufficient permissions for this stream")
+    scope = _reader_scope(request, user, [stream_name])
 
     hub = get_event_hub()
     if hub is None:
@@ -198,6 +224,10 @@ def read_stream_events(
         # batch with zero matches returns the input cursor unchanged and
         # a polling client spins forever on the same window.
         last_id = entry_id
+        if not entry_visible(stream_name, fields, scope):
+            # Another Workspace's event (CAT-396). Skipped like a filtered
+            # one: the cursor moves on, the caller learns nothing about it.
+            continue
         if event_type and fields.get("event_type") != event_type:
             continue
         try:
@@ -252,6 +282,19 @@ def create_subscription(body: SubscriptionCreate, request: Request) -> dict[str,
         raise HTTPException(
             status_code=403,
             detail=f"Insufficient permissions for streams: {', '.join(denied)}",
+        )
+
+    from core.event_scope import any_workspace_scoped
+
+    if (body.delivery.value == "webhook" and any_workspace_scoped(body.streams)
+            and not user.is_super_admin):
+        # A webhook is sent with nobody present, so the owner's Workspace
+        # membership cannot be checked when it fires (CAT-396).
+        raise HTTPException(
+            status_code=400,
+            detail="Webhooks are not available on Workspace-scoped streams "
+                   "(events:serving, events:compute, events:all). Use "
+                   "delivery=consumer_group and poll.",
         )
 
     if body.delivery.value == "webhook" and not body.webhook_url:
@@ -380,6 +423,17 @@ def _resolve_owned_group(stream: str, group: str, request: Request):
         )
     if sub.user_id != user.id and not user.is_super_admin:
         raise HTTPException(status_code=403, detail="Not the owner of this consumer group")
+    from core.event_scope import is_workspace_scoped
+
+    if sub.user_id != user.id and is_workspace_scoped(stream):
+        # What a group on these streams delivers depends on its owner's
+        # Workspaces, which only the owner's own credential can establish.
+        # Nobody reads or acknowledges on the owner's behalf (CAT-396).
+        raise HTTPException(
+            status_code=403,
+            detail="Only the owner can read or acknowledge a consumer group on a "
+                   "Workspace-scoped stream",
+        )
     return sub
 
 
@@ -411,18 +465,25 @@ def read_group(
         )
 
     sub = _resolve_owned_group(stream_name, group, request)
+    scope = _reader_scope(request, _get_user(request), [stream_name])
 
     hub = get_event_hub()
     if hub is None:
         raise HTTPException(status_code=503, detail="Event Hub unavailable")
 
     from core.event_filters import matches_subject_filters
+    from core.event_scope import entry_visible
 
     entries = hub.subscribe(stream_name, group, consumer, count=count)
 
     events = []
     filtered_acks: list[str] = []
     for entry_id, fields in entries:
+        if not entry_visible(stream_name, fields, scope):
+            # Another Workspace's event (CAT-396): acknowledged on the
+            # owner's behalf, so it is neither delivered nor left pending.
+            filtered_acks.append(entry_id)
+            continue
         try:
             envelope = EventEnvelope.from_stream_dict(fields)
         except Exception:
@@ -495,6 +556,32 @@ def ack_group(
 # ============================================================================
 
 
+def _sse_frame(message: Any, scope: Any, type_filter: Optional[set[str]]) -> Optional[str]:
+    """The SSE frame for one pub/sub message, or None when it is not sent.
+
+    The payload has the stream entry's fields, so the Workspace rule reads it
+    as it reads an entry (CAT-396). Anything that does not parse is dropped.
+    """
+    from core.event_scope import entry_visible
+
+    if not message or message.get("type") != "message":
+        return None
+    try:
+        data = json.loads(message["data"])
+        channel = message.get("channel") or ""
+        if isinstance(channel, bytes):
+            channel = channel.decode("utf-8", "replace")
+        if not isinstance(data, dict) or not entry_visible(
+                channel.removeprefix("pubsub:"), data, scope):
+            return None
+        evt_type = data.get("event_type", "")
+        if type_filter and evt_type not in type_filter:
+            return None
+        return f"event: {evt_type}\ndata: {json.dumps(data)}\n\n"
+    except Exception:
+        return None
+
+
 @router.get("/sse")
 async def event_hub_sse(
     request: Request,
@@ -521,6 +608,7 @@ async def event_hub_sse(
     accessible = filter_accessible_streams(stream_list, user, STREAM_READ_ACCESS)
     if not accessible:
         raise HTTPException(status_code=403, detail="No accessible streams")
+    scope = _reader_scope(request, user, accessible)
 
     hub = get_event_hub()
     if hub is None:
@@ -560,15 +648,9 @@ async def event_hub_sse(
                 except Exception:
                     message = None
 
-                if message and message["type"] == "message":
-                    try:
-                        data = json.loads(message["data"])
-                        evt_type = data.get("event_type", "")
-                        if type_filter and evt_type not in type_filter:
-                            continue
-                        yield f"event: {evt_type}\ndata: {json.dumps(data)}\n\n"
-                    except Exception:
-                        continue
+                frame = _sse_frame(message, scope, type_filter)
+                if frame is not None:
+                    yield frame
 
                 keepalive_counter += 1
                 if keepalive_counter >= 15:

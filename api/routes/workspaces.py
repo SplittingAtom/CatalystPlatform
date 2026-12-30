@@ -723,7 +723,7 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
         # spawned → started → completed/failed/timeout (NOT created/…), and it
         # carries the Reaction passthrough ids. No legacy dual-emit.
         publish_runtime_event(
-            "spawned", workspace.slug, workspace.id,
+            "spawned", workspace.slug, workspace.id, runtime=workspace,
             runtime_type=workspace.type,
             user_id=str(user.id), user_email=getattr(user, "email", "") or "",
             data={
@@ -735,7 +735,7 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
         )
     else:
         publish_runtime_event(
-            "created", workspace.slug, workspace.id,
+            "created", workspace.slug, workspace.id, runtime=workspace,
             runtime_type=workspace.type, legacy_event="workspace.created",
             user_id=str(user.id), user_email=getattr(user, "email", "") or "",
             data={"runtime_id": str(workspace.runtime_id)},
@@ -916,7 +916,7 @@ async def start_workspace(
         raise HTTPException(status_code=500, detail=f"Start failed: {e}") from e
     record_action("start", success=True)
     publish_runtime_event(
-        "woken", refreshed.slug, refreshed.id,
+        "woken", refreshed.slug, refreshed.id, runtime=refreshed,
         runtime_type=refreshed.type, legacy_event="workspace.started",
         user_id=str(user.id), user_email=getattr(user, "email", "") or "",
     )
@@ -945,7 +945,7 @@ async def stop_workspace(
         raise HTTPException(status_code=500, detail=f"Stop failed: {e}") from e
     record_action("stop", success=True)
     publish_runtime_event(
-        "hibernated", workspace.slug, workspace.id,
+        "hibernated", workspace.slug, workspace.id, runtime=workspace,
         runtime_type=workspace.type, legacy_event="workspace.stopped",
         user_id=str(user.id), user_email=getattr(user, "email", "") or "",
     )
@@ -976,7 +976,7 @@ async def delete_workspace(
         raise HTTPException(status_code=500, detail=f"Delete failed: {e}") from e
     record_action("delete", success=True)
     publish_runtime_event(
-        "deleted", workspace.slug, workspace.id,
+        "deleted", workspace.slug, workspace.id, runtime=workspace,
         runtime_type=workspace.type, legacy_event="workspace.deleted",
         user_id=str(user.id), user_email=getattr(user, "email", "") or "",
     )

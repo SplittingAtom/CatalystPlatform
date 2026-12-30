@@ -1896,7 +1896,7 @@ class WorkspaceProvisioner:
         if duration_seconds is not None:
             data["duration_seconds"] = round(duration_seconds, 3)
         publish_runtime_event(
-            verb, ws.slug, str(ws.id), runtime_type="agent",
+            verb, ws.slug, str(ws.id), runtime=ws, runtime_type="agent",
             user_id=str(ws.owner_id), data=data)
 
     async def finalize_agent_run(
@@ -2103,6 +2103,9 @@ class WorkspaceProvisioner:
                         ),
                     )
                     self._repo.set_provision_phase(workspace_id, None)
+                    self._emit_application_transition(
+                        workspace, WorkspaceStatus.ERROR,
+                        "Workload not found in cluster after provisioning")
                     return self._repo.get_workspace(workspace_id) or workspace
                 return workspace
             # Deployment missing but row thinks we're active — flip to stopped.
@@ -2146,6 +2149,8 @@ class WorkspaceProvisioner:
                     status_message=f"Workspace container crashed: {crash}",
                 )
                 self._repo.set_provision_phase(workspace_id, None)
+                self._emit_application_transition(
+                    workspace, WorkspaceStatus.ERROR, f"The container crashed: {crash}")
                 refreshed = self._repo.get_workspace(workspace_id)
                 return refreshed or workspace
 
@@ -2158,6 +2163,7 @@ class WorkspaceProvisioner:
                 ready_at_now=True,
             )
             self._repo.set_provision_phase(workspace_id, None)
+            self._emit_application_transition(workspace, WorkspaceStatus.READY)
             # Sync the owner's SSH keys into the pod. Covers first provision,
             # resume, and crash-recovery back to READY; also re-fixes home-dir
             # perms if fsGroup re-applied group-write on pod start. Fail-soft:
@@ -2173,7 +2179,7 @@ class WorkspaceProvisioner:
             try:
                 from core import event_publishers
                 event_publishers.publish_runtime_event(
-                    "ready", workspace.slug, workspace.id,
+                    "ready", workspace.slug, workspace.id, runtime=workspace,
                     runtime_type=getattr(workspace, "type", "development"),
                 )
             except Exception:
@@ -2237,6 +2243,7 @@ class WorkspaceProvisioner:
                     status_message=message,
                 )
                 self._repo.set_provision_phase(workspace_id, None)
+                self._emit_application_transition(workspace, WorkspaceStatus.ERROR, message)
             elif stall and stall != workspace.status_message:
                 self._repo.update_workspace_status(
                     workspace_id, workspace.status, status_message=stall,
@@ -2244,6 +2251,45 @@ class WorkspaceProvisioner:
 
         refreshed = self._repo.get_workspace(workspace_id)
         return refreshed or workspace
+
+    def _emit_application_transition(
+        self, before: Workspace, status: WorkspaceStatus, reason: str = "",
+    ) -> None:
+        """Publish ``compute.application.*`` for a status change this refresh
+        just wrote (CAT-396). ``before`` is the row as it was.
+
+        * first start reached ready      -> ``deployed`` (kind ``provision``)
+        * never became ready             -> ``failed`` (step ``start``)
+        * was ready, now in error        -> ``unhealthy``
+
+        A resume and a recovery from error publish nothing here:
+        ``compute.runtime.ready`` already reports those. Fail-safe.
+        """
+        try:
+            if str(getattr(before.type, "value", before.type)) != "application":
+                return
+            first_start = before.status in (
+                WorkspaceStatus.PENDING, WorkspaceStatus.PROVISIONING)
+            if status == WorkspaceStatus.READY:
+                if not first_start:
+                    return
+                verb, data = "deployed", {"kind": "provision"}
+            elif status == WorkspaceStatus.ERROR:
+                if before.status == WorkspaceStatus.READY:
+                    verb, data = "unhealthy", {"reason": reason}
+                elif first_start or before.status == WorkspaceStatus.STARTING:
+                    verb, data = "failed", {
+                        "kind": "provision" if first_start else "start",
+                        "step": "start", "reason": reason}
+                else:
+                    return
+            else:
+                return
+            from core import event_publishers
+            event_publishers.publish_application_event(verb, before, data=data)
+        except Exception:
+            logger.debug("application event publish failed for %s",
+                         getattr(before, "slug", "?"), exc_info=True)
 
     async def runtime_health(self, namespace: str, slug: str) -> dict:
         """Structured health for a Runtime (v1.3 D10): readiness, restart count,

@@ -88,6 +88,44 @@ class ReactionDispatcher:
         self._consumer = consumer_name or f"{socket.gethostname()}-{os.getpid()}"
         self._stop = asyncio.Event()
         self._cycles = 0
+        # owner id -> (monotonic time, ReaderScope or None); see _owner_may_see.
+        self._owner_scopes: dict = {}
+
+    async def _owner_may_see(self, reaction: Reaction, stream: str, fields: dict) -> bool:
+        """Whether the Reaction's owner may receive this entry (CAT-396).
+
+        Entries of the Foundry streams belong to one Workspace. A Reaction
+        puts event content into its owner's agent, so it gets only what the
+        owner could read: checked against the owner's current account and
+        Workspaces, reused for 30 seconds. Any failure means no.
+        """
+        from core.event_scope import (
+            SCOPE_CACHE_SECONDS, ReaderScope, entry_visible, is_workspace_scoped,
+        )
+        if not is_workspace_scoped(stream):
+            return True
+        owner_id = str(reaction.owner_id)
+        now = asyncio.get_running_loop().time()
+        cached = self._owner_scopes.get(owner_id)
+        if cached is None or now - cached[0] >= SCOPE_CACHE_SECONDS:
+            scope = None
+            try:
+                from config.settings import get_app_db_uri
+                from core.auth_repository import AuthRepository
+                from services.compute.workspace_membership import member_workspace_refs
+                owner = await asyncio.to_thread(
+                    AuthRepository(get_app_db_uri()).get_user, reaction.owner_id)
+                if owner is not None and owner.is_active:
+                    if owner.is_super_admin:
+                        scope = ReaderScope(user_id=owner_id, all_workspaces=True)
+                    else:
+                        scope = ReaderScope(user_id=owner_id,
+                                            workspaces=await member_workspace_refs(owner))
+            except Exception as e:
+                logger.warning("reaction owner scope lookup failed: %s", type(e).__name__)
+            cached = (now, scope)
+            self._owner_scopes[owner_id] = cached
+        return entry_visible(stream, fields, cached[1])
 
     def stop(self) -> None:
         self._stop.set()
@@ -150,6 +188,10 @@ class ReactionDispatcher:
 
     async def _process(self, reaction: Reaction, stream: str, group: str,
                        entry_id: str, fields: dict) -> None:
+        if not await self._owner_may_see(reaction, stream, fields):
+            await asyncio.to_thread(self._hub.ack, stream, group, entry_id)
+            return
+
         # Poison-message safety: an unparseable entry is acked, never retried.
         try:
             env = EventEnvelope.from_stream_dict(fields)
@@ -226,7 +268,7 @@ class ReactionDispatcher:
         try:
             from core.event_publishers import publish_runtime_event
             publish_runtime_event(
-                "spawned", ws.slug, str(ws.id), runtime_type="agent",
+                "spawned", ws.slug, str(ws.id), runtime=ws, runtime_type="agent",
                 user_id=str(reaction.owner_id),
                 data={"runtime_id": str(ws.runtime_id),
                       "reaction_id": str(reaction.id),

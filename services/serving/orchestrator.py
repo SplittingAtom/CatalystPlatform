@@ -225,7 +225,7 @@ class DeployOrchestrator:
             publish_serving_event(
                 ("serving.deployment.rolled_back" if action == "rollback"
                  else "serving.deployment.deployed"),
-                deployment_id, event_base, actor_id=actor)
+                deployment_id, event_base, actor_id=actor, deployment=deployment)
         except Exception as e:
             logger.error("deploy %s of %s/%s/%s failed: %s", action,
                          model["workspace"], model["project"], model["slug"], e)
@@ -249,7 +249,7 @@ class DeployOrchestrator:
                 message=str(e), runtime_id=runtime_id)
             publish_serving_event(
                 "serving.deployment.failed", deployment_id,
-                {**event_base, "error": str(e)}, actor_id=actor)
+                {**event_base, "error": str(e)}, actor_id=actor, deployment=deployment)
             return
 
         # Surge complete: the OLD pod stops only after the flip, and so does
