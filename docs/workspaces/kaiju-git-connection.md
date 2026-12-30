@@ -40,49 +40,67 @@ organization.
 One bot account per connected organization. Never reuse a bot for a second organization, and never
 use a person's account or the Foundry service account.
 
-1. Sign in to `git-admin.<domain>` as a Forgejo administrator.
-2. **Site administration → User accounts → Create user account.** Name it for the organization,
-   for example `kaiju-<organization>`. Give it a long random password and an address you control.
-   Leave "administrator" off.
-3. Open the organization → **Teams**. Create a team (for example `kaiju`) with **Write** access to
-   repositories and, if agents may create repositories, "Create repositories" on. Add the bot to it.
-   Do not add the bot to the Owners team.
-4. Confirm the bot is in no other organization (its profile lists them).
+The admin site (`git-admin.<domain>`) signs you in as yourself from your Catalyst session, so nobody
+can sign in there as the bot, or as the server's administrator. The account and its token are made
+with Forgejo's own commands on the control-plane node.
+
+1. Create the organization if it does not exist: a Foundry Workspace is a git organization, and the
+   person who creates it is its owner.
+2. Create the account:
+
+   ```bash
+   sudo kubectl exec -n catalyst deploy/forgejo -c forgejo -- \
+     forgejo admin user create --username kaiju-<organization> \
+     --email kaiju-<organization>@<your-domain> \
+     --random-password --random-password-length 40 \
+     --must-change-password=false --restricted
+   ```
+
+   The printed password is not needed. Without `--must-change-password=false` the bot's API calls are
+   refused. `--restricted` keeps it from seeing anything it was not given.
+3. As an owner of the organization, open `https://git-admin.<domain>/org/<organization>/teams` and
+   create a team `kaiju` with **Write** access to all repositories and, if agents may create
+   repositories, **Create repositories** on. Add the bot to it. Do not add it to **Owners**.
 
 ## Create the token
 
-1. Sign in to `git-admin.<domain>` as the bot.
-2. **Settings → Applications → Generate new token.** Name it with the date. Select exactly:
+Run this in your own terminal: it prints the token.
 
-   | Scope | Why |
-   |---|---|
-   | `read:user` | the bot's own name |
-   | `read:organization` | the organization, its repositories and the bot's role |
-   | `write:organization` | only if agents may create repositories |
-   | `write:repository` | read and push repositories, open pull requests |
-   | `write:issue` | comments on pull requests (issues are switched off on this server) |
+```bash
+sudo kubectl exec -n catalyst deploy/forgejo -c forgejo -- \
+  forgejo admin user generate-access-token --username kaiju-<organization> \
+  --token-name kaiju-<date> --raw \
+  --scopes "read:user,write:organization,write:repository,write:issue"
+```
 
-3. Copy the token once. Do not put it in a ticket, a file in a repository, or a chat. Paste it
-   straight into Kaiju.
+| Scope | Why |
+|---|---|
+| `read:user` | the bot's own name |
+| `write:organization` | the organization and the bot's role, and creating repositories; use `read:organization` if agents may not create them |
+| `write:repository` | read and push repositories, open pull requests |
+| `write:issue` | comments on pull requests (issues are switched off on this server) |
+
+Do not put the token in a ticket, a file in a repository, or a chat. Paste it straight into Kaiju. A
+token made this way has no expiry date, so Kaiju cannot warn you about it.
 
 ## Connect in Kaiju
 
 In the Kaiju Workspace: **Settings → Git organizations → Connect a git organization**. Host:
 Forgejo, `https://git.<domain>`. Organization: the Foundry organization's name. Access level:
 **Read and write**. Paste the token, press **Test**, then **Connect**. The host must be in the
-Kaiju Site's egress ceiling.
+Kaiju Site's egress ceiling (**Safety → Egress ceiling**), marked internal.
 
 Issues are switched off on Foundry's git server (`DISABLED_REPO_UNITS`), so Kaiju's "create issue"
 tool fails there. Pull requests and their comments work.
 
 ## Rotate or revoke
 
-- **Rotate:** create a new token as above, then in Kaiju open the connection → **Replace
-  credential**. Kaiju tests the new token before it drops the old one. Then delete the old token
-  under the bot's **Settings → Applications**. Rotate at least every 90 days; Kaiju warns from 14
-  days before a token's expiry if the token has one.
-- **Revoke at once:** delete the token in Forgejo (or disable the bot account under Site
-  administration). Git in sandboxes stops on the next request. Then remove the connection in Kaiju.
+- **Rotate** at least every 90 days: create a second token as above, then in Kaiju open the
+  connection → **Replace credential**. Kaiju tests the new token before it drops the old one. Then
+  delete the old token.
+- **Revoke at once:** remove the bot from the `kaiju` team. It then has no access to the
+  organization, whatever tokens exist. Then remove the connection in Kaiju. Deleting a single token
+  takes Forgejo's API with the administrator's credentials; the command line cannot do it.
 - **Leaked token:** revoke at once, then check the organization's recent pushes and new
   repositories in `git-admin`.
 
