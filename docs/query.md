@@ -469,7 +469,7 @@ The DataFusion backend has the following limitations:
 - DML statements (INSERT, UPDATE, DELETE) are blocked
 - Maximum query length: 100KB
 
-## Time Limits and Long-Running Queries (notebooks, workspaces, n8n)
+## Time Limits and Long-Running Queries (notebooks, workspaces)
 
 ### Limits by layer
 

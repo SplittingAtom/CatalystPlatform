@@ -94,10 +94,8 @@ function LakeBrowser() {
 function LakeAccessModal({ workload, onClose }: { workload: Workload; onClose: () => void }) {
   const slug = (workload.container || "").toLowerCase();
   const python = `import catalyst_lake\n\nres = catalyst_lake.sql("""\n  SELECT player_id, SUM(hr) AS hr\n  FROM mlb.lahman.batting\n  GROUP BY player_id ORDER BY hr DESC LIMIT 10\n""")\nprint(res["data"])  # or catalyst_lake.df(...) with pandas`;
-  const n8n = `HTTP Request node:\n  URL:    {{ $env.CATALYST_API_URL }}/query/sql\n  Header: X-API-Key = {{ $env.CATALYST_API_KEY }}\n  Body:   {"sql": "SELECT ... FROM catalog.namespace.table"}\n(or pick the preloaded "Catalyst API" credential)`;
   const shell = `curl -s -X POST "$CATALYST_API_URL/query/sql" \\\n  -H "X-API-Key: $CATALYST_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"sql": "SELECT 1"}'`;
-  const snippet = slug.includes("n8n") ? n8n
-    : (slug.includes("jupyter") || slug.includes("marimo")) ? python : shell;
+  const snippet = (slug.includes("jupyter") || slug.includes("marimo")) ? python : shell;
   const copy = () => { navigator.clipboard?.writeText(snippet); };
   return (
     <Modal onClose={onClose} className="max-w-xl">

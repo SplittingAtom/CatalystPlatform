@@ -111,7 +111,7 @@ EXPOSE 8888 22
 $BUILTIN_JUPYTERLAB$
 WHERE slug = 'jupyterlab' AND dockerfile IS NULL;
 
--- Note: other builtin Dockerfiles (code-server, marimo, langflow, claude-code)
+-- Note: other builtin Dockerfiles (code-server, marimo)
 -- are seeded by the bootstrap import script rather than inline here, because
 -- the docker/compute-runtimes/*/Dockerfile sources may exceed what's
 -- convenient to embed in SQL. If the dockerfile column is NULL for a

@@ -79,7 +79,10 @@ async def list_containers(
 
     Disabled Containers are hidden here — this list feeds provisioning
     pickers; the admin surface (/compute/runtimes) still returns them.
+    Retired Containers (CAT-403) are hidden by slug whatever their status.
     """
+    from core.compute.retired import is_retired_container
+
     runtimes = get_repository().list_runtimes()
     return [
         {
@@ -90,6 +93,7 @@ async def list_containers(
         }
         for r in runtimes
         if getattr(r.status, "value", r.status) != "disabled"
+        and not is_retired_container(r.slug)
     ]
 
 

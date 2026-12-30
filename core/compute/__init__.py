@@ -2,7 +2,7 @@
 
 Ports CribPOC (https://github.com/cpv0310/CribPOC) into Catalyst:
 on-demand Kubernetes-backed developer workspaces (Jupyter, code-server,
-Marimo, Langflow, custom runtimes) with package bundles, git repos,
+Marimo, custom runtimes) with package bundles, git repos,
 templates, and Kaniko-built images.
 
 State is normalized into the Supabase App DB (see

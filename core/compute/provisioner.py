@@ -45,6 +45,7 @@ from core.compute.k8s_client import (
 from core.compute.lake_declaration import DEPLOY_KEY_CONTAINERS, declared_lake_tables
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import ComputeRepository
+from core.compute.retired import refuse_if_retired
 from core.compute.ssh_keys import build_authorized_keys
 from models.compute import (
     PackageRequirement,
@@ -85,7 +86,7 @@ _RUNTIMES_SUPPORTING_URL_TOKEN = {"jupyterlab"}
 
 # Writes ~/.ssh/authorized_keys for the uid-1000 user from a base64 payload
 # in $1. Runs via pod-exec (as root — the runtime entrypoint drops privileges
-# for the app only). POSIX sh: must run on busybox ash (n8n is Alpine).
+# for the app only). POSIX sh: must run on busybox ash (Alpine-based images).
 # The home dir lives on the PVC, so the file survives restarts and resumes.
 _SSH_KEY_SYNC_SCRIPT = r"""set -e
 U=$(awk -F: '$3==1000{print $1; exit}' /etc/passwd)
@@ -107,7 +108,7 @@ echo ok
 """
 
 # Where a headless batch Agent Runtime's prompt is mounted (ConfigMap volume),
-# read by the opencode agent-run entrypoint via CATALYST_AGENT_PROMPT_FILE.
+# read by the agent image's entrypoint via CATALYST_AGENT_PROMPT_FILE.
 _AGENT_PROMPT_DIR = "/opt/agent"
 _AGENT_PROMPT_PATH = f"{_AGENT_PROMPT_DIR}/prompt.txt"
 
@@ -701,7 +702,7 @@ class WorkspaceProvisioner:
 
     def _model_env(self, model_key: str) -> dict[str, str]:
         """The five env vars that give a container zero-setup model access.
-        OpenAI + Anthropic SDKs and Claude Code all read these directly."""
+        The OpenAI and Anthropic SDKs read these directly."""
         if not model_key:
             return {}
         gw = self._settings.models_gateway_url.rstrip("/")
@@ -714,7 +715,7 @@ class WorkspaceProvisioner:
         }
 
     def _agent_env(self) -> dict[str, str]:
-        """API-awareness endpoints for agent runtimes (opencode).
+        """API-awareness endpoints for agent runtimes.
 
         The MCP server (platform, mounted at /mcp on the API) and the Foundry
         compute service, so a lake-aware agent can attach the governed MCP
@@ -822,6 +823,9 @@ class WorkspaceProvisioner:
         runtime = self._repo.get_runtime(runtime_id)
         if runtime is None:
             raise ValueError(f"Runtime {runtime_id} not found")
+        # Retired Containers (CAT-403) are refused by slug, whatever the row's
+        # status says, with a message that explains why.
+        refuse_if_retired(runtime.slug)
         if runtime.status.value != "ready":
             raise ValueError(f"Runtime {runtime.name} is not ready (status={runtime.status.value})")
 
@@ -839,7 +843,7 @@ class WorkspaceProvisioner:
         # ── Application process model (D5) + subdomain (D7) ─────────────────
         # Precedence for command/port/health: repo-root foundry.yaml is
         # AUTHORITATIVE, then the panel, then the Container default. For
-        # third-party apps (e.g. n8n) all three are absent and the image
+        # third-party apps all three are absent and the image
         # entrypoint runs on the Container's app_port.
         eff_subdomain: Optional[str] = None
         eff_app_command = app_command
@@ -1024,9 +1028,8 @@ class WorkspaceProvisioner:
         init_containers: list[InitContainerSpec] = []
         extra_volumes: list[tuple[str, dict]] = []
         env_vars: dict[str, str] = {"WORKSPACE_SLUG": slug}
-        # Runtime self-context. CATALYST_RUNTIME lets a shared image (e.g. the
-        # one opencode image backing both opencode-web and opencode-tui) pick
-        # its entrypoint mode; CATALYST_EDITOR_PORT is the port the app must
+        # Runtime self-context. CATALYST_RUNTIME lets one image that backs
+        # several Containers pick its entrypoint mode; CATALYST_EDITOR_PORT is the port the app must
         # bind (the readiness probe gates on it) — the web serve command reads
         # it directly. Generic + harmless to runtimes that ignore them.
         env_vars["CATALYST_RUNTIME"] = cfg.runtime_slug
@@ -1552,6 +1555,8 @@ class WorkspaceProvisioner:
 
         # Resolve the workspace's current runtime/package/repo configs.
         runtime = self._repo.get_runtime(workspace.runtime_id)
+        if runtime is not None:
+            refuse_if_retired(runtime.slug)
         if runtime is None or runtime.status.value != "ready":
             raise ValueError("Workspace runtime is no longer available")
 

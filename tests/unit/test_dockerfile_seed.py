@@ -64,7 +64,7 @@ class _FakeRepo:
 def runtimes_dir(tmp_path: Path) -> Path:
     for name, content in {
         "jupyterlab": "FROM python:3.12-slim\nRUN pip install jupyterlab\n",
-        "opencode": "FROM node:22\nRUN npm i -g opencode\n",
+        "mlserver": "FROM python:3.11-slim\nRUN pip install mlserver\n",
     }.items():
         d = tmp_path / name
         d.mkdir()
@@ -79,15 +79,23 @@ def test_seeds_builtin_from_matching_dir(runtimes_dir):
     assert "jupyterlab" in repo.updates["jupyterlab"]
 
 
-def test_opencode_slugs_map_to_shared_dir(runtimes_dir):
+def test_slug_maps_to_differently_named_dir(runtimes_dir):
+    repo = _FakeRepo([_runtime("catalyst-mlserver", ComputeRuntimeSourceType.BUILTIN)])
+    counts = seed_builtin_dockerfiles(repo, runtimes_dir)
+    assert counts["seeded"] == 1
+    assert repo.updates["catalyst-mlserver"].startswith("FROM python:3.11-slim")
+
+
+def test_retired_builtin_rows_are_skipped_quietly(runtimes_dir):
+    """A database from before CAT-403 may still hold these rows; they ship no
+    Dockerfile and must not be reported as missing."""
     repo = _FakeRepo([
-        _runtime("opencode-agent", ComputeRuntimeSourceType.BUILTIN),
+        _runtime("n8n", ComputeRuntimeSourceType.BUILTIN),
         _runtime("opencode-web", ComputeRuntimeSourceType.BUILTIN),
     ])
     counts = seed_builtin_dockerfiles(repo, runtimes_dir)
-    assert counts["seeded"] == 2
-    assert repo.updates["opencode-agent"].startswith("FROM node:22")
-    assert repo.updates["opencode-web"].startswith("FROM node:22")
+    assert counts == {"seeded": 0, "skipped": 2, "missing": 0, "imported_backfilled": 0}
+    assert repo.updates == {}
 
 
 def test_existing_dockerfile_never_overwritten(runtimes_dir):
@@ -101,7 +109,7 @@ def test_existing_dockerfile_never_overwritten(runtimes_dir):
 
 
 def test_missing_source_file_is_nonfatal(runtimes_dir):
-    repo = _FakeRepo([_runtime("langflow", ComputeRuntimeSourceType.BUILTIN)])
+    repo = _FakeRepo([_runtime("no-such-image", ComputeRuntimeSourceType.BUILTIN)])
     counts = seed_builtin_dockerfiles(repo, runtimes_dir)
     assert counts["seeded"] == 0
     assert counts["missing"] == 1
@@ -123,11 +131,10 @@ def test_imported_backfilled_from_source_image(runtimes_dir):
 
 def test_all_live_builtin_slugs_have_shipped_dockerfiles():
     """Every builtin slug seeded in the DB must resolve to a real file in
-    docker/compute-runtimes/ (via SLUG_TO_DIR for the opencode family)."""
+    docker/compute-runtimes/ (via SLUG_TO_DIR where the names differ)."""
     live_slugs = [
-        "claude-code", "code-server", "foundry-agent", "jupyterlab",
-        "langflow", "marimo", "n8n",
-        "opencode-agent", "opencode-tui", "opencode-web",
+        "code-server", "foundry-agent", "jupyterlab", "marimo",
+        "python-app", "node-app", "catalyst-mlserver",
         "catalyst-agent-pi",
     ]
     for slug in live_slugs:

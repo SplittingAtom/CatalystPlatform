@@ -75,7 +75,7 @@ class RuntimeType(str, Enum):
     each Runtime (instance) carries an immutable ``type``. Four types are
     live: ``development`` (v1), ``application`` (v1.3), ``agent`` (v1.4 as a
     persistent protocol server; spec 0caa3c5e P1 additionally makes ``agent``
-    provisionable as a headless opencode run-to-completion substrate — spawned
+    provisionable as a headless run-to-completion substrate — spawned
     with a prompt), and ``model`` (spec fb278c86 — one MLServer pod per Model
     Deployment, headless, sealed to router-only ingress). Provisioning an
     unsupported type is a clean 4xx, never a 500.
@@ -360,7 +360,7 @@ class WorkspaceCreate(BaseModel):
 
     # Headless Agent Runtime inputs (spec 0caa3c5e P1). Supplying ``agent_prompt``
     # on a ``type: agent`` create makes the Runtime run-to-completion (batch):
-    # opencode runs the prompt non-interactively, then the Runtime terminates.
+    # the agent image runs the prompt non-interactively, then the Runtime terminates.
     # ``reaction_id`` / ``correlation_id`` are passthrough (null for manual
     # Phase-1 spawns; the Phase-2 dispatcher populates them). Ignored for
     # non-agent Runtimes.

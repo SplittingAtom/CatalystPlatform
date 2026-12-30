@@ -1,5 +1,9 @@
 # Building Event-Driven Agents — A Developer's Guide
 
+> **2026-12-30 (CAT-403):** the opencode image and its `opencode-agent` Container were removed from
+> Foundry; agents run in Kaiju. A Reaction whose runtime is `opencode-agent` no longer dispatches.
+> Reactions themselves are retired by CAT-401; this page is kept until then.
+
 **Audience:** developers building agents and applications on Catalyst's event
 platform. This is the **hands-on cookbook** — it takes you from zero to a working
 Reaction, then to an agent that *acts*, then to a multi-hop cascade. Every recipe

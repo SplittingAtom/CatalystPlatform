@@ -180,7 +180,7 @@ class ComputeSettings:
     # token must never travel to a foreign host (security review 2026-11-07).
     forgejo_public_host: str
 
-    # Agent runtimes (opencode) — API awareness endpoints injected at spin-up.
+    # Agent runtimes — API awareness endpoints injected at spin-up.
     # mcp_url: the platform MCP server (mounted at /mcp on the API). Empty =>
     # derive as ``{api_internal_url}/mcp``. foundry_api_url: the Foundry
     # compute service, injected READ-ONLY for agent self-context.

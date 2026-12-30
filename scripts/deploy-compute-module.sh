@@ -108,7 +108,7 @@ phase_build() {
 # 4. Build + push built-in workspace runtime images
 # -------------------------------------------------------------------------
 
-RUNTIMES=(jupyterlab code-server marimo langflow claude-code)
+RUNTIMES=(jupyterlab code-server marimo)
 
 for r in "${RUNTIMES[@]}"; do
   echo ""
@@ -200,8 +200,7 @@ Next steps:
        curl -s http://localhost:30500/v2/_catalog | jq
 
      Expected: workspace-jupyterlab, workspace-code-server,
-               workspace-marimo, workspace-langflow,
-               workspace-claude-code (and catalyst/api, catalyst/ui).
+               workspace-marimo (and catalyst/api, catalyst/ui).
 
   4. Tail the API logs for reconciler startup:
 

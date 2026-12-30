@@ -19,7 +19,7 @@ export const HOWTOS: HowTo[] = [
 
 1. Open your Project page (Workspaces → workspace → project).
 2. In the provisioning panel choose:
-   - **Container** — JupyterLab, code-server, Marimo, Langflow, n8n, or Claude Code (the dot shows runtime readiness)
+   - **Container** — JupyterLab, code-server or Marimo (the dot shows runtime readiness)
    - **CPU / RAM** — 0.5–8 vCPU, 1–16 GiB (workspace quota applies)
    - **Packages** — optional bundle to pip-install at start
    - **Volume** — persistent disk in GiB
@@ -165,8 +165,8 @@ section shows which source is in effect.
 
 ## Container image
 
-Deploy a Container that already serves the app (a third-party image like
-n8n, or one you built — see
+Deploy a Container that already serves the app (a third-party image, or
+one you built — see
 [Create a Foundry Container](/docs/create-a-container)). The Container must
 be marked as supporting the Application type; its app port is used unless
 overridden by \`foundry.yaml\`.
@@ -551,22 +551,9 @@ ssh refuses.`,
 
 **Visibility:** members see every Runtime in a shared project, labeled with its owner. Only the owner gets lifecycle buttons.
 
-**Share a running app:** the owner clicks the share icon on a ready Runtime — a tokened link is copied; anyone with it can open the served app (JupyterLab, n8n editor, etc.).
+**Share a running app:** the owner clicks the share icon on a ready Runtime — a tokened link is copied; anyone with it can open the served app (JupyterLab, code-server, etc.).
 
 **Rename/delete:** project rename & delete live on the Project page header; workspace delete (with cascade confirmation) is in workspace Settings.`,
-  },
-  {
-    slug: "n8n-automations",
-    title: "Build n8n automations on Catalyst",
-    body: `# Build n8n automations on Catalyst
-
-The n8n runtime is pre-wired for the lake:
-
-- HTTP Request nodes can use \`{{ $env.CATALYST_API_URL }}\` and \`{{ $env.CATALYST_API_KEY }}\` directly.
-- A **Catalyst API** Header-Auth credential is imported at start.
-- Every \`workflows/*.json\` in the project repo is **auto-imported** when the container starts — keep workflows in git (an \`id\` is derived from the filename if missing).
-
-Flow: provision an n8n container → open it → your repo workflows are already listed → run or extend them → export changed workflows back into \`workflows/\` and commit (Storage → Commit & push works too).`,
   },
   {
     slug: "for-agents",

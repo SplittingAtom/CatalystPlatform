@@ -1,4 +1,4 @@
-# Allows the Foundry portal to embed instance UIs (JupyterLab, n8n,
+# Allows the Foundry portal to embed instance UIs (JupyterLab,
 # code-server, ...) in its wrapper page iframe. Runtimes ship frame-blocking
 # headers (Jupyter: CSP frame-ancestors 'self'); this middleware — applied to
 # every per-instance workspace Ingress by the provisioner — replaces them

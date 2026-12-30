@@ -11,7 +11,7 @@ ingress endpoint answers with an HTTP response served by the runtime itself
 (any code except Traefik's 404 fallback / 502 / 503).
 
 Usage (on compute1):
-  python3 harness.py --runtimes jupyterlab,claude-code,code-server,opencode-tui,opencode-web \
+  python3 harness.py --runtimes jupyterlab,code-server,marimo \
       --attempts 20 --concurrency 1 --deadline 300 --out /tmp/bench-results
 Env: CATALYST_EMAIL, CATALYST_PASSWORD (login), COMPUTE_URL (default cluster svc).
 """

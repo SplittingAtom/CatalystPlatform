@@ -28,8 +28,8 @@ a file browser with per-file commit info, and the provisioning panel.
 
 In the Project page's provisioning panel pick:
 
-- **Container** — the runtime: JupyterLab, code-server (VS Code), Marimo,
-  Langflow, n8n, or Claude Code. A readiness dot shows each runtime's state.
+- **Container** — the runtime: JupyterLab, code-server (VS Code) or Marimo.
+  A readiness dot shows each runtime's state.
 - **CPU / RAM** — 0.5–8 vCPU, 1–16 GiB (a workspace quota applies).
 - **Packages** — optionally a package bundle to pip-install at start
   (create bundles on the top-level **Packages** page, including by dropping
@@ -93,4 +93,4 @@ table browser).
 The `showcase` workspace holds working examples: `getting-started` (this
 tour), `pkg-demo` (package bundle + lake query), `data-eng` (ETL scaffold),
 `checkpoint-flow` (commit-and-push), plus per-runtime demos in
-`catalyst-demos` (JupyterLab, Marimo, and n8n against real lake tables).
+`catalyst-demos` (JupyterLab and Marimo against real lake tables).

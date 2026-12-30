@@ -856,7 +856,7 @@ class K8sClient:
             image=spec.runtime_image,
             # Application process model (D5): an explicit app_command (from
             # foundry.yaml or the panel) overrides the image entrypoint. Third-
-            # party apps (e.g. n8n) leave it None and run the image default.
+            # party apps leave it None and run the image default.
             command=(["sh", "-c", spec.app_command] if spec.app_command else None),
             # Always re-pull so a Kaniko rebuild pushing a new image
             # under the same tag (e.g. ``:v2``) actually reaches the node.
