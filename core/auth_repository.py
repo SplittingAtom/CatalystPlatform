@@ -1465,7 +1465,7 @@ class AuthRepository(BaseRepository):
         if not account.is_active:
             return None
 
-        if account.expires_at and account.expires_at < datetime.utcnow():
+        if account.expires_at and account.expires_at <= datetime.now(timezone.utc):
             return None
 
         # Update last used
@@ -1489,7 +1489,7 @@ class AuthRepository(BaseRepository):
             return None
         if key_prefix is not None and account.key_prefix != key_prefix:
             return None
-        if account.expires_at and account.expires_at < datetime.utcnow():
+        if account.expires_at and account.expires_at <= datetime.now(timezone.utc):
             return None
         self.update_service_account_last_used(account.id)
         return self._service_account_to_current_user(account)
