@@ -141,6 +141,7 @@ class FakePod:
         self.deploy_pod = None
         self.calls: list[str] = []
         self.scripts: list[tuple[str, str]] = []
+        self.stdin: dict[str, str | None] = {}
         self.restart_stamp: str | None = None
         self.restart_mock = AsyncMock()
         self.gate: asyncio.Event | None = None
@@ -148,25 +149,26 @@ class FakePod:
 
     @staticmethod
     def _step(script: str) -> str:
-        if "git fetch" in script:
+        if "echo TARGET:" in script:
             return "fetch"
         if "pip install" in script:
             return "install"
         return "checkout"
 
-    async def exec_in_workspace(self, namespace, slug, command, container="workspace"):
+    async def exec_in_workspace(self, namespace, slug, command, container="workspace", stdin=None):
         if not self.running:
             raise RuntimeError("Workspace pod is not running")
         if self.replicas == 0 or not (self.status and self.status.state.running):
             raise ConnectionError("container not found")
-        return await self._run(command)
+        return await self._run(command, stdin)
 
-    async def exec_in_deploy_pod(self, namespace, slug, command):
+    async def exec_in_deploy_pod(self, namespace, slug, command, stdin=None):
         assert self.deploy_pod and self.replicas == 0, "the volume is not the deploy pod's"
-        return await self._run(command)
+        return await self._run(command, stdin)
 
-    async def _run(self, command):
+    async def _run(self, command, stdin=None):
         step = self._step(command[-1])
+        self.stdin[step] = stdin
         self.calls.append(step)
         self.scripts.append((step, command[-1]))
         if step == "fetch" and self.gate is not None:

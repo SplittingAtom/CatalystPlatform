@@ -71,7 +71,7 @@ failed deploy.
 
 | Step | What happens | If it fails |
 |---|---|---|
-| `fetch` | `git fetch`, and the ref is resolved to a commit. A branch resolves to its tip on the remote. | Nothing changed. The previous version keeps serving. |
+| `fetch` | `git fetch`, and the ref is resolved to a commit. A branch resolves to its tip on the remote. A rollback fetches nothing. | Nothing changed. The previous version keeps serving. |
 | `install` | That commit's `requirements.txt` is read out of git and installed. Skipped when the commit has none. | Nothing was checked out and the pod was not restarted. The previous version keeps serving, and still does after a later restart. `log_tail` holds pip's last lines. |
 | `checkout` | The working copy switches to the ref; the deploy is added to the history. | The working copy is unchanged. The previous version keeps serving. |
 | `restart` | The pod is rolled. | The new commit is checked out but the old pod keeps serving. Deploy again. |
@@ -96,6 +96,29 @@ Limits to know:
 - A failed start is reported, not undone. Roll back to restore the previous
   version.
 
+## The Git credential of a deploy
+
+Compute reads the project as the person deploying (CAT-417). For each fetch it
+mints a `read:repository` token of theirs in Forgejo (`catalyst-deploy-…`) and
+deletes it as soon as the fetch ends, also when that fails.
+
+- The token goes to the container over the exec's stdin and to git through a
+  credential helper. It is in no file, on no command line, and in no log, event
+  or deploy record. For the seconds the fetch takes, code running in the
+  container could read it from git's environment.
+- It is sent only to the project's repository as the Runtime's row names it,
+  whatever the clone's remote says.
+- After a successful fetch the clone's remote loses the credential the
+  application was made with. A new application's clone never gets one. To run
+  `git push` or `git pull` by hand inside an application, give git a token of
+  your own; the portal's Commit brings its own.
+- A rollback uses no token: the commit it goes back to is already there.
+- When no token can be minted (Forgejo's admin credentials are not set for
+  compute), the owner's deploy uses what the clone holds, as before CAT-417. A
+  super-admin's deploy of somebody else's application then fails.
+- If compute is killed during a fetch, or Forgejo refuses the deletion, the
+  token stays until the next one is minted for that person after a day.
+
 ## An application that does not stay up
 
 The first three steps run inside the application's own container. When that
@@ -107,7 +130,7 @@ only sleeps (CAT-415). The deploy pod is then deleted and the application
 started as in any deploy. A rollback works the same way.
 
 - The application stays the same Runtime: address, owner, access, volume and
-  the credentials it already holds do not change, and none is minted. The
+  the credentials it runs with do not change, and none is minted anew. The
   deploy pod gets the admin environment variables (for example a package
   index), not the owner's credentials, and receives no traffic.
 - If a step fails, the application is started again as it was.

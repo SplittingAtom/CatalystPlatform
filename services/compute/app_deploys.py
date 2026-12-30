@@ -22,7 +22,10 @@ The first three steps run in the application's own container. An application
 whose container does not stay up (a first start that failed, a crash loop) has
 no container to run them in, so it is taken down and they run in a *deploy pod*
 that has its image and its volume (CAT-415, :func:`_place`). Nothing else about
-the application changes, and no credential is minted.
+the application changes, and none of its credentials is minted anew.
+
+The fetch reads the project with a token of the person deploying, made for it
+and revoked after it (CAT-417, :func:`_fetch`). A rollback fetches nothing.
 """
 
 import asyncio
@@ -32,6 +35,11 @@ import shlex
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import urlsplit
+
+from core.compute.config import get_compute_settings
+from services.compute import push_token
+from services.compute.clone_token import allowed_clone_hosts
 
 logger = logging.getLogger(__name__)
 
@@ -148,10 +156,46 @@ def _recorded_commit(sha: str) -> str:
             "| awk '{l=$0} END {if (NR==1) print l}'")
 
 
-def _fetch_script(ref: str, rollback: bool = False) -> str:
+_FETCH_STORED = "git fetch --all --tags --quiet"
+
+
+def _fetch_with_token(url: str) -> str:
+    """Shell that fetches from ``url`` with the token given on stdin.
+
+    git gets it from a credential helper that prints an environment variable:
+    it is in no file and on no command line. Helpers configured on the volume
+    are left out (one could save it), and so are the volume's hooks. ``url``
+    comes from the row and the helper answers for its host only, because the
+    code on the volume may have changed the remote (CAT-399).
+
+    The remote then loses the credential the clone was made with: nothing uses
+    it any more. A clone of another Git host is fetched as before."""
+    parts = urlsplit(url)
+    helper = ('!f() { test "$1" = get && printf "username=oauth2\\npassword=%s\\n" '
+              '"$FOUNDRY_GIT_TOKEN"; }; f')
+    options = " ".join(f"-c {shlex.quote(o)}" for o in (
+        "credential.helper=", f"credential.{parts.scheme}://{parts.netloc}.helper={helper}",
+        "core.hooksPath=/dev/null"))
+    ours = "|".join(f"*://{h}/*|*://{h}:*" for h in sorted(
+        allowed_clone_hosts() | {parts.hostname}))
+    url = shlex.quote(url)
+    return (
+        "fetch() { "
+        "ORIGIN=$(git config --get remote.origin.url | sed -E 's#^([a-z]+://)[^/@]*@#\\1#'); "
+        f'case "$ORIGIN" in ""|{ours}) ;; *) {_FETCH_STORED}; return;; esac; '
+        f"FOUNDRY_GIT_TOKEN=$FOUNDRY_GIT_TOKEN GIT_TERMINAL_PROMPT=0 git {options} fetch --quiet "
+        f"--tags --no-recurse-submodules {url} '+refs/heads/*:refs/remotes/origin/*' || return 1; "
+        f"git remote set-url origin {url} 2>/dev/null || git remote add origin {url}; }}; fetch")
+
+
+def _fetch_script(ref: str, rollback: bool = False, url: str = "") -> str:
+    """``url``: fetch from there with the token on stdin; without it, as the
+    clone on the volume is set up. A rollback goes back to a commit that was
+    deployed here, so it needs neither."""
     remote = shlex.quote(f"refs/remotes/origin/{ref}^{{commit}}")
     local = shlex.quote(f"{ref}^{{commit}}")
     return (
+        ("IFS= read -r FOUNDRY_GIT_TOKEN; " if url else "") +
         "cd /home/workspace 2>/dev/null || { echo NOWORKDIR; exit 3; }; "
         "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
         "if [ ! -d .git ]; then echo NOGIT; exit 4; fi; "
@@ -160,9 +204,11 @@ def _fetch_script(ref: str, rollback: bool = False) -> str:
         # never is), so the first rollback has somewhere to go (WS abde2124).
         "echo PREV:$(git rev-parse --short HEAD 2>/dev/null); "
         "echo PREVREF:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
-        "git fetch --all --tags --quiet 2>&1 || { echo FETCH_FAIL; exit 5; }; "
-        # A branch deploys its tip on the remote (what checkout + pull lands
-        # on); a tag or sha deploys itself.
+        + ("" if rollback else
+           f"{{ {_fetch_with_token(url) if url else _FETCH_STORED}; }} 2>&1 "
+           "|| { echo FETCH_FAIL; exit 5; }; ")
+        # A branch deploys its tip on the remote (what the checkout lands on);
+        # a tag or sha deploys itself.
         # A rollback goes back to a commit that was recorded here.
         + (f"T=$({_recorded_commit(ref)}); " if rollback else
            f"T=$(git rev-parse -q --verify {remote} 2>/dev/null "
@@ -205,13 +251,16 @@ def _install_script(target: str, deploy_id: str) -> str:
 
 
 def _checkout_script(ref: str) -> str:
-    safe_ref = shlex.quote(ref)
+    safe_ref, remote = shlex.quote(ref), shlex.quote(f"refs/remotes/origin/{ref}")
     return (
         "cd /home/workspace 2>/dev/null || { echo NOWORKDIR; exit 3; }; "
         # `--` keeps git from reading the ref as a path (a path checkout would
         # silently discard working-copy changes instead of switching commits).
         f"git checkout --quiet {safe_ref} -- 2>&1 || {{ echo CHECKOUT_FAIL; exit 5; }}; "
-        "git pull --quiet 2>/dev/null || true; "
+        # A branch moves to the tip that was fetched. No `git pull`: it would
+        # need the credential again.
+        f'if [ "$(git symbolic-ref -q --short HEAD)" = {safe_ref} ]; then '
+        f"git merge --quiet --ff-only {remote} >/dev/null 2>&1 || true; fi; "
         "echo SHA:$(git rev-parse --short HEAD)"
     )
 
@@ -310,8 +359,9 @@ class _InApp:
     def __init__(self, k8s, ws):
         self._k8s, self._ws = k8s, ws
 
-    async def run(self, command: list) -> str:
-        return await self._k8s.exec_in_workspace(self._ws.namespace, self._ws.slug, command)
+    async def run(self, command: list, **stdin) -> str:
+        return await self._k8s.exec_in_workspace(
+            self._ws.namespace, self._ws.slug, command, **stdin)
 
     async def leave(self) -> None:
         pass
@@ -325,8 +375,8 @@ class _InDeployPod:
     def __init__(self, k8s, ws):
         self._k8s, self._at = k8s, (ws.namespace, ws.slug)
 
-    async def run(self, command: list) -> str:
-        return await self._k8s.exec_in_deploy_pod(*self._at, command)
+    async def run(self, command: list, **stdin) -> str:
+        return await self._k8s.exec_in_deploy_pod(*self._at, command, **stdin)
 
     async def _app_gone(self) -> bool:
         return _is_gone(await self._k8s.read_workspace_pod(*self._at))
@@ -404,15 +454,50 @@ async def _place(repo, k8s, ws):
         raise
 
 
-async def _exec(run, script: str, timeout: int, what: str) -> str:
+async def _exec(run, script: str, timeout: int, what: str, **stdin) -> str:
     try:
-        out = await asyncio.wait_for(run(["sh", "-c", script]), timeout)
+        out = await asyncio.wait_for(run(["sh", "-c", script], **stdin), timeout)
     except asyncio.TimeoutError:
         raise DeployFailed(f"{what} took longer than {timeout} seconds and was abandoned")
     except RuntimeError as e:
         # exec_in_workspace: "Workspace pod is not running".
         raise DeployFailed(str(e), http_status=409)
     return (out or "").strip()
+
+
+async def _fetch(place, ws, ref: str, rollback: bool, user: Any) -> str:
+    """Run the fetch script, with a token of ``user``'s that is gone afterwards.
+
+    Without one (minting is not set up, or Forgejo refuses) the owner's deploy
+    uses what the clone holds; anybody else's fails, because that is the
+    owner's credential."""
+    async def run(url: str = "", **stdin) -> str:
+        return await _exec(place.run, _fetch_script(ref, rollback, url), FETCH_TIMEOUT_SECONDS,
+                           "git fetch", **stdin)
+
+    if rollback or user is None or not ws.project_ref:
+        return await run()
+    credential = await push_token.mint_deploy_token(user)
+    if credential is None:
+        if str(user.id) != str(ws.owner_id):
+            raise DeployFailed("no Git access could be issued to you for this project. Nothing "
+                               "was deployed; try again, or ask the owner to deploy")
+        return await run()
+    try:
+        out = await run(f"https://{get_compute_settings().forgejo_public_host}/{ws.project_ref}.git",
+                        stdin=credential.token + "\n")
+        return out.replace(credential.token, "***")
+    finally:
+        await asyncio.shield(_revoke(credential))
+
+
+async def _revoke(credential) -> None:
+    for wait in (0, 1, 3):
+        await asyncio.sleep(wait)
+        if await push_token.revoke_push_token(credential):
+            return
+    logger.warning("the deploy token of %s could not be revoked; the next one made for them "
+                   "removes it once it is a day old", credential.username)
 
 
 async def _watch_start(k8s, health: Callable[[str, str], Awaitable[dict]], ws,
@@ -487,8 +572,10 @@ def _publish_outcome(verb: str, ws, deploy_id, ref: str, note: str, actor_id: st
 async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]], ws,
                          deploy_id, ref: str, note: str = "",
                          rolled: "Optional[asyncio.Future]" = None,
-                         actor_id: str = "system") -> None:
+                         actor_id: str = "system", user: Any = None) -> None:
     """Run one deploy attempt to its end, writing each step to its row.
+
+    ``user`` is the person deploying; the project is read as them.
 
     ``rolled`` (for a caller that waits) resolves with the legacy deploy
     response once the new commit is checked out and the restart requested, or
@@ -516,14 +603,16 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
         async with _place(repo, k8s, ws) as place:
             kept = ("the previous version is still running" if place.up else
                     "the application, which was not running, is as it was before")
-            out = await _exec(place.run, _fetch_script(ref, rollback), FETCH_TIMEOUT_SECONDS,
-                              "git fetch")
+            out = await _fetch(place, ws, ref, rollback, user)
             if "NOGIT" in out or "NOWORKDIR" in out:
                 raise DeployFailed("no git repo in this app", http_status=409)
             target = _marker(out, "TARGET")
             if "FETCH_FAIL" in out:
                 raise DeployFailed("git fetch failed; the project could not be reached from the "
-                                   "application", log_tail=_tail(out))
+                                   "application, or you may not read it", log_tail=_tail(out))
+            if rollback and "NOREF" in out:
+                raise DeployFailed(f"{ref} is no longer in the application's working copy; deploy "
+                                   "a branch or tag that has it", log_tail=_tail(out))
             if "NOREF" in out or not _SHA_RE.fullmatch(target):
                 raise DeployFailed(f"'{ref}' is not a branch, tag or commit in this project",
                                    log_tail=_tail(out))

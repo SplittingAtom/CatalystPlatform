@@ -532,18 +532,14 @@ def test_a_branch_named_like_the_recorded_commit_does_not_redirect_a_rollback(tm
 
 # ── the clone on the volume after a transfer ───────────────────────────────
 
-@pytest.mark.parametrize("token,credential", [("newtoken", "oauth2:newtoken@"), (None, "")])
-def test_the_clone_gets_the_new_owners_credential_or_none(monkeypatch, tmp_path, token, credential):
+def test_the_clone_loses_the_former_owners_credential_and_gets_no_other(tmp_path):
     from core.compute.config import get_compute_settings
     from core.compute.provisioner import WorkspaceProvisioner
 
     repo = MagicMock()
     repo.transferred_to.return_value = "mo@example.com"
-    mint = AsyncMock(return_value=token)
-    monkeypatch.setattr("services.compute.clone_token._mint_for", mint)
     p = WorkspaceProvisioner(repo, MagicMock(), get_compute_settings())
     spec = asyncio.run(p._git_rekey_container(_app(), "application"))
-    mint.assert_awaited_once_with("mo", "mo@example.com")
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     # Where the former owner's code could have pointed it.
@@ -555,7 +551,7 @@ def test_the_clone_gets_the_new_owners_credential_or_none(monkeypatch, tmp_path,
                    env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     config = (tmp_path / ".git/config").read_text()
     host = get_compute_settings().forgejo_public_host
-    assert f"url = https://{credential}{host}/acme/web.git" in config
+    assert f"url = https://{host}/acme/web.git" in config
     assert "oldtoken" not in config and "evil.example" not in config
 
     repo.transferred_to.return_value = None
