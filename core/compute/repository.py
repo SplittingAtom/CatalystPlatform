@@ -1216,6 +1216,15 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
             row = cursor.fetchone()
             return row["email"] if row else None
 
+    def owner_email(self, workspace_id: UUID) -> Optional[str]:
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT u.email FROM compute_workspaces w
+                   JOIN public.users u ON u.id = w.owner_id WHERE w.id = %s""",
+                (str(workspace_id),))
+            row = cursor.fetchone()
+            return row["email"] if row else None
+
     def set_model_runtime_owner(self, runtime_id: Any, owner_id: Any) -> bool:
         """The container of a model deployment follows the deployment's owner.
         Model containers only: they hold no credential of anyone's."""

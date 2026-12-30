@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx
@@ -44,7 +45,8 @@ from core.compute.k8s_client import (
     K8sClient,
     WorkspacePodSpec,
 )
-from core.compute.lake_declaration import DEPLOY_KEY_CONTAINERS, declared_lake_tables
+from core.compute.lake_declaration import (
+    DEPLOY_KEY_CONTAINERS, PUSHES_WITH_CLONE_CREDENTIAL, declared_lake_tables)
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import (
     TRANSFER_MESSAGE,
@@ -1142,6 +1144,7 @@ class WorkspaceProvisioner:
             # Model pods carry the project association for attribution only —
             # they serve a pulled artifact and never need the working copy.
             url = cfg.project_clone_url
+            forget = self._forget_clone_token(cfg)
             if cfg.project_git_token and url.startswith("https://"):
                 url = url.replace(
                     "https://", f"https://oauth2:{cfg.project_git_token}@", 1)
@@ -1150,7 +1153,7 @@ class WorkspaceProvisioner:
             # Guarded on .git absence so resume never re-clones over work.
             clone_cmd = (
                 "if [ ! -d /home/workspace/.git ]; then "
-                f"rm -rf /tmp/repo && git clone {shlex.quote(url)} /tmp/repo && "
+                f"rm -rf /tmp/repo && git clone {shlex.quote(url)} /tmp/repo && {forget}"
                 "cp -a /tmp/repo/. /home/workspace/ && rm -rf /tmp/repo; "
                 "fi; chown -R 1000:1000 /home/workspace || true"
             )
@@ -1174,6 +1177,17 @@ class WorkspaceProvisioner:
             env_from_configmaps=env_from_configmaps or [],
             env_from_secrets=env_from_secrets or [],
         )
+
+    def _forget_clone_token(self, cfg: ResolvedWorkspaceConfig) -> str:
+        """Shell that takes the token out of a new application's clone before it
+        is copied to the volume (CAT-417). A deploy and a Commit bring their own,
+        when the platform can mint them for the clone's Git host."""
+        s, url = self._settings, cfg.project_clone_url or ""
+        if (cfg.runtime_type != "application" or cfg.runtime_slug in PUSHES_WITH_CLONE_CREDENTIAL
+                or not (s.forgejo_admin_token and s.forgejo_admin_user and s.forgejo_admin_password)
+                or urlsplit(url).hostname != s.forgejo_public_host.lower()):
+            return ""
+        return f"git -C /tmp/repo remote set-url origin {shlex.quote(url)} && "
 
     def _app_middleware(self, access_tier: str) -> Optional[str]:
         """Traefik middleware ref for an app's access tier (D9). Public apps use
@@ -1865,26 +1879,17 @@ class WorkspaceProvisioner:
 
     async def _git_rekey_container(self, workspace: Workspace,
                                    wtype: str) -> Optional[InitContainerSpec]:
-        """The clone on the volume keeps the Git credential it was made with.
-        Once an application has changed owner, every start replaces it with a
-        read-only token of the present owner's, or with none when that cannot be minted
-        (deploys then fail at the fetch instead of using the former owner's).
+        """A clone made before CAT-417 keeps the Git credential it was made
+        with. Once an application has changed owner, every start removes it. No
+        other takes its place: a deploy brings a token of its own.
 
         The remote is written from the row, never read from the volume: the
         former owner's code could have pointed it at another host."""
         if wtype != "application" or not workspace.project_ref:
             return None
-        email = self._repo.transferred_to(workspace.id)
-        if not email:
+        if not self._repo.transferred_to(workspace.id):
             return None
-        from core.compute.forgejo_authz import forgejo_username_for
-        from services.compute.clone_token import _mint_for
-
-        username = forgejo_username_for(email)
-        token = await _mint_for(username, email) if username else None
-        credential = f"oauth2:{token}@" if token else ""
-        url = (f"https://{credential}{self._settings.forgejo_public_host}/"
-               f"{workspace.project_ref}.git")
+        url = f"https://{self._settings.forgejo_public_host}/{workspace.project_ref}.git"
         return InitContainerSpec(
             name="rekey-git",
             image="alpine/git:latest",

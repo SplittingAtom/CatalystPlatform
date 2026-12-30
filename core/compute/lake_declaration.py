@@ -20,6 +20,10 @@ _TABLE_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*){2}$")
 # from the lake; their key can only deploy, in their own project.
 DEPLOY_KEY_CONTAINERS = frozenset({"automl-studio"})
 
+# Containers whose program pushes to the project with the credential stored in
+# its clone ("Save to project"), so that one is left in place (CAT-417).
+PUSHES_WITH_CLONE_CREDENTIAL = frozenset({"automl-studio"})
+
 
 def declared_lake_tables(app: dict) -> Optional[tuple[str, ...]]:
     """The tables in the ``app`` mapping of foundry.yaml, or None when it has
