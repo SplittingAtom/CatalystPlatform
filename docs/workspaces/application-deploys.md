@@ -109,9 +109,11 @@ deletes it as soon as the fetch ends, also when that fails.
 - It is sent only to the project's repository as the Runtime's row names it,
   whatever the clone's remote says.
 - After a successful fetch the clone's remote loses the credential the
-  application was made with. A new application's clone never gets one. To run
-  `git push` or `git pull` by hand inside an application, give git a token of
-  your own; the portal's Commit brings its own.
+  application was made with. A new application's clone never gets one. Code in
+  an application that runs `git push` or `git pull`, or a person who does so
+  there by hand, needs a token of their own; the portal's Commit brings its own.
+- AutoML Studio is the exception: its "Save to project" pushes with the
+  credential in the clone, so that one stays.
 - A rollback uses no token: the commit it goes back to is already there.
 - When no token can be minted (Forgejo's admin credentials are not set for
   compute), the owner's deploy uses what the clone holds, as before CAT-417. A

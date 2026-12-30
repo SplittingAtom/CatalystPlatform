@@ -45,7 +45,8 @@ from core.compute.k8s_client import (
     K8sClient,
     WorkspacePodSpec,
 )
-from core.compute.lake_declaration import DEPLOY_KEY_CONTAINERS, declared_lake_tables
+from core.compute.lake_declaration import (
+    DEPLOY_KEY_CONTAINERS, PUSHES_WITH_CLONE_CREDENTIAL, declared_lake_tables)
 from core.compute.metrics import record_provisioning_duration
 from core.compute.repository import (
     TRANSFER_MESSAGE,
@@ -1181,7 +1182,7 @@ class WorkspaceProvisioner:
         is copied to the volume (CAT-417). A deploy and a Commit bring their own,
         when the platform can mint them for the clone's Git host."""
         s, url = self._settings, cfg.project_clone_url or ""
-        if (cfg.runtime_type != "application"
+        if (cfg.runtime_type != "application" or cfg.runtime_slug in PUSHES_WITH_CLONE_CREDENTIAL
                 or not (s.forgejo_admin_token and s.forgejo_admin_user and s.forgejo_admin_password)
                 or urlsplit(url).hostname != s.forgejo_public_host.lower()):
             return ""

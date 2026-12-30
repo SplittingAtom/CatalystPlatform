@@ -243,6 +243,23 @@ def test_a_failed_fetch_keeps_the_clone_as_it_was(server):
     assert "creation-token" in git(server.volume, "remote", "get-url", "origin")
 
 
+def test_a_program_that_pushes_with_the_stored_credential_keeps_it(server):
+    new = server.push()
+    server.valid.add("fresh-token")
+    out = run(app_deploys._fetch_script("main", url=server.url, keep_stored=True), server,
+              "fresh-token")
+    assert new in out and "FETCH_FAIL" not in out
+    assert "creation-token" in git(server.volume, "remote", "get-url", "origin")
+
+
+@pytest.mark.parametrize("container_slug, kept", [("automl-studio", True), ("python-app", False)])
+async def test_automl_studio_can_still_save_to_the_project(forgejo, container_slug, kept):
+    pod, repo = FakePod(), FakeRepo()
+    repo.workspace.runtime_slug = container_slug
+    await deploy(pod, repo=repo)
+    assert ("remote set-url" not in pod.script("fetch")) is kept
+
+
 def test_configuration_on_the_volume_does_not_get_the_token(server, tmp_path):
     seen = tmp_path / "seen"
     git(server.volume, "config", "credential.helper", f"!cat >> {seen}; true")
@@ -275,9 +292,10 @@ def test_local_changes_survive_a_deploy(server):
 
 # ── ac-3: the first clone ───────────────────────────────────────────────────
 
-@pytest.mark.parametrize("kind, minting, stripped", [
-    ("application", True, True), ("application", False, False), ("development", True, False)])
-def test_a_new_applications_clone_keeps_no_token(kind, minting, stripped):
+@pytest.mark.parametrize("kind, slug, minting, stripped", [
+    ("application", "python-app", True, True), ("application", "python-app", False, False),
+    ("application", "automl-studio", True, False), ("development", "python-app", True, False)])
+def test_a_new_applications_clone_keeps_no_token(kind, slug, minting, stripped):
     creds = dict.fromkeys(("forgejo_admin_token", "forgejo_admin_user", "forgejo_admin_password"),
                           "x" if minting else "")
     p = _provisioner([RuntimeType.APPLICATION, RuntimeType.DEVELOPMENT])
@@ -285,7 +303,7 @@ def test_a_new_applications_clone_keeps_no_token(kind, minting, stripped):
     url = "https://git.example/acme/web.git"
     cfg = replace(_resolve(_provisioner([RuntimeType.DEVELOPMENT]), runtime_type="development",
                            project_clone_url=url, project_git_token="creation-token"),
-                  runtime_type=kind)
+                  runtime_type=kind, runtime_slug=slug)
     clone = next(c for c in p._build_pod_spec(cfg, slug="s", token="t").init_containers
                  if c.name == "clone-repo").command[-1]
     before_the_copy = clone.split("cp -a")[0]

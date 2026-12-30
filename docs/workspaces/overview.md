@@ -129,8 +129,9 @@ have write access to the project.
 its owner's data permissions, so: its container is removed; its lake key,
 Model Gateway key and serving token are revoked; and only when all of that is
 confirmed does the owner change. The new owner has to start it. That start is
-their consent, and it makes new credentials that are theirs, including the
-Git credential of the clone on the volume. The URL token is replaced and the
+their consent, and it makes new credentials that are theirs. It also removes
+the former owner's Git credential from the clone on the volume; a deploy brings
+its own. The URL token is replaced and the
 former owner's group grants are removed. When a step fails the former owner
 stays the owner, nothing runs with a half-changed identity, and the transfer
 can be repeated.

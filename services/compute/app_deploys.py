@@ -38,6 +38,7 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import urlsplit
 
 from core.compute.config import get_compute_settings
+from core.compute.lake_declaration import PUSHES_WITH_CLONE_CREDENTIAL
 from services.compute import push_token
 from services.compute.clone_token import allowed_clone_hosts
 
@@ -159,7 +160,7 @@ def _recorded_commit(sha: str) -> str:
 _FETCH_STORED = "git fetch --all --tags --quiet"
 
 
-def _fetch_with_token(url: str) -> str:
+def _fetch_with_token(url: str, keep_stored: bool = False) -> str:
     """Shell that fetches from ``url`` with the token given on stdin.
 
     git gets it from a credential helper that prints an environment variable:
@@ -169,7 +170,8 @@ def _fetch_with_token(url: str) -> str:
     code on the volume may have changed the remote (CAT-399).
 
     The remote then loses the credential the clone was made with: nothing uses
-    it any more. A clone of another Git host is fetched as before."""
+    it any more, except where ``keep_stored`` says so. A clone of another Git
+    host is fetched as before."""
     parts = urlsplit(url)
     helper = ('!f() { test "$1" = get && printf "username=oauth2\\npassword=%s\\n" '
               '"$FOUNDRY_GIT_TOKEN"; }; f')
@@ -179,16 +181,19 @@ def _fetch_with_token(url: str) -> str:
     ours = "|".join(f"*://{h}/*|*://{h}:*" for h in sorted(
         allowed_clone_hosts() | {parts.hostname}))
     url = shlex.quote(url)
+    forget = "" if keep_stored else (
+        f"git remote set-url origin {url} 2>/dev/null || git remote add origin {url}; ")
     return (
         "fetch() { "
         "ORIGIN=$(git config --get remote.origin.url | sed -E 's#^([a-z]+://)[^/@]*@#\\1#'); "
         f'case "$ORIGIN" in ""|{ours}) ;; *) {_FETCH_STORED}; return;; esac; '
         f"FOUNDRY_GIT_TOKEN=$FOUNDRY_GIT_TOKEN GIT_TERMINAL_PROMPT=0 git {options} fetch --quiet "
         f"--tags --no-recurse-submodules {url} '+refs/heads/*:refs/remotes/origin/*' || return 1; "
-        f"git remote set-url origin {url} 2>/dev/null || git remote add origin {url}; }}; fetch")
+        f"{forget}}}; fetch")
 
 
-def _fetch_script(ref: str, rollback: bool = False, url: str = "") -> str:
+def _fetch_script(ref: str, rollback: bool = False, url: str = "",
+                  keep_stored: bool = False) -> str:
     """``url``: fetch from there with the token on stdin; without it, as the
     clone on the volume is set up. A rollback goes back to a commit that was
     deployed here, so it needs neither."""
@@ -205,7 +210,7 @@ def _fetch_script(ref: str, rollback: bool = False, url: str = "") -> str:
         "echo PREV:$(git rev-parse --short HEAD 2>/dev/null); "
         "echo PREVREF:$(git rev-parse --abbrev-ref HEAD 2>/dev/null); "
         + ("" if rollback else
-           f"{{ {_fetch_with_token(url) if url else _FETCH_STORED}; }} 2>&1 "
+           f"{{ {_fetch_with_token(url, keep_stored) if url else _FETCH_STORED}; }} 2>&1 "
            "|| { echo FETCH_FAIL; exit 5; }; ")
         # A branch deploys its tip on the remote (what the checkout lands on);
         # a tag or sha deploys itself.
@@ -472,7 +477,8 @@ async def _fetch(place, ws, ref: str, rollback: bool, user: Any) -> str:
     uses what the clone holds; anybody else's fails, because that is the
     owner's credential."""
     async def run(url: str = "", **stdin) -> str:
-        return await _exec(place.run, _fetch_script(ref, rollback, url), FETCH_TIMEOUT_SECONDS,
+        keep = getattr(ws, "runtime_slug", None) in PUSHES_WITH_CLONE_CREDENTIAL
+        return await _exec(place.run, _fetch_script(ref, rollback, url, keep), FETCH_TIMEOUT_SECONDS,
                            "git fetch", **stdin)
 
     if rollback or user is None or not ws.project_ref:
