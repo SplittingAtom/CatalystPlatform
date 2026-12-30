@@ -205,3 +205,30 @@ def test_a_running_application_keeps_its_limited_key(world):
     assert world.repo.renew_lake_keys() == 1
     assert world.hours_left(key_id) > 100
     assert world.keys.validate_app_key(secret).tables == {"c.n.t"}
+
+
+# --- a password change (CAT-364) ---
+
+def test_a_password_change_revokes_the_persons_keys_and_keeps_application_keys(world):
+    container, container_key = world.runtime(hours_left=100, kind="development")
+    app, _ = world.keys.create_instance_key(world.owner, "workspace-lake-app", tables=["a.b.c"])
+    deploy, _ = world.keys.create_instance_key(world.owner, "workspace-lake-automl", deploy_project="o/r")
+    personal, _ = world.keys.create_instance_key(world.owner, "mine")
+    world.cur.execute("UPDATE public.user_api_keys SET description = NULL WHERE name = 'mine'")
+    other = uuid4()
+    world.cur.execute("INSERT INTO public.users (id, email, is_active) VALUES (%s, 'b@example.com', TRUE)", (str(other),))
+    theirs, _ = world.keys.create_instance_key(other, "theirs")
+    admin = uuid4()
+
+    assert world.keys.revoke_all_user_keys(world.owner, reason="password_change", changed_by=admin) == 2
+
+    assert world.keys.validate_personal_key(personal) is None
+    assert world.keys.validate_personal_key(container) is None
+    assert world.keys.validate_app_key(app) is not None and world.keys.validate_app_key(deploy) is not None
+    assert world.keys.validate_personal_key(theirs) is not None
+    assert world.repo.renew_lake_keys() == 0  # the reconciler does not bring the container's key back
+    world.cur.execute("SELECT details FROM public.auth_audit_log WHERE user_id = %s AND "
+                      "event_type = 'personal_keys_revoked_password_change'", (str(world.owner),))
+    ((details,),) = world.cur.fetchall()
+    assert details == {"reason": "password_change", "keys_revoked": 2, "changed_by": str(admin)}
+    assert world.keys.revoke_all_user_keys(world.owner, reason="password_change") == 0

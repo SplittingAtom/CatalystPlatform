@@ -178,7 +178,9 @@ Personal API keys have restricted permissions compared to your regular account:
 
 ### Automatic Revocation
 
-**All personal API keys are automatically revoked when you change your password.** This is a security measure to invalidate any potentially compromised keys.
+**All your personal API keys are revoked when you change your password, or when an administrator resets it.** This is a security measure to invalidate any potentially compromised keys. Connected applications (MCP sign-in) are disconnected at the same time.
+
+The lake keys inside your running Foundry development containers act as you, so they are revoked too: stop and start a container to give it a new one. Application keys (`ak_live_`) are kept. They can only read the tables an application declares, or deploy models to one project, and revoking them would stop applications other people use.
 
 ### Rate Limiting
 
@@ -299,7 +301,7 @@ Wait for the `Retry-After` period indicated in the response header, then retry.
 
 ### Key stopped working after password change
 
-This is expected behavior. All personal API keys are revoked when you change your password. Create a new key after password change.
+This is expected behavior. All personal API keys are revoked when you change your password or an administrator resets it. Create a new key afterwards, and stop and start any running Foundry development container.
 
 ### "Service accounts cannot manage personal API keys"
 

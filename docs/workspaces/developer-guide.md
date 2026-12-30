@@ -19,7 +19,8 @@ variables. **Applications are different**: see
 The lake key keeps working for as long as the container runs, and stops working
 when it is stopped or deleted; starting it again gives it a new one. If you
 revoke the key yourself (it is listed with your API keys as `workspace-lake-…`),
-it stays revoked until you stop and start the container.
+or your password is changed or reset, it stays revoked until you stop and start
+the container.
 
 The **Lake access** button on any instance row shows these names, starter
 snippets, and a live table/column browser.
