@@ -15,7 +15,7 @@ _CLIENT_COLUMNS = (
     "id, client_id, kind, client_name, client_uri, redirect_uris, metadata, metadata_fetched_at, "
     "metadata_expires_at, blocked, created_at, last_used_at"
 )
-_RESOURCE_COLUMNS = "id, slug, resource, display_name, scopes, service_account_id, enabled"
+_RESOURCE_COLUMNS = "id, slug, resource, display_name, scopes, service_account_id, enabled, kind"
 GENERATED_CLIENT_ID_PREFIX = "cmcp_client_"
 
 
@@ -164,23 +164,26 @@ class ClientQueries(_Base):
 
     def save_resource(self, *, slug: str, resource: str, display_name: str,
                       scopes: Sequence[str] = ("read", "write"), service_account_id: Optional[str] = None,
-                      enabled: bool = True, actor_id: Optional[str] = None) -> Resource:
-        """Create or update the resource with this slug."""
+                      enabled: bool = True, kind: Optional[str] = None,
+                      actor_id: Optional[str] = None) -> Resource:
+        """Create or update the resource with this slug. Without a ``kind`` an
+        existing one keeps its own, and a new one is an MCP server."""
         with self._cursor() as cursor:
             cursor.execute(
                 f"""
                 INSERT INTO public.oauth_resources
-                    (slug, resource, display_name, scopes, service_account_id, enabled, created_by)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    (slug, resource, display_name, scopes, service_account_id, enabled, kind, created_by)
+                VALUES (%s, %s, %s, %s, %s, %s, COALESCE(%s, 'mcp'), %s)
                 ON CONFLICT (slug) DO UPDATE SET
                     resource = EXCLUDED.resource, display_name = EXCLUDED.display_name,
                     scopes = EXCLUDED.scopes, service_account_id = EXCLUDED.service_account_id,
-                    enabled = EXCLUDED.enabled
+                    enabled = EXCLUDED.enabled, kind = COALESCE(%s, oauth_resources.kind)
                 RETURNING {_RESOURCE_COLUMNS}, (xmax = 0) AS created
                 """,
-                (slug, resource, display_name, sorted(set(scopes)), service_account_id, enabled, actor_id))
+                (slug, resource, display_name, sorted(set(scopes)), service_account_id, enabled, kind, actor_id,
+                 kind))
             row = cursor.fetchone()
             self._audit(cursor, AuditEventType.OAUTH_RESOURCE_CHANGED, user_id=actor_id,
-                        details={"resource_id": str(row["id"]), "slug": slug,
+                        details={"resource_id": str(row["id"]), "slug": slug, "kind": row["kind"],
                                  "action": "created" if row["created"] else "updated"})
         return Resource.from_row(row)

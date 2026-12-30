@@ -220,6 +220,26 @@ class TokenQueries(_Base):
                             ip_address=ip_address, user_agent=user_agent)
         return True
 
+    def resource_kind_of(self, value: object) -> Optional[str]:
+        """The kind of resource this code or token was issued for, whatever its
+        state; None when it is not one of ours. Spends nothing: it lets the token
+        endpoint ask the right switch before a code or refresh token is used up."""
+        if not isinstance(value, str) or not value:
+            return None
+        hashed = tokens.hash_value(value)
+        with self._cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT COALESCE(r.kind, 'mcp') AS kind
+                FROM public.oauth_grants g
+                LEFT JOIN public.oauth_resources r ON r.resource = g.resource
+                WHERE g.id IN (SELECT grant_id FROM public.oauth_tokens WHERE token_hash = %s
+                               UNION ALL
+                               SELECT grant_id FROM public.oauth_authorization_codes WHERE code_hash = %s)
+                """, (hashed, hashed))
+            row = cursor.fetchone()
+        return row["kind"] if row else None
+
     def purge_expired(self, *, retain_seconds: int = 7 * 86400) -> dict[str, int]:
         """Delete codes and tokens that expired more than ``retain_seconds`` ago.
         A spent refresh token is kept until then so its reuse is still detected."""

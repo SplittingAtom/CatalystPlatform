@@ -7,6 +7,7 @@ import {
   connectionsError,
   lastUsedLabel,
   lifetimeProblem,
+  switchOffWarning,
 } from "../oauth-connections";
 import type { OAuthConnection } from "@/types/oauth";
 
@@ -110,5 +111,20 @@ describe("connectionsByClient", () => {
     const grouped = connectionsByClient([make("1", "a"), make("2", "b"), make("3", "a")]);
     expect(grouped.get("a")?.map((c) => c.id)).toEqual(["1", "3"]);
     expect(grouped.get("b")?.length).toBe(1);
+  });
+});
+
+describe("switchOffWarning", () => {
+  const to = (id: string, person: string, name: string, kind?: "mcp" | "web") =>
+    ({ id, user: { id: person, email: null }, resource: { address: name, name, kind } }) as unknown as OAuthConnection;
+  const all = [to("1", "a", "Catalyst", "mcp"), to("2", "a", "Hadron", "web"), to("3", "b", "Hadron", "web"), to("4", "b", "Foundry")];
+
+  it("counts only what that switch stops, and says what keeps working", () => {
+    expect(switchOffWarning("mcp", all)).toMatch(/^2 connected applications will stop.*Web applications and API keys keep working/);
+    expect(switchOffWarning("web", all)).toMatch(/^2 people signed in to Hadron will be refused.*MCP sign-in and API keys keep working/);
+  });
+  it("reads well for one and for none", () => {
+    expect(switchOffWarning("mcp", all.slice(0, 1))).toMatch(/^1 connected application will/);
+    expect(switchOffWarning("web", [])).toMatch(/^0 people signed in will/);
   });
 });

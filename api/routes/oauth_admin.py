@@ -2,7 +2,8 @@
 (CAT-355); everyone's connections, blocking a client, and the switches and
 lifetimes (CAT-360).
 
-A resource is an MCP server a token can be issued for. Its address is the
+A resource is what a token can be issued for: an MCP server, or a web application
+that signs people in through Catalyst. Its address is the
 token's audience and must equal the server's public address exactly, so it is
 entered here, per deployment, and never guessed.
 
@@ -12,7 +13,7 @@ Errors are ``{"detail": {"code", "message"}}``.
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -46,6 +47,8 @@ class ResourceBody(BaseModel):
     scopes: list[str] = Field(default_factory=lambda: [SCOPE_READ, SCOPE_WRITE], min_length=1, max_length=2)
     service_account_id: Optional[UUID] = None
     enabled: bool = True
+    # Which switch governs it. Left out: unchanged, or "mcp" for a new one.
+    kind: Optional[Literal["mcp", "web"]] = None
 
     @field_validator("resource")
     @classmethod
@@ -84,7 +87,8 @@ class ClientBody(BaseModel):
 
 def _resource_view(r: Resource) -> dict:
     return {"id": r.id, "slug": r.slug, "resource": r.resource, "display_name": r.display_name,
-            "scopes": list(r.scopes), "service_account_id": r.service_account_id, "enabled": r.enabled}
+            "scopes": list(r.scopes), "service_account_id": r.service_account_id, "enabled": r.enabled,
+            "kind": r.kind}
 
 
 def _client_view(c: Client) -> dict:
@@ -109,7 +113,7 @@ async def list_resources(request: Request, _: CurrentUser = Depends(require_supe
 @router.put("/resources/{slug}")
 async def save_resource(slug: str, body: ResourceBody, request: Request,
                         admin: CurrentUser = Depends(require_super_admin)) -> dict:
-    """Create or update the MCP server with this slug."""
+    """Create or update the resource with this slug."""
     import re
 
     import psycopg2
@@ -121,9 +125,9 @@ async def save_resource(slug: str, body: ResourceBody, request: Request,
         saved = await asyncio.to_thread(lambda: common.get_repo().save_resource(
             slug=slug, resource=body.resource, display_name=body.display_name, scopes=body.scopes,
             service_account_id=str(body.service_account_id) if body.service_account_id else None,
-            enabled=body.enabled, actor_id=str(admin.id)))
+            enabled=body.enabled, kind=body.kind, actor_id=str(admin.id)))
     except psycopg2.errors.UniqueViolation:
-        raise _error(409, "resource_address_in_use", "Another MCP server already has this address.") from None
+        raise _error(409, "resource_address_in_use", "Another resource already has this address.") from None
     except psycopg2.errors.ForeignKeyViolation:
         raise _error(422, "unknown_service_account", "That service account does not exist.") from None
     return _resource_view(saved)
@@ -204,6 +208,7 @@ class SettingsBody(BaseModel):
     model_config = {"extra": "forbid"}
 
     enabled: Optional[bool] = Field(None, strict=True)
+    web_enabled: Optional[bool] = Field(None, strict=True)
     dynamic_registration: Optional[bool] = Field(None, strict=True)
     refresh_days: Optional[int] = Field(None, ge=1, le=365, strict=True)
     max_days: Optional[int] = Field(None, ge=1, le=365, strict=True)
@@ -226,10 +231,11 @@ async def read_settings(request: Request, _: CurrentUser = Depends(require_super
 @router.put("/settings")
 async def write_settings(body: SettingsBody, request: Request,
                          admin: CurrentUser = Depends(require_super_admin)) -> dict:
-    """Turn sign-in for MCP or dynamic registration on or off, or change how
-    long a connection lasts. Turning sign-in off refuses discovery, the
-    authorization endpoints and every sign-in token; API keys are untouched.
-    Connections are kept and work again when it is turned back on."""
+    """Turn sign-in for the MCP servers, for web applications, or dynamic
+    registration on or off, or change how long a connection lasts. Turning one
+    kind of sign-in off refuses its authorization requests and tokens and leaves
+    the other working; API keys are untouched. Connections are kept and work
+    again when it is turned back on."""
     from core.oauth.admin_settings import InvalidSettings
 
     _limit(request)

@@ -1,7 +1,8 @@
 """Reading and writing the MCP sign-in switches and lifetimes (CAT-360).
 
-Four values, and only these four: the switch for sign-in itself, the switch
-for dynamic client registration, and the two lifetimes (D3, D6). They live
+Five values, and only these five: the switch for the MCP servers, the switch for
+web applications (CAT-369), the switch for dynamic client registration, and the
+two lifetimes (D3, D6). They live
 where the rest of the configuration lives, in ``public.feature_flags`` and
 ``public.app_config``, so a change is recorded in the configuration audit log
 with who made it. Nothing here can touch another flag.
@@ -13,14 +14,16 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from core.oauth.settings import (
-    DEFAULT_MAX_DAYS, DEFAULT_REFRESH_DAYS, FLAG_DYNAMIC_REGISTRATION, FLAG_ENABLED, KEY_MAX_DAYS,
-    KEY_REFRESH_DAYS, MAX_DAYS_LIMIT, clamp_days, clear_settings_cache,
+    DEFAULT_MAX_DAYS, DEFAULT_REFRESH_DAYS, FLAG_DYNAMIC_REGISTRATION, FLAG_ENABLED, FLAG_WEB_ENABLED,
+    KEY_MAX_DAYS, KEY_REFRESH_DAYS, MAX_DAYS_LIMIT, clamp_days, clear_settings_cache,
 )
 
 ENVIRONMENT = "production"
 _FLAG_NOTES = {
-    FLAG_ENABLED: "Sign-in (OAuth 2.1) for the MCP servers. Off: discovery and the authorization "
-                  "endpoints refuse; API keys keep working.",
+    FLAG_ENABLED: "Sign-in (OAuth 2.1) for the MCP servers. Off: authorization and tokens refuse; "
+                  "API keys keep working.",
+    FLAG_WEB_ENABLED: "Sign-in (OAuth 2.1) for web applications that use Catalyst for sign-in, such as "
+                      "Hadron. Off: nobody can sign in to them and their sessions are refused.",
     FLAG_DYNAMIC_REGISTRATION: "Dynamic client registration (RFC 7591) for MCP sign-in.",
 }
 _KEY_NOTES = {
@@ -42,12 +45,14 @@ class StoredSettings:
     """The stored values as they are, not combined with whether authentication is on."""
 
     enabled: bool
+    web_enabled: bool
     dynamic_registration: bool
     refresh_days: int
     max_days: int
 
     def view(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "dynamic_registration": self.dynamic_registration,
+        return {"enabled": self.enabled, "web_enabled": self.web_enabled,
+                "dynamic_registration": self.dynamic_registration,
                 "refresh_days": self.refresh_days, "max_days": self.max_days,
                 "limits": {"min_days": 1, "max_days": MAX_DAYS_LIMIT}}
 
@@ -62,12 +67,13 @@ class SettingsStore:
         refresh, maximum = clamp_days(refresh_item.config_value if refresh_item else DEFAULT_REFRESH_DAYS,
                                       max_item.config_value if max_item else DEFAULT_MAX_DAYS)
         return StoredSettings(enabled=bool(self._repo.is_flag_enabled(FLAG_ENABLED)),
+                              web_enabled=bool(self._repo.is_flag_enabled(FLAG_WEB_ENABLED)),
                               dynamic_registration=bool(self._repo.is_flag_enabled(FLAG_DYNAMIC_REGISTRATION)),
                               refresh_days=refresh, max_days=maximum)
 
     def write(self, *, actor: str, actor_ip: Optional[str] = None, enabled: Optional[bool] = None,
-              dynamic_registration: Optional[bool] = None, refresh_days: Optional[int] = None,
-              max_days: Optional[int] = None) -> StoredSettings:
+              web_enabled: Optional[bool] = None, dynamic_registration: Optional[bool] = None,
+              refresh_days: Optional[int] = None, max_days: Optional[int] = None) -> StoredSettings:
         """Change the values given; leave the others. Lifetimes are checked
         together, against the values that will be in force afterwards."""
         current = self.read()
@@ -81,6 +87,8 @@ class SettingsStore:
         try:
             if enabled is not None and enabled != current.enabled:
                 self._set_flag(FLAG_ENABLED, enabled, actor, actor_ip)
+            if web_enabled is not None and web_enabled != current.web_enabled:
+                self._set_flag(FLAG_WEB_ENABLED, web_enabled, actor, actor_ip)
             if dynamic_registration is not None and dynamic_registration != current.dynamic_registration:
                 self._set_flag(FLAG_DYNAMIC_REGISTRATION, dynamic_registration, actor, actor_ip)
             if maximum != current.max_days:

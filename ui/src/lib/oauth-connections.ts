@@ -85,6 +85,20 @@ export function lifetimeProblem(refreshDays: number, maxDays: number, limit = 36
   return null;
 }
 
+/** What turning a switch off will stop, for the confirmation. */
+export function switchOffWarning(kind: "mcp" | "web", connections: readonly OAuthConnection[]): string {
+  const affected = connections.filter((c) => (c.resource.kind ?? "mcp") === kind);
+  const restored = "Turning it back on restores the connections.";
+  if (kind === "web") {
+    const names = [...new Set(affected.map((c) => c.resource.name))].sort();
+    const people = new Set(affected.map((c) => c.user?.id ?? c.id)).size;
+    const who = `${people} ${people === 1 ? "person" : "people"} signed in${names.length ? ` to ${names.join(", ")}` : ""}`;
+    return `${who} will be refused within about a minute, and nobody can sign in to a web application through Catalyst. MCP sign-in and API keys keep working. ${restored}`;
+  }
+  const n = affected.length;
+  return `${n} connected application${n === 1 ? "" : "s"} will stop working within half a minute. Web applications and API keys keep working. ${restored}`;
+}
+
 /** Connections grouped under the application they belong to, for the admin list. */
 export function connectionsByClient(connections: readonly OAuthConnection[]): Map<string, OAuthConnection[]> {
   const out = new Map<string, OAuthConnection[]>();

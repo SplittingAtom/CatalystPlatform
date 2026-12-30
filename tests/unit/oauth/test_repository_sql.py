@@ -76,7 +76,7 @@ def _drive_everything(repository, cursor):
                            redirect_uris=["https://client.example/cb"], metadata={}, expires_at=NOW)
     r.create_registered_client(kind="pre_registered", client_name="n", redirect_uris=["http://127.0.0.1/cb"])
     r.set_client_blocked("c", True, actor_id="a"), r.delete_client("c")
-    r.get_resource("x"), r.list_resources()
+    r.get_resource("x"), r.list_resources(), r.resource_kind_of("cmcp_rt_x")
     r.save_resource(slug="catalyst-mcp", resource="https://api.example/mcp", display_name="d")
     r.get_grant("g"), r.get_live_grant("u", "c", "x"), r.list_grants(user_id="u"), r.touch_grant("g")
     r.record_consent(user_id="u", oauth_client_id="c", resource="x", scope=["read"], lifetime_seconds=60)
@@ -221,3 +221,16 @@ def test_every_oauth_audit_event_type_is_in_the_schema_file():
     for value in ours:
         assert f"ADD VALUE IF NOT EXISTS '{value}'" in sql
     assert sql.count("ADD VALUE") == len(ours)
+
+
+def test_web_switch_schema_is_the_same_for_new_and_existing_installs():
+    from core.oauth import settings
+    from core.oauth.models import RESOURCE_KINDS
+
+    init = ROOT / "docker/supabase/init/30-web-sign-in-switch.sql"
+    migration = ROOT / "docker/supabase/migrations/add_web_sign_in_switch.sql"
+    assert _body(init) == _body(migration)
+    sql = _body(migration)
+    assert f"'{settings.FLAG_WEB_ENABLED}'" in sql and f"'{settings.FLAG_ENABLED}'" in sql
+    assert f"CHECK (kind IN {RESOURCE_KINDS!r})" in sql
+    assert "ON CONFLICT (flag_key) DO NOTHING" in sql

@@ -91,5 +91,5 @@ export const setOAuthClientBlocked = (id: string, blocked: boolean) =>
 export const getOAuthSettings = () => fetchApi<OAuthSignInSettings>("/oauth/admin/settings", NO_STORE);
 
 export const saveOAuthSettings = (
-  change: Partial<Pick<OAuthSignInSettings, "enabled" | "dynamic_registration" | "refresh_days" | "max_days">>,
+  change: Partial<Pick<OAuthSignInSettings, "enabled" | "web_enabled" | "dynamic_registration" | "refresh_days" | "max_days">>,
 ) => fetchApi<OAuthSignInSettings>("/oauth/admin/settings", { method: "PUT", body: JSON.stringify(change) });

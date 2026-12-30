@@ -68,7 +68,7 @@ def repo(database, clock, monkeypatch):
 
 @pytest.fixture
 def switches():
-    return {"enabled": True}
+    return {"mcp": True, "web": True}
 
 
 @pytest.fixture
@@ -80,7 +80,7 @@ def http(database, repo, switches, monkeypatch):
     monkeypatch.setattr(oauth_principal, "_restricted_user", lambda user_id: UserApiKeysRepository(
         database, use_pool=False).restricted_user_context(user_id))
     monkeypatch.setattr(oauth_principal, "_oauth_repository", lambda: repo)
-    monkeypatch.setattr(oauth_principal, "_sign_in_enabled", lambda: switches["enabled"])
+    monkeypatch.setattr(oauth_principal, "_sign_in_allowed", lambda kind: switches[kind])
     monkeypatch.setattr(service, "_registered_module_actions", lambda: MODULES)
     monkeypatch.setattr(introspect_routes, "_introspect_rate_limiter", SlidingWindowRateLimiter(
         requests_per_minute=10000, requests_per_hour=100000))
@@ -224,11 +224,24 @@ def test_every_way_a_connection_ends_is_seen_at_once(http, person, connect, repo
     elif ending == "resource_disabled":
         repo.save_resource(slug="catalyst-mcp", resource=CATALYST, display_name="Catalyst", enabled=False)
     elif ending == "sign_in_off":
-        switches["enabled"] = False
+        switches["mcp"] = False
     try:
         inactive(ask(http, app["access"]))
     finally:
         repo.save_resource(slug="catalyst-mcp", resource=CATALYST, display_name="Catalyst", enabled=True)
+
+
+@pytest.mark.parametrize("kind,other", [("mcp", "web"), ("web", "mcp")])
+def test_a_token_answers_to_the_switch_of_its_own_kind_only(http, repo, person, connect, switches, kind, other):
+    app = connect(person())
+    try:
+        repo.save_resource(slug="catalyst-mcp", resource=CATALYST, display_name="Catalyst", kind=kind)
+        switches[other] = False
+        assert ask(http, app["access"]).json()["active"] is True
+        switches.update({other: True, kind: False})
+        inactive(ask(http, app["access"]))
+    finally:
+        repo.save_resource(slug="catalyst-mcp", resource=CATALYST, display_name="Catalyst", kind="mcp")
 
 
 @pytest.mark.parametrize("make", [

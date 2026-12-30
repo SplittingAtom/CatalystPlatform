@@ -28,7 +28,8 @@ from core.oauth import client_metadata, uris
 from core.oauth.client_metadata import ClientDocument, MetadataError
 from core.oauth.errors import (AuthorizeRefused, OAuthError, invalid_client, invalid_grant, invalid_request,
                                invalid_scope, invalid_target)
-from core.oauth.models import KIND_DYNAMIC, KIND_METADATA_DOCUMENT, Client, IssuedTokens, Resource
+from core.oauth.models import (KIND_DYNAMIC, KIND_METADATA_DOCUMENT, RESOURCE_MCP, RESOURCE_WEB, Client,
+                               IssuedTokens, Resource)
 from core.oauth.pending import PendingStore
 from core.oauth.settings import CODE_TTL_SECONDS, INTERNAL_TOKEN_TTL_SECONDS, Deployment, OAuthSettings
 from models.auth import AuditEventType
@@ -80,6 +81,16 @@ def pkce_matches(verifier: str, challenge: str) -> bool:
     return hmac.compare_digest(computed, challenge)
 
 
+# The parameter of each grant that names an existing connection.
+_CREDENTIAL_PARAMETER = {GRANT_AUTHORIZATION_CODE: "code", GRANT_REFRESH_TOKEN: "refresh_token",
+                         GRANT_TOKEN_EXCHANGE: "subject_token"}
+
+
+def _switched_off(kind: str) -> str:
+    what = "web applications" if kind == RESOURCE_WEB else "MCP"
+    return f"Sign-in for {what} is switched off."
+
+
 class AuthorizationServer:
     def __init__(self, *, repository: Any, settings: Callable[[], OAuthSettings], deployment: Deployment,
                  pending: Callable[[], PendingStore],
@@ -94,9 +105,9 @@ class AuthorizationServer:
 
     # -- discovery ---------------------------------------------------------
     def metadata(self) -> Optional[dict[str, Any]]:
-        """RFC 8414 document, or None while sign-in is switched off."""
+        """RFC 8414 document, or None while sign-in is switched off for everything."""
         settings = self._settings()
-        if not settings.enabled:
+        if not settings.any_enabled:
             return None
         issuer = self._deployment.issuer
         document: dict[str, Any] = {
@@ -171,8 +182,9 @@ class AuthorizationServer:
         browser to: the consent page, or the client's redirect address with an
         error. Raises ``AuthorizeRefused`` while the redirect address is not
         yet known to be the client's own."""
-        if not (await asyncio.to_thread(self._settings)).enabled:
-            raise AuthorizeRefused("disabled", "Sign-in for MCP is switched off.", 404)
+        # Before the client is looked at, so that nothing is fetched on behalf of
+        # an application whose switch is off.
+        await asyncio.to_thread(self._check_switch, (params.get("resource") or [None])[0])
         if any(len(params.get(name, ())) > 1 for name in AUTHORIZE_PARAMS):
             raise AuthorizeRefused("invalid_request", "A parameter was sent more than once.")
         request = {name: (params.get(name) or [None])[0] for name in AUTHORIZE_PARAMS}
@@ -206,7 +218,7 @@ class AuthorizationServer:
         resource = self._known_resource(get("resource"))
         if resource is None:
             return fail("invalid_target", "The resource parameter is required and must name a "
-                                          "registered MCP server exactly.", "resource")
+                                          "registered server exactly.", "resource")
         scope = self._requested_scope(get("scope"), resource)
         if scope is None:
             return fail("invalid_scope", "The scope is not offered by this resource.", "scope")
@@ -216,6 +228,15 @@ class AuthorizationServer:
             "resource": resource.resource, "scope": list(scope), "state": state,
             "code_challenge": get("code_challenge")})
         return with_params(f"{self._deployment.ui_base_url}/oauth/consent", {"request": request_id})
+
+    def _check_switch(self, resource: object) -> None:
+        """Refuse while sign-in is off for what is asked for. An address that is
+        not registered counts as an MCP server, the stricter reading."""
+        settings = self._settings()
+        found = self._known_resource(resource) if settings.any_enabled else None
+        kind = found.kind if found else RESOURCE_MCP
+        if not settings.allows(kind):
+            raise AuthorizeRefused("disabled", _switched_off(kind), 404)
 
     def _known_resource(self, value: object) -> Optional[Resource]:
         if not uris.is_valid_resource(value):
@@ -302,8 +323,9 @@ class AuthorizationServer:
         return with_params(redirect_uri, params)
 
     def _load_pending(self, request_id: object) -> tuple[dict[str, Any], Client, Resource]:
-        if not self._settings().enabled:
-            raise ConsentError("disabled", "Sign-in for MCP is switched off.", 404)
+        settings = self._settings()
+        if not settings.any_enabled:
+            raise ConsentError("disabled", _switched_off(RESOURCE_MCP), 404)
         pending = self._pending_store().peek(request_id)
         if pending is None:
             raise ConsentError("request_expired", "This sign-in request has expired. Start again from "
@@ -312,6 +334,8 @@ class AuthorizationServer:
         resource = self._known_resource(pending["resource"])
         if client is None or resource is None:
             raise ConsentError("request_expired", "This sign-in request is no longer valid.", 410)
+        if not settings.allows(resource.kind):
+            raise ConsentError("disabled", _switched_off(resource.kind), 404)
         if client.blocked:
             raise ConsentError("client_blocked", "An administrator has blocked this application.", 403)
         return pending, client, resource
@@ -328,8 +352,8 @@ class AuthorizationServer:
               service_account_id: Optional[str] = None) -> dict[str, Any]:
         """``service_account_id``: the service account the request authenticated
         as, if any. Only the token exchange uses it."""
-        settings = self._require_enabled()
         grant_type = form.get("grant_type")
+        settings = self._require_enabled(form.get(_CREDENTIAL_PARAMETER.get(grant_type, "")))
         if grant_type == GRANT_TOKEN_EXCHANGE:
             return self._exchange_token(form, caller, service_account_id)
         if grant_type == GRANT_AUTHORIZATION_CODE:
@@ -493,12 +517,15 @@ class AuthorizationServer:
         return response
 
     # -- helpers -----------------------------------------------------------
-    def _require_enabled(self) -> OAuthSettings:
+    def _require_enabled(self, credential: Optional[str]) -> OAuthSettings:
+        """The settings, when sign-in is on for what this code or token was issued
+        for. One we do not know goes on to be refused as invalid in the usual way."""
         settings = self._settings()
-        if not settings.enabled:
+        kind = self._repo.resource_kind_of(credential) if settings.any_enabled else RESOURCE_MCP
+        if kind is not None and not settings.allows(kind):
             # Not invalid_grant: a client must not throw its connection away
             # because an administrator paused the feature.
-            raise OAuthError("temporarily_unavailable", "Sign-in for MCP is switched off.", 503)
+            raise OAuthError("temporarily_unavailable", _switched_off(kind), 503)
         return settings
 
     def _refused(self, endpoint: str, reason: str, caller: Caller, *, client: Optional[Client] = None,

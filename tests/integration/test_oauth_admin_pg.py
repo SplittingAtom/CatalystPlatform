@@ -22,7 +22,7 @@ from core.auth_repository import AuthRepository
 from core.config_repository import ConfigRepository
 from core.oauth import hooks, settings as oauth_settings
 from core.oauth.admin_settings import SettingsStore
-from core.oauth.settings import FLAG_DYNAMIC_REGISTRATION, FLAG_ENABLED, KEY_MAX_DAYS, KEY_REFRESH_DAYS
+from core.oauth.settings import FLAG_DYNAMIC_REGISTRATION, FLAG_ENABLED, FLAG_WEB_ENABLED, KEY_MAX_DAYS, KEY_REFRESH_DAYS
 from models.auth import UserUpdate
 from tests.integration.oauth_support import DB, _connect
 from tests.integration.test_oauth_flow_pg import (  # noqa: F401  (fixtures)
@@ -86,7 +86,7 @@ def test_a_person_sees_their_own_connections_and_nobody_elses(flow, http, world)
     assert connection["client"] == {
         "id": connection["client"]["id"], "name": "Kaiju", "kind": "metadata_document", "client_id": CLIENT_ID,
         "verified_host": "kaiju.example.test", "blocked": False}
-    assert connection["resource"] == {"address": RESOURCE, "name": "Catalyst"}
+    assert connection["resource"] == {"address": RESOURCE, "name": "Catalyst", "kind": "mcp"}
     assert connection["scope"] == ["read"] and connection["connected_at"] and connection["expires_at"]
     assert "user" not in connection
     assert not any(secret in response.text for secret in world.secrets_seen)
@@ -318,13 +318,13 @@ def stored(database, world, monkeypatch):
     type(world).settings = property(lambda self: oauth_settings.read_settings(), lambda self, value: None)
     yield config
     del type(world).settings
-    SettingsStore(config).write(actor="test", enabled=True, dynamic_registration=False, refresh_days=30,
-                                max_days=90)
+    SettingsStore(config).write(actor="test", enabled=True, web_enabled=True, dynamic_registration=False,
+                                refresh_days=30, max_days=90)
 
 
 def test_settings_start_as_the_migration_seeds_them(http, admin, stored):
     assert http.get("/oauth/admin/settings", headers=admin["headers"]).json() == {
-        "enabled": True, "dynamic_registration": False, "refresh_days": 30, "max_days": 90,
+        "enabled": True, "web_enabled": True, "dynamic_registration": False, "refresh_days": 30, "max_days": 90,
         "limits": {"min_days": 1, "max_days": 365}}
 
 
@@ -334,6 +334,9 @@ def test_the_off_switch_refuses_sign_in_and_keeps_connections_for_later(flow, ht
     off = http.put("/oauth/admin/settings", headers=admin["headers"], json={"enabled": False})
     assert off.status_code == 200 and off.json()["enabled"] is False
     assert stored.is_flag_enabled(FLAG_ENABLED) is False
+    assert off.json()["web_enabled"] is True and stored.is_flag_enabled(FLAG_WEB_ENABLED) is True
+    assert http.get("/.well-known/oauth-authorization-server").status_code == 200   # for web applications
+    http.put("/oauth/admin/settings", headers=admin["headers"], json={"web_enabled": False})
     assert http.get("/.well-known/oauth-authorization-server").status_code == 404
     refused(f.authorize(), "disabled", 404)
     oauth_error(f.refresh(body["refresh_token"]), "temporarily_unavailable", 503)
@@ -343,6 +346,26 @@ def test_the_off_switch_refuses_sign_in_and_keeps_connections_for_later(flow, ht
     assert http.put("/oauth/admin/settings", headers=admin["headers"], json={"enabled": True}).json()["enabled"]
     assert http.get("/.well-known/oauth-authorization-server").status_code == 200
     assert f.refresh(body["refresh_token"]).status_code == 200
+
+
+def test_an_administrator_marks_a_web_application_and_switches_only_that_off(flow, http, admin, stored, sql):
+    address = "https://desk-admin.example.test"
+    put = lambda path, body: http.put(path, headers=admin["headers"], json=body)  # noqa: E731
+    made = put("/oauth/admin/resources/desk-admin", {"resource": address, "display_name": "Desk", "kind": "web"})
+    assert made.status_code == 200 and made.json()["kind"] == "web"
+    again = put("/oauth/admin/resources/desk-admin", {"resource": address, "display_name": "Desk 2"})
+    assert again.json()["kind"] == "web"                                # left out: unchanged
+    assert put("/oauth/admin/resources/desk-admin",
+               {"resource": address, "display_name": "Desk", "kind": "other"}).status_code == 422
+    desk, mcp = flow(resource=address), flow()
+    desk_body, mcp_body = desk.connect(), mcp.connect()
+    (shown,) = http.get("/oauth/connections", headers=desk.person["headers"]).json()["connections"]
+    assert shown["resource"] == {"address": address, "name": "Desk 2", "kind": "web"}
+    assert put("/oauth/admin/settings", {"web_enabled": False}).json()["enabled"] is True
+    oauth_error(desk.refresh(desk_body["refresh_token"]), "temporarily_unavailable", 503)
+    assert mcp.refresh(mcp_body["refresh_token"]).status_code == 200
+    sql.execute("SELECT entity_key FROM public.audit_log WHERE actor = %s", (f"user:{admin['id']}",))
+    assert {row[0] for row in sql.fetchall()} == {FLAG_WEB_ENABLED}
 
 
 def test_the_dynamic_registration_switch(http, admin, stored):
@@ -379,7 +402,7 @@ def test_both_lifetimes_are_set_here_and_govern_new_tokens(flow, http, admin, st
 @pytest.mark.parametrize("body", [
     {"refresh_days": 0}, {"max_days": 366}, {"refresh_days": 31, "max_days": 30}, {"refresh_days": 91},
     {"max_days": 29}, {"refresh_days": "7"}, {"refresh_days": 1.5}, {"refresh_days": True},
-    {"enabled": "yes"}, {"auth_enabled": False}, {"enabled": True, "flag_key": "auth_enabled"},
+    {"enabled": "yes"}, {"web_enabled": "yes"}, {"auth_enabled": False}, {"enabled": True, "flag_key": "auth_enabled"},
 ])
 def test_invalid_settings_change_nothing(http, admin, stored, body):
     before = http.get("/oauth/admin/settings", headers=admin["headers"]).json()

@@ -52,6 +52,7 @@ up() {
   e2e_psql < "$ROOT/docker/supabase/migrations/add_entra_sso.sql" >/dev/null
   # MCP sign-in (CAT-354): the migration runs against the clone of the live schema, as it will at rollout.
   e2e_psql < "$ROOT/docker/supabase/migrations/add_mcp_sign_in.sql" >/dev/null
+  e2e_psql < "$ROOT/docker/supabase/migrations/add_web_sign_in_switch.sql" >/dev/null
   e2e_psql <<'SQL' >/dev/null
 UPDATE public.feature_flags SET enabled = TRUE WHERE flag_key = 'auth_enabled';
 SQL

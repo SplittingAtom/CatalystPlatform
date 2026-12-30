@@ -135,3 +135,20 @@ def test_malformed_request_ids_never_reach_the_store(bad):
 
     store = PendingStore(Exploding())
     assert store.peek(bad) is None and store.take(bad) is None
+
+
+@pytest.mark.parametrize("mcp", [True, False])
+@pytest.mark.parametrize("web", [True, False])
+def test_each_kind_of_resource_has_its_own_switch(monkeypatch, mcp, web):
+    _patch(monkeypatch, flags={s.FLAG_ENABLED: mcp, s.FLAG_WEB_ENABLED: web})
+    got = s.read_settings()
+    assert (got.allows("mcp"), got.allows("web"), got.any_enabled) == (mcp, web, mcp or web)
+    assert not got.allows("something-new")
+    _patch(monkeypatch, auth=False, flags={s.FLAG_ENABLED: mcp, s.FLAG_WEB_ENABLED: web})
+    assert not s.read_settings().any_enabled
+
+
+def test_both_switches_take_a_super_admin_to_change():
+    from api.routes.config_v2 import SECURITY_FLAGS
+
+    assert {s.FLAG_ENABLED, s.FLAG_WEB_ENABLED} <= SECURITY_FLAGS
