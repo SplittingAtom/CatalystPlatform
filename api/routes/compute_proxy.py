@@ -145,7 +145,6 @@ async def proxy_workspaces_root(request: Request):
     include_in_schema=False,
 )
 async def proxy_agents(request: Request, path: str):
-    """Agent invocation from inside a Runtime: a notebook uses its injected
-    CATALYST_API_URL + CATALYST_API_KEY to POST $CATALYST_API_URL/agents/{id}/
-    invoke, which forwards to the compute invocation choke point (v1.4)."""
+    """Headless runs: POST /agents/definitions/{id}/invoke, the one agent route
+    compute still has. Removed with Reactions (CAT-401)."""
     return await _forward(request, f"/agents/{path}")

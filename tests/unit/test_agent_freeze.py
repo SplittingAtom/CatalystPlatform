@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -14,16 +14,10 @@ from api.middleware.auth import get_current_user
 from core.compute.agent_freeze import MESSAGE, agents_frozen, refuse_new_agent_work
 from core.reactions.dispatcher import ReactionDispatcher
 from models.compute import RuntimeType, WorkspaceCreate
-from services.compute import agent_definitions_routes, agent_headless, agents, reactions, runtimes
+from services.compute import agent_headless, reactions, runtimes
 
 ID = str(uuid4())
-SESSION = f"/agents/{ID}/sessions"
-REFUSED = [
-    ("POST", SESSION), ("POST", f"{SESSION}/{ID}/turns"), ("POST", f"{SESSION}/{ID}/fork"),
-    ("POST", f"/agents/{ID}/invoke"), ("POST", f"/agents/{ID}/chat"),
-    ("POST", "/agents/definitions"), ("PUT", f"/agents/definitions/{ID}"), ("POST", f"/agents/definitions/{ID}/publish"),
-    ("POST", "/reactions"), ("POST", f"/reactions/{ID}/arm"),
-]
+REFUSED = [("POST", "/reactions"), ("POST", f"/reactions/{ID}/arm")]
 USER = SimpleNamespace(id=uuid4(), email="a@example.com", is_super_admin=True)
 
 
@@ -35,7 +29,7 @@ def frozen(monkeypatch):
 @pytest.fixture
 def client():
     app = FastAPI()
-    for r in (runtimes.router, agent_definitions_routes.router, agent_headless.router, agents.router, reactions.router):
+    for r in (runtimes.router, agent_headless.router, reactions.router):
         app.include_router(r)
     app.dependency_overrides[get_current_user] = lambda: USER
     app.dependency_overrides[workspaces.require_workspaces_enabled] = lambda: None
@@ -54,10 +48,9 @@ def test_only_those_routes_are_frozen_and_no_read_is():
     def frozen_routes(router):
         return {(m, r.path) for r in router.routes for m in r.methods
                 if any(d.dependency is refuse_new_agent_work for d in r.dependencies)}
-    found = set().union(*(frozen_routes(r) for r in (
-        agent_definitions_routes.router, agent_headless.router, agents.router, reactions.router, runtimes.router)))
+    found = set().union(*(frozen_routes(r) for r in (agent_headless.router, reactions.router, runtimes.router)))
     assert len(found) == len(REFUSED)
-    assert {m for m, _ in found} == {"POST", "PUT"}
+    assert {m for m, _ in found} == {"POST"}
 
 
 def test_a_caller_who_is_not_signed_in_gets_401_not_the_message(client):
@@ -103,28 +96,6 @@ def test_agent_runtimes_are_refused(client, past_the_freeze):
 def test_other_runtimes_are_unaffected(past_the_freeze, kind):
     with pytest.raises(Reached):
         asyncio.run(workspaces._create_workspace(_payload(kind), USER))
-
-
-def test_an_existing_agent_is_still_found_so_its_sessions_can_be_opened(client, monkeypatch):
-    import core.compute.agent_pods as pods
-    monkeypatch.setattr(agents, "get_repository", MagicMock())
-    monkeypatch.setattr(pods, "ensure_agent_runtime",
-                        AsyncMock(return_value=SimpleNamespace(runtime={"id": ID}, created=False)))
-    r = client.post("/agents/ensure", json={"workspace_ref": "acme"})
-    assert (r.status_code, r.json()) == (200, {"runtime": {"id": ID}, "created": False})
-
-
-def test_listing_definitions_reads_but_does_not_import_new_ones(client, monkeypatch):
-    repo = MagicMock()
-    repo.list_definitions.return_value = []
-    sync = AsyncMock()
-    monkeypatch.setattr(agent_definitions_routes, "_record", lambda: repo)
-    monkeypatch.setattr(agent_definitions_routes, "_sync_repo_source", sync)
-    monkeypatch.setattr(agent_definitions_routes, "_require_member", AsyncMock())
-    r = client.get("/agents/definitions", params={"workspace_ref": "acme", "project_ref": "acme/demo"})
-    assert (r.status_code, r.json()["definitions"]) == (200, [])
-    repo.list_definitions.assert_called_once()
-    sync.assert_not_called()
 
 
 def test_an_armed_reaction_does_not_fire():

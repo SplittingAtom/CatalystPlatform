@@ -81,8 +81,7 @@ def test_the_sealed_key_is_only_opened_for_the_pods_own_workspace(monkeypatch):
     prov = WorkspaceProvisioner(repository=object(), k8s=object(), settings=settings)
     sa_id = uuid4()
     row = AgentServiceAccount(workspace_ref="acme", service_account_id=sa_id, api_key_enc=env_crypto.encrypt("sk_live_abc", KEY), created_by=None, created_at=NOW)
-    import services.compute.agents as ag
-    monkeypatch.setattr(ag, "get_agents_repository", lambda: SimpleNamespace(get_agent_service_account_by_id=lambda sid: row))
+    monkeypatch.setattr(routes, "get_agents_repository", lambda: SimpleNamespace(get_agent_service_account_by_id=lambda sid: row))
     assert prov._headless_lake_key(sa_id, "hl1", "acme") == "sk_live_abc"
     assert prov._headless_lake_key(sa_id, "hl1", "victim") == ""  # a pod in another Workspace never gets acme's key
     # resolve_config only honours the binding for agent Runtimes that carry a workspace_ref
@@ -107,12 +106,11 @@ async def test_every_headless_run_requires_membership_even_without_the_route(mon
 
 async def test_reactions_that_target_a_definition_need_membership_of_that_workspace(monkeypatch):
     from models.reactions import ReactionDispatch, ReactionRuntime
-    import services.compute.agent_definitions_routes as defs
     checked = []
     async def member(workspace_ref, user):
         checked.append(workspace_ref)
         if workspace_ref != "acme": raise HTTPException(status_code=403, detail="not a member of this Workspace")
-    monkeypatch.setattr(defs, "_require_member", member)
+    monkeypatch.setattr(routes, "_require_member", member)
     user = SimpleNamespace(id=uuid4(), email="m@example.com", is_super_admin=False)
     await reaction_routes._require_definition_target_membership(ReactionDispatch(prompt_template="x", runtime=ReactionRuntime(agent_definition_id=uuid4(), workspace_ref="acme")), user)
     with pytest.raises(HTTPException) as e:
