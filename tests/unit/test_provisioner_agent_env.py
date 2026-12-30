@@ -1,6 +1,6 @@
-"""WS opencode-p12-t4: provisioner agent API-awareness env + runtime selector.
+"""Provisioner agent API-awareness env + runtime selector.
 
-Covers the CATALYST_* system vars the compute service injects so an opencode
+Covers the CATALYST_* system vars the compute service injects so an
 instance is lake-aware with zero setup:
   * _agent_env() → CATALYST_MCP_URL (+ derivation) and CATALYST_FOUNDRY_API_URL
   * _build_pod_spec() → CATALYST_RUNTIME + CATALYST_EDITOR_PORT selector, plus
@@ -27,11 +27,11 @@ def _provisioner(**overrides):
     return WorkspaceProvisioner(repository=object(), k8s=object(), settings=settings)
 
 
-def _cfg(slug="opencode-tui", app_port=7681):
+def _cfg(slug="shared-tui", app_port=7681):
     return ResolvedWorkspaceConfig(
         slug="inst-1", name="n", description=None,
         runtime_id=uuid4(), runtime_slug=slug,
-        runtime_image="git.atom.splittingatom.io/catalyst-containers/workspace-opencode:latest",
+        runtime_image="git.atom.splittingatom.io/catalyst-containers/workspace-shared:latest",
         runtime_app_port=app_port,
         package_id=None, package_name=None, package_requirements=[],
         template_id=None, cpus=1.0, memory_mb=1024, storage_gb=5,
@@ -63,15 +63,15 @@ def test_foundry_url_trailing_slash_stripped():
 
 def test_pod_spec_injects_runtime_selector_and_port():
     p = _provisioner()
-    spec = p._build_pod_spec(_cfg(slug="opencode-tui", app_port=7681), slug="inst-1", token="t")
-    assert spec.env_vars["CATALYST_RUNTIME"] == "opencode-tui"
+    spec = p._build_pod_spec(_cfg(slug="shared-tui", app_port=7681), slug="inst-1", token="t")
+    assert spec.env_vars["CATALYST_RUNTIME"] == "shared-tui"
     assert spec.env_vars["CATALYST_EDITOR_PORT"] == "7681"
 
 
 def test_pod_spec_web_variant_carries_serve_port():
     p = _provisioner()
-    spec = p._build_pod_spec(_cfg(slug="opencode-web", app_port=4096), slug="inst-1", token="t")
-    assert spec.env_vars["CATALYST_RUNTIME"] == "opencode-web"
+    spec = p._build_pod_spec(_cfg(slug="shared-web", app_port=4096), slug="inst-1", token="t")
+    assert spec.env_vars["CATALYST_RUNTIME"] == "shared-web"
     assert spec.env_vars["CATALYST_EDITOR_PORT"] == "4096"
 
 

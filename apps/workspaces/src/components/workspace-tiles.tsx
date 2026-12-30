@@ -219,7 +219,7 @@ function OnboardingGuide({ onCreate }: { onCreate: () => void }) {
   const steps = [
     ["Create a Workspace", "A Workspace is your team space (a Forgejo org). Start with one below."],
     ["Add a Project", "A Project is a git repo inside the workspace — your code, notebooks, and files."],
-    ["Provision a Workload", "Pick a Container (JupyterLab, code-server, marimo, n8n, Langflow, Claude Code), size CPU/RAM/disk, and Provision. Your repo clones in."],
+    ["Provision a Workload", "Pick a Container (JupyterLab, code-server, Marimo), size CPU/RAM/disk, and Provision. Your repo clones in."],
     ["Connect & work", "Open the Workload UI, edit and run, commit — your commits appear back on the Project page."],
   ];
   return (

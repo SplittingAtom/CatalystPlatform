@@ -71,14 +71,6 @@ async def test_ssh_info_happy_path():
 
 
 @pytest.mark.asyncio
-async def test_ssh_info_n8n_uses_node_user():
-    ws = _workspace(runtime_slug="n8n")
-    with _patched_repo(ws):
-        out = await runtime_ssh_info(ws.id, _user(), None)
-    assert out["user"] == "node"
-
-
-@pytest.mark.asyncio
 async def test_ssh_info_404_unknown_runtime():
     repo = MagicMock()
     repo.get_workspace.return_value = None

@@ -1,14 +1,14 @@
 # python3.12-ds — shared data-science base for Catalyst Foundry runtimes.
 #
 # A reusable base (Python 3.12 + DuckDB / Polars / PyIceberg / pandas /
-# PyArrow) that data-capable Container definitions build FROM. The opencode
-# agent image layers Node + opencode on top of this (see ../opencode/).
+# PyArrow) that data-capable Container definitions build FROM: python-app
+# (../python-app/) and the Catalyst Agent image (../catalyst-agent-pi/).
 #
 # Nothing secret or environment-specific is baked here — lake/model/MCP
 # credentials arrive as env vars injected by compute at spin-up.
 #
 # Build + push (Forgejo OCI registry — NOT the retired localhost:30500):
-#   scripts/build-opencode-runtime.sh   (builds this base first, then opencode)
+#   scripts/build-app-runtimes.sh   (builds this base first, then the app runners)
 FROM python:3.12-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \

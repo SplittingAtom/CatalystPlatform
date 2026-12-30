@@ -1,5 +1,9 @@
 # Event-Driven Agents — Reactions, Agent Runtimes & the Event Hub Console
 
+> **2026-12-30 (CAT-403):** the opencode image and its `opencode-agent` Container were removed from
+> Foundry; agents run in Kaiju. A Reaction whose runtime is `opencode-agent` no longer dispatches.
+> Reactions themselves are retired by CAT-401; this page is kept until then.
+
 **Status:** Frozen since CAT-385, being retired. New agents, sessions, runs, definitions and Reactions are
 refused (HTTP 410) and no Reaction fires; existing sessions and definitions can be read. Use Kaiju to build and
 run agents. `COMPUTE_AGENTS_FROZEN=0` on the `compute` deployment lifts the freeze.
@@ -269,7 +273,7 @@ Console/event reads via the BFF: `GET /bff/event-hub/sse?streams=events:all`
 | Agent Job (k8s) | `core/compute/k8s_client.py` (`create_agent_job`, `read_agent_job_status`) |
 | Usage attribution | `services/compute/agent_usage.py` |
 | Result-loop / reaction events | `core/event_publishers.py` |
-| opencode headless entrypoint + primer | `docker/compute-runtimes/opencode/{entrypoint.sh,agent-run.sh,AGENTS.md}` |
+| opencode headless entrypoint + primer | removed with the opencode image (CAT-403) |
 | BFF proxy | `services/workspaces/app/routes/reactions_hub.py` |
 | Console UI | `apps/workspaces/src/app/event-hub/`, `.../components/event-hub/`, `.../lib/reactions.ts` |
 

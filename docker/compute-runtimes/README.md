@@ -4,7 +4,7 @@ Container images used as Compute-module workspace runtimes.
 
 Each image:
 
-- Runs a user-facing application (JupyterLab, code-server, Marimo, Langflow, or Claude Code CLI) on an HTTP port.
+- Runs a user-facing application (JupyterLab, code-server or Marimo) on an HTTP port.
 - Exposes an SSH daemon on port 22.
 - Provides a non-root `workspace` user (UID 1000) and `/home/workspace` as the working directory (mounted from the workspace's PVC at runtime).
 - Runs unprivileged — all Catalyst-specific configuration (SSH password, user tokens) is injected at pod-creation time by the provisioner via environment variables loaded from a per-workspace Kubernetes Secret.
@@ -51,5 +51,3 @@ docker push registry.catalyst.svc.cluster.local:5000/workspace-jupyterlab:latest
 | `jupyterlab`  | python:3.12-slim | 8888             | JupyterLab                          |
 | `code-server` | python:3.12-slim | 8080             | Browser-based VS Code               |
 | `marimo`      | python:3.12-slim | 2718             | Marimo reactive notebook            |
-| `langflow`    | python:3.12-slim | 7860             | Langflow visual LLM builder         |
-| `claude-code` | debian:bookworm  | 7681             | ttyd + Claude Code CLI              |

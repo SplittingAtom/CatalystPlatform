@@ -708,9 +708,9 @@ async def runtime_ssh_info(runtime_id: UUID,
             detail="Runtime is not running (SSH requires a ready Runtime)")
 
     settings = get_compute_settings()
-    # All catalog images create their login user at uid 1000; only the
-    # username differs (n8n's Alpine image ships ``node``).
-    ssh_user = "node" if (ws.runtime_slug or "").startswith("n8n") else "workspace"
+    # Every catalog image that runs as a development Runtime creates its
+    # login user as ``workspace`` at uid 1000.
+    ssh_user = "workspace"
     host, port = settings.ssh_host, ws.ssh_nodeport
     has_keys = bool(await run_in_threadpool(
         get_repository().list_ssh_keys, user.id))

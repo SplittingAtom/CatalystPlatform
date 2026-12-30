@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 
 from core.compute.admin_repository import ComputeAdminRepository
+from core.compute.retired import is_retired_container
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +28,8 @@ logger = logging.getLogger(__name__)
 # in our images) and multi-source forms pass through untouched.
 _CONTEXT_COPY_RE = re.compile(r"^COPY\s+(?!--)(\S+)\s+(\S+)\s*$")
 
-# Containers that share one image directory: several opencode Containers are
-# built from the single docker/compute-runtimes/opencode/ Dockerfile.
+# Containers whose image directory is not named after their slug.
 SLUG_TO_DIR: dict[str, str] = {
-    "opencode-agent": "opencode",
-    "opencode-tui": "opencode",
-    "opencode-web": "opencode",
     "catalyst-mlserver": "mlserver",
 }
 
@@ -102,7 +99,9 @@ def seed_builtin_dockerfiles(
     for runtime in repo.list_runtimes():
         if runtime.source_type.value != "builtin":
             continue
-        if runtime.has_dockerfile:
+        if runtime.has_dockerfile or is_retired_container(runtime.slug):
+            # Retired Containers (CAT-403) ship no Dockerfile; a row left in
+            # an older database is not a missing file worth a warning.
             skipped += 1
             continue
         dir_name = SLUG_TO_DIR.get(runtime.slug, runtime.slug)

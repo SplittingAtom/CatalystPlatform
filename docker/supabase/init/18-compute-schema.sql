@@ -528,9 +528,9 @@ ON CONFLICT (flag_key) DO NOTHING;
 -- legacy localhost:30500 in-cluster registry is retired. The registry host is
 -- still overridable per-deployment via COMPUTE_IMAGE_REGISTRY.
 --
--- The two opencode Container definitions intentionally share ONE image
--- (workspace-opencode): they differ only by entrypoint (web serve vs TUI over
--- the terminal), selected at runtime from the injected CATALYST_RUNTIME slug.
+-- Langflow, n8n, opencode and the Claude Code workspace are no longer seeded
+-- (CAT-403): agents run in Kaiju. Existing installs retire their rows with
+-- migrations/retire_agent_containers.sql.
 INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status)
 VALUES
     ('jupyterlab',  'JupyterLab (Python 3.12)', 'JupyterLab with Python 3.12 and sshd',
@@ -541,22 +541,7 @@ VALUES
         8080, 'builtin', 'ready'),
     ('marimo',      'Marimo Notebook',           'Marimo reactive notebook (Python 3.12)',
         'git.atom.splittingatom.io/catalyst-containers/workspace-marimo:latest',
-        2718, 'builtin', 'ready'),
-    ('langflow',    'Langflow',                  'Langflow visual LLM builder (Python 3.12)',
-        'git.atom.splittingatom.io/catalyst-containers/workspace-langflow:latest',
-        7860, 'builtin', 'ready'),
-    ('claude-code', 'Claude Code CLI',           'Debian workspace with Claude Code CLI preinstalled',
-        'git.atom.splittingatom.io/catalyst-containers/workspace-claude-code:latest',
-        7681, 'builtin', 'ready'),
-    ('n8n',         'n8n Workflow Automation',   'Visual workflow builder with 400+ integrations (Node.js)',
-        'git.atom.splittingatom.io/catalyst-containers/workspace-n8n:latest',
-        5678, 'builtin', 'ready'),
-    ('opencode-tui', 'opencode (Agent · TUI)',   'Lake-aware opencode coding agent in a terminal (TUI over the web terminal)',
-        'git.atom.splittingatom.io/catalyst-containers/workspace-opencode:latest',
-        7681, 'builtin', 'ready'),
-    ('opencode-web', 'opencode (Agent · Web)',   'Lake-aware opencode coding agent, web client (opencode serve)',
-        'git.atom.splittingatom.io/catalyst-containers/workspace-opencode:latest',
-        4096, 'builtin', 'ready')
+        2718, 'builtin', 'ready')
 ON CONFLICT (slug) DO NOTHING;
 
 -- Run-from-repo Application runners (supported_types: application only) —

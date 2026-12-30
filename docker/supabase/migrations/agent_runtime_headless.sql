@@ -1,6 +1,6 @@
 -- Headless Agent Runtime (spec 0caa3c5e · Phase 1).
 --
--- Lights up `type: agent` as an opencode HEADLESS run-to-completion substrate,
+-- Lights up `type: agent` as a HEADLESS run-to-completion substrate,
 -- ADDITIVE to the v1.4 persistent-protocol agent (foundry-agent) — an agent
 -- Runtime spawned WITH a prompt runs as a batch k8s Job (this migration's
 -- columns); one spawned without keeps the v1.4 Deployment/Service behaviour.
@@ -30,19 +30,5 @@ CREATE INDEX IF NOT EXISTS idx_compute_workspaces_reaction
 CREATE INDEX IF NOT EXISTS idx_compute_workspaces_agent_state
     ON compute_workspaces(agent_state) WHERE agent_state IN ('pending', 'running');
 
--- Register the headless opencode agent Container. ONE shared image
--- (workspace-opencode) already backs opencode-tui/-web; this row selects the
--- run-to-completion entrypoint via CATALYST_RUNTIME=opencode-agent and is the
--- only opencode Container that declares supported_types = {agent}.
-INSERT INTO compute_runtimes (slug, name, description, image, app_port, source_type, status, supported_types)
-VALUES
-    ('opencode-agent', 'opencode (Agent · Headless)',
-        'Headless opencode agent — runs an injected prompt to completion, then terminates (Reaction substrate)',
-        'git.atom.splittingatom.io/catalyst-containers/workspace-opencode:latest',
-        4096, 'builtin', 'ready', ARRAY['agent']::runtime_type[])
-ON CONFLICT (slug) DO UPDATE
-    SET supported_types = EXCLUDED.supported_types,
-        name            = EXCLUDED.name,
-        description      = EXCLUDED.description,
-        image           = EXCLUDED.image,
-        status          = EXCLUDED.status;
+-- The headless opencode Container ('opencode-agent') was registered here until
+-- CAT-403 removed opencode from the catalog; see retire_agent_containers.sql.

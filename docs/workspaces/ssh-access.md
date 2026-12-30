@@ -6,7 +6,7 @@ Code Remote-SSH, JetBrains Gateway, plain `ssh`/`scp`/`sftp`). Access is
 **public-key only** — no passwords, no root login.
 
 Supported development containers (all verified): **JupyterLab AI**,
-**VS Code (code-server)**, **Marimo**, **Marimo AI**, and **n8n**.
+**VS Code (code-server)**, **Marimo** and **Marimo AI**.
 Application, model, and agent Runtimes do not expose SSH.
 
 ## 1. Register your public key (once)
@@ -40,8 +40,7 @@ Runtime's exact endpoint, ready to copy:
 ssh -p <port> workspace@compute1.atom.splittingatom.io
 ```
 
-The username is `workspace` (the `n8n` runtime uses `node`); the dialog
-always shows the right one. Your project files are in `/home/workspace`,
+The username is `workspace`; the dialog shows it. Your project files are in `/home/workspace`,
 which is the same persistent volume the in-browser editor uses.
 
 Each Runtime gets its own port. The port **stays stable across

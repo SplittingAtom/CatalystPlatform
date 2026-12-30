@@ -246,8 +246,8 @@ CatalystPlatform/
 │   └── Dockerfile
 ├── terminal/                # Terminal container working directory
 ├── docker/                  # Infrastructure
-│   ├── compute-runtimes/    # Workspace runtime images (claude-code,
-│   │                        #   code-server, jupyterlab, langflow, marimo, n8n)
+│   ├── compute-runtimes/    # Workspace runtime images (jupyterlab,
+│   │                        #   code-server, marimo, python-app, node-app, mlserver)
 │   ├── postgres/init/       # Iceberg catalog init SQL (mounted as ConfigMap)
 │   ├── supabase/            # App DB init SQL + migrations (ConfigMap)
 │   └── terminal/            # Terminal container

@@ -123,7 +123,7 @@ async def test_user_resync_survives_per_workspace_failures():
 # --------------------------------------------------------------------------- #
 
 def test_sync_script_is_posix_and_fixes_strictmodes_hazards():
-    # Must run on busybox ash (n8n/Alpine): no bashisms.
+    # Must run on busybox ash (Alpine-based images): no bashisms.
     assert "[[" not in _SSH_KEY_SYNC_SCRIPT
     assert "$(" in _SSH_KEY_SYNC_SCRIPT  # command substitution is POSIX
     # StrictModes fix: home must lose group-write (fsGroup side effect).

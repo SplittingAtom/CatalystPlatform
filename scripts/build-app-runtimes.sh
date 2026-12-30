@@ -4,8 +4,7 @@
 #
 # Two images back the builtin 'python-app' and 'node-app' Containers
 # (supported_types: application). python-app layers on the python3.12-ds
-# base, which this script builds and pushes first (same base the opencode
-# runtime uses — rebuilding it here is idempotent).
+# base, which this script builds and pushes first (rebuilding it is idempotent).
 #
 # The legacy localhost:30500 in-cluster registry is NOT used here — images go
 # to git.atom.splittingatom.io/catalyst-containers, which every node can pull

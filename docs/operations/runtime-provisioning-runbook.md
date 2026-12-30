@@ -33,7 +33,7 @@ flips it back to `ready` and clears the message.
 | `Container cannot start (CreateContainerConfigError…)` | Referenced Secret/ConfigMap missing (env injection objects) | `kubectl get cm,secret -n catalyst-ws-<slug>`; re-run start to recreate |
 | `Pod is unschedulable — waiting for cluster capacity` | No node fits the cpu/mem request | Free capacity or lower the instance size; check node pressure/taints |
 | `FailedMount` / `FailedAttachVolume` | Longhorn volume can't attach/mount. `already mounted or mount point busy` = stale globalmount on the node | Usually self-heals after detach lag (30–60s). If stuck: `kubectl get volumeattachment \| grep <pvc>`, delete the stale pod; worst case restart k3s on the holding node. See troubleshooting: compute1 DiskPressure history |
-| `Workspace container crashed: … (exit N) after M restarts` | Entrypoint crash-looping (now detected on FIRST boot too) | `GET /runtimes/{id}/logs` or `kubectl logs -n catalyst-ws-<slug> deploy/ws-<slug>`. ttyd runtimes fail fast if their inner CLI is unresolvable (claude/opencode) |
+| `Workspace container crashed: … (exit N) after M restarts` | Entrypoint crash-looping (now detected on FIRST boot too) | `GET /runtimes/{id}/logs` or `kubectl logs -n catalyst-ws-<slug> deploy/ws-<slug>`. |
 | `Runtime did not become ready within Ns` (no cause suffix) | Probe never passed and nothing obviously failed | Check pod events + logs; likely the server never bound `app_port` — wrong `app_port` on the Container row is the classic |
 | `Workload not found in cluster after Ns of provisioning` | Deployment vanished mid-provision (crashed create, external delete) | Re-run start; if repeated, check compute-service logs during create |
 
@@ -56,8 +56,6 @@ kubectl get events -n catalyst-ws-<slug> --sort-by=.lastTimestamp | tail
 |---|---|---|
 | jupyterlab (8888) | TCP :8888 (jupyter serving) | token auth; Open URL appends `?token=` |
 | code-server (8080) | TCP :8080 | `--auth=none` by design; protection = slug obscurity + platform access control |
-| claude-code (7681) | TCP :7681 = ttyd up | Entrypoint verifies `claude` resolves BEFORE starting ttyd (fail-fast → CrashLoop → surfaced). A green status = working terminal since the 2026-07-26 image |
-| opencode-tui (7681) / opencode-web (4096) | TCP on the mode's port | Same fail-fast guard for `opencode` |
 
 ## Known environmental failure modes (documented, not code-fixable here)
 
@@ -72,7 +70,7 @@ kubectl get events -n catalyst-ws-<slug> --sort-by=.lastTimestamp | tail
 `scripts/bench/provision-reliability/harness.py` — run on compute1:
 ```
 CATALYST_EMAIL=… CATALYST_PASSWORD=… python3 harness.py \
-  --runtimes jupyterlab,claude-code,code-server,opencode-tui,opencode-web \
+  --runtimes jupyterlab,code-server,marimo \
   --attempts 20 --deadline 300 --out /tmp/bench          # create pass
 … --attempts 10 --mode lifecycle --out /tmp/bench-lc     # + stop/start/ready
 ```

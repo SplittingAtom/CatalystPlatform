@@ -2,7 +2,7 @@
 
 Catalyst Foundry is the standalone companion product to the Catalyst Data
 Lake: git-backed projects with on-demand containers (JupyterLab, code-server,
-Marimo, Langflow, n8n, Claude Code) that receive per-user lake credentials at
+Marimo) that receive per-user lake credentials at
 provision.
 
 **Product URL:** https://foundry.atom.splittingatom.io
@@ -16,7 +16,7 @@ a tile wall of every deployed Application) and
 |---|---|---|
 | [getting-started.md](getting-started.md) | New users | Workspace → project → container → the embedded view with its git bar, live CPU/RAM meters, and log drawer, in four steps |
 | [overview.md](overview.md) | Operators / contributors | Architecture, services, identity flow, instance model, runtime **types** (development/application/agent) + the agent invocation choke point, runtime-image contract, deploy |
-| [developer-guide.md](developer-guide.md) | Developers & agents | Working with Catalyst lake data from inside a container: `catalyst_lake`, REST, n8n, **invoking Foundry agents**, packages, commit & push |
+| [developer-guide.md](developer-guide.md) | Developers & agents | Working with Catalyst lake data from inside a container: `catalyst_lake`, REST, **invoking Foundry agents**, packages, commit & push |
 | [application-deploys.md](application-deploys.md) | Developers & agents | **Application deploys**: deploy a git ref or roll back; the call returns at once with an id, status shows the step and the reason for a failure, a failed dependency install leaves the previous version serving |
 | [model-serving.md](model-serving.md) | Data scientists / operators | **Model Serving**: deploy a trained model as a versioned REST endpoint — sources, the signature + dependency gate, wire format, keys and instance tokens, surge promote & rollback, the inference log |
 | [automl.md](automl.md) | Analysts / all users | **AutoML**: no-code model building per project — launch the studio workload, drop a CSV or Excel file, train in-container, save the scoring kit to repo `/models`, one-click deploy to Model Serving |

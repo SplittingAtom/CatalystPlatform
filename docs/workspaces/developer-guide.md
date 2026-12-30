@@ -1,8 +1,8 @@
 # Foundry Developer Guide — Working with Catalyst Data
 
 How to read and process Catalyst Data Lake data from inside a Foundry
-container. Applies equally to humans and to agents (Claude Code runtime or
-any process running in an instance).
+container. Applies equally to humans and to agents (any process
+running in an instance).
 
 ## Credentials are injected — never hardcode any
 
@@ -102,7 +102,7 @@ Errors raise `catalyst_lake.CatalystError` carrying the API's detail.
   body. For very large tables (e.g. `nyc.tlc_raw.yellow_trips`, 201M rows) pass `"engine": "datafusion"`
   (or `"auto"`), or call the DataFusion HTTP endpoint directly with your
   `X-API-Key`. Aggregate/filter server-side and keep result sets small. Details
-  and a Python example: [Time limits and long-running queries](../query.md#time-limits-and-long-running-queries-notebooks-workspaces-n8n).
+  and a Python example: [Time limits and long-running queries](../query.md#time-limits-and-long-running-queries-notebooks-workspaces).
 
 ## Any language: the REST API
 
@@ -118,18 +118,6 @@ Useful endpoints: `POST /query/sql`, `GET /tables`,
 `GET /query/{ns}/{table}?limit=N` (also reveals the schema),
 `GET /tables/{ns}/{table}/metadata`. Responses use the columnar envelope
 (`schema` + column-oriented `data`).
-
-## n8n automations
-
-The n8n runtime is pre-wired for Catalyst:
-
-- `$env` access is enabled — HTTP Request nodes can use
-  `{{ $env.CATALYST_API_URL }}` / `{{ $env.CATALYST_API_KEY }}`.
-- A **"Catalyst API"** Header-Auth credential (X-API-Key) is imported at
-  container start.
-- Every `workflows/*.json` in the project repo is auto-imported at start —
-  keep workflows in git as the source of truth (an `id` field is derived
-  from the filename if missing).
 
 ## Invoking a Foundry Agent
 
@@ -163,6 +151,10 @@ implementing the Foundry Agent Protocol; see
 [overview.md](overview.md#agents--the-invocation-choke-point).
 
 ## Event-driven agents (Reactions)
+
+> **2026-12-30 (CAT-403):** the opencode image and its `opencode-agent` Container were removed from
+> Foundry; agents run in Kaiju. A Reaction whose runtime is `opencode-agent` no longer dispatches.
+> Reactions themselves are retired by CAT-401; this section is kept until then.
 
 Wire a lake event to an agent with a **Reaction**: *when this event happens, wake
 this agent with this prompt, under these guardrails.* The event **is** the prompt

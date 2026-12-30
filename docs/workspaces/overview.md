@@ -88,7 +88,7 @@ Every Runtime carries a `type` (immutable after provision); the Container it
 runs must declare that type in its `supported_types`:
 
 - **development** — interactive editor/notebook (JupyterLab, code-server,
-  Marimo, Claude Code). Subject to the idle-hibernation reaper and the per-user
+  Marimo). Subject to the idle-hibernation reaper and the per-user
   running cap.
 - **application** — a long-running service published at
   `<subdomain>.app.foundry.atom.splittingatom.io` behind a per-app **access
@@ -182,17 +182,17 @@ monogram; hibernated or errored apps render dimmed and unclickable.
 
 Built from `docker/compute-runtimes/*`, pushed to the Forgejo OCI registry
 (`git.atom.splittingatom.io/catalyst-containers/workspace-<slug>`).
-Contract: app on its port (jupyterlab 8888, code-server 8080, marimo 2718,
-langflow 7860, n8n 5678, claude-code 7681), sshd on 22, uid-1000 user with
+Contract: app on its port (jupyterlab 8888, code-server 8080, marimo 2718),
+sshd on 22, uid-1000 user with
 `/home/workspace` as the PVC-mounted home, config via env. sshd is exposed
 per-Runtime on a NodePort (development type only; stable across
 hibernate/resume) with pubkey-only auth — the provisioner writes the owner's
 registered keys (Settings → SSH keys) into `~/.ssh/authorized_keys` via pod
 exec on every READY transition and on key changes, so no image rebuild is
 involved. `COMPUTE_SSH_HOST` is the advertised endpoint host. Python images
-preinstall `catalyst_lake`. The n8n image enables `$env` access, imports a
-"Catalyst API" credential, and auto-imports `workflows/*.json` from the repo
-at start. Admins can add runtimes from the **Containers** page: import an
+preinstall `catalyst_lake`. Langflow, n8n, opencode and the Claude Code workspace were
+removed on 2026-12-30 (CAT-403): agents run in Kaiju, and a Runtime on one of
+those Containers can no longer be created or started. Admins can add runtimes from the **Containers** page: import an
 image reference or build an inline Dockerfile (Kaniko → Forgejo registry).
 `docker/compute-runtimes/foundry-agent` is the reference **agent** adapter
 (FastAPI on 8099 implementing the Foundry Agent Protocol; queries the lake via

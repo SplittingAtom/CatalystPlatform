@@ -35,11 +35,11 @@ from services.models.keys import KEY_TYPES, limits_for
 # resolve_config: batch discriminator + spawn env
 # --------------------------------------------------------------------------- #
 
-def _runtime(supported, slug="opencode-agent"):
+def _runtime(supported, slug="headless-agent"):
     now = datetime.now(timezone.utc)
     return Runtime(
-        id=uuid4(), slug=slug, name="opencode agent", description=None,
-        image="registry/workspace-opencode:latest", app_port=4096,
+        id=uuid4(), slug=slug, name="headless agent", description=None,
+        image="registry/workspace-headless-agent:latest", app_port=4096,
         supported_types=supported, source_type=ComputeRuntimeSourceType.BUILTIN,
         source_image=None, status=ComputeRuntimeStatus.READY, owner_id=None,
         created_at=now, updated_at=now,
