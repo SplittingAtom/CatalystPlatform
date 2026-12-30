@@ -44,6 +44,9 @@ async def test_infer(
                 "X-Internal-Token": SERVING_INTERNAL_TOKEN,
                 "X-Serving-Source": "test",
                 "X-Serving-User": user.email or user.sub,
+                # Who is testing, as the id the deployment's owner is recorded
+                # with. A private model answers only its owner (CAT-391).
+                "X-Serving-User-Id": user.sub,
             },
             timeout=httpx.Timeout(60.0, connect=5.0),
         )

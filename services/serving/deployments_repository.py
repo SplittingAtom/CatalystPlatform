@@ -14,7 +14,8 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from core.base_repository import BaseRepository
-from services.serving.repository import AUTH_MODES, DEPLOYMENT_STATUSES
+from services.serving.repository import (ACCESS_LEVELS, ACCESS_WORKSPACE,
+                                         AUTH_MODES, DEPLOYMENT_STATUSES)
 
 logger = logging.getLogger(__name__)
 
@@ -23,19 +24,44 @@ class DeploymentsRepository(BaseRepository):
 
     def create_deployment(
         self, *, model_id: str, auth_mode: str, resource_profile: str,
-        created_by: str,
+        created_by: str, access: str = ACCESS_WORKSPACE,
     ) -> dict[str, Any]:
+        """The creator is the owner: the only caller of a private deployment."""
         if auth_mode not in AUTH_MODES:
             raise ValueError(f"invalid auth mode: {auth_mode}")
+        if access not in ACCESS_LEVELS:
+            raise ValueError(f"invalid access: {access}")
         with self._get_cursor() as cursor:
             cursor.execute(
                 """INSERT INTO serving.deployments
-                   (id, model_id, auth_mode, resource_profile, created_by)
-                   VALUES (%s,%s,%s,%s,%s)
+                   (id, model_id, auth_mode, resource_profile, created_by,
+                    access, owner_id)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s)
                    RETURNING *""",
-                (str(uuid4()), model_id, auth_mode, resource_profile, created_by),
+                (str(uuid4()), model_id, auth_mode, resource_profile, created_by,
+                 access, created_by),
             )
             return dict(cursor.fetchone())
+
+    def set_access(self, deployment_id: str, access: str) -> Optional[dict[str, Any]]:
+        """Change who can call a live deployment (CAT-391).
+
+        Refuses, by returning None, to make a public deployment private: the
+        check is in the statement so that a concurrent switch to public cannot
+        slip between a read and this write."""
+        if access not in ACCESS_LEVELS:
+            raise ValueError(f"invalid access: {access}")
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE serving.deployments
+                   SET access = %s, updated_at = now()
+                   WHERE id = %s AND deleted_at IS NULL
+                     AND (%s = 'workspace' OR auth_mode <> 'public')
+                   RETURNING *""",
+                (access, deployment_id, access),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
     def get_by_model(self, model_id: str) -> Optional[dict[str, Any]]:
         with self._get_cursor() as cursor:
@@ -75,7 +101,9 @@ class DeploymentsRepository(BaseRepository):
             cursor.execute(
                 """SELECT d.id, d.model_id, d.runtime_id, d.runtime_url,
                           d.status, d.auth_mode, d.logging_enabled,
-                          d.sampling_pct, m.workspace, m.project, m.slug,
+                          d.sampling_pct, d.access,
+                          COALESCE(d.owner_id, d.created_by) AS owner_id,
+                          m.workspace, m.project, m.slug,
                           v.version AS active_version, v.flavor, v.signature
                    FROM serving.deployments d
                    JOIN serving.models m ON m.id = d.model_id
@@ -237,6 +265,9 @@ class DeploymentsRepository(BaseRepository):
         hibernate_enabled: Optional[bool] = None,
         mcp_enabled: Optional[bool] = None,
     ) -> Optional[dict[str, Any]]:
+        """None when there is no such deployment, or when ``auth_mode`` is
+        ``public`` and the deployment is private (CAT-391): a private
+        deployment is never public."""
         if auth_mode is not None and auth_mode not in AUTH_MODES:
             raise ValueError(f"invalid auth mode: {auth_mode}")
         with self._get_cursor() as cursor:
@@ -254,10 +285,13 @@ class DeploymentsRepository(BaseRepository):
                        hibernate_enabled = COALESCE(%s, hibernate_enabled),
                        mcp_enabled = COALESCE(%s, mcp_enabled),
                        updated_at = now()
-                   WHERE id = %s RETURNING *""",
+                   WHERE id = %s
+                     AND NOT (%s IS NOT DISTINCT FROM 'public'
+                              AND access <> 'workspace')
+                   RETURNING *""",
                 (auth_mode, public_confirmed_by, public_confirmed_by,
                  public_confirmed_by, logging_enabled, sampling_pct,
-                 hibernate_enabled, mcp_enabled, deployment_id),
+                 hibernate_enabled, mcp_enabled, deployment_id, auth_mode),
             )
             row = cursor.fetchone()
             return dict(row) if row else None

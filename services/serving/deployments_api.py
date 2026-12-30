@@ -24,6 +24,7 @@ from services.serving.events import publish_serving_event
 from services.serving.orchestrator import (RESOURCE_PROFILES,
                                            QuotaExceededError)
 from services.serving.registry_api import _model_or_404, _require_access
+from services.serving.repository import ACCESS_LEVELS
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ class DeploymentCreate(BaseModel):
     version: Optional[int] = None          # default: latest valid version
     auth_mode: str = "api_key"
     resource_profile: str = "small"
+    # Who can call it (CAT-391): "workspace" (as before) or "private".
+    access: str = "workspace"
 
 
 class PromoteRequest(BaseModel):
@@ -179,6 +182,12 @@ async def create_deployment(
     model = _model_or_404(request, workspace, project, slug)
     if body.auth_mode not in ("api_key", "public"):
         raise HTTPException(status_code=400, detail="auth_mode must be api_key or public")
+    if body.access not in ACCESS_LEVELS:
+        raise HTTPException(
+            status_code=400, detail=f"access must be one of {sorted(ACCESS_LEVELS)}")
+    if body.access != "workspace" and body.auth_mode == "public":
+        raise HTTPException(
+            status_code=400, detail="a private model cannot be public")
     if body.resource_profile not in RESOURCE_PROFILES:
         raise HTTPException(
             status_code=400,
@@ -204,7 +213,8 @@ async def create_deployment(
     async with _revoke_on_error(temporary_key):
         deployment = state.deployments.create_deployment(
             model_id=str(model["id"]), auth_mode=body.auth_mode,
-            resource_profile=body.resource_profile, created_by=str(user.id))
+            resource_profile=body.resource_profile, created_by=str(user.id),
+            access=body.access)
         history = state.deployments.history_start(
             deployment_id=str(deployment["id"]), version_id=str(version["id"]),
             version=version["version"], action="deploy", actor=str(user.id))

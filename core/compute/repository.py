@@ -424,6 +424,17 @@ class ComputeRepository(BaseRepository):
                 params,
             )
 
+    def update_workspace_access_tier(self, workspace_id: UUID, access_tier: str) -> None:
+        """Change an application's access tier after creation (CAT-391). The
+        app forward-auth reads it from the row on every request."""
+        tier = AccessTier(getattr(access_tier, "value", access_tier)).value
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                "UPDATE compute_workspaces SET access_tier = %s, updated_at = now() "
+                "WHERE id = %s",
+                (tier, str(workspace_id)),
+            )
+
     def count_active_workspaces_for_owner(self, owner_id: UUID) -> int:
         """Count non-terminated workspaces owned by a user (for quota enforcement)."""
         with self._get_cursor() as cursor:
