@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 
 from services.serving.router.limits import RateLimiter
 from services.serving.router.state import ConfigCache, resolve_deployment
+from services.serving.router.use_log import UseLog
 from services.serving.router.translate import (TranslationError, openapi_for,
                                                records_to_v2,
                                                v2_to_predictions)
@@ -69,6 +70,7 @@ app.state.cache = ConfigCache(
 app.state.limiter = RateLimiter(
     valkey_host=VALKEY_HOST, valkey_port=VALKEY_PORT)
 app.state.used_keys = set()
+app.state.use = UseLog()
 
 from services.serving.router.inference_log_client import InferenceLogClient  # noqa: E402
 
@@ -88,6 +90,7 @@ async def _startup() -> None:
     async def flush_last_used() -> None:
         while True:
             await asyncio.sleep(_LAST_USED_FLUSH_SECONDS)
+            await app.state.use.report(CONTROL_PLANE_URL, INTERNAL_TOKEN)
             used, app.state.used_keys = app.state.used_keys, set()
             if not used:
                 continue
@@ -107,6 +110,11 @@ def _external(request: Request) -> bool:
     """True when the request arrived through the edge (Traefik stamps
     X-Forwarded-Host). Operator surfaces are in-cluster only."""
     return bool(request.headers.get("x-forwarded-host"))
+
+
+@app.on_event("shutdown")
+async def _shutdown() -> None:
+    await app.state.use.report(CONTROL_PLANE_URL, INTERNAL_TOKEN)
 
 
 @app.get("/healthz")
@@ -239,6 +247,7 @@ async def _resolve(request: Request, workspace: str, project: str, model: str,
                 429, "per-key rate limit exceeded", request_id, **{"Retry-After": "1"})
         if key.get("kind") != "instance_token":
             request.app.state.used_keys.add(key["id"])
+    request.app.state.use.saw(deployment, key)
     return deployment, key, None
 
 

@@ -33,6 +33,7 @@ from typing import Optional
 from uuid import UUID
 
 from core.compute.config import get_compute_settings
+from core.compute.first_commit import record_first_commit
 from core.compute.k8s_client import K8sClient, get_k8s_client
 from core.compute.metrics import (
     observe_cluster_snapshot,
@@ -78,6 +79,14 @@ def _interval_from_env() -> int:
         return max(0, int(raw))
     except ValueError:
         return DEFAULT_INTERVAL_SECONDS
+
+
+_DEPLOYED_TYPES = ("application", "model")
+
+
+def _type(ws) -> str:
+    rtype = getattr(ws, "type", "")
+    return str(getattr(rtype, "value", rtype))
 
 
 async def reconcile_once(
@@ -192,6 +201,10 @@ async def reconcile_once(
             logger.debug("refresh_workspace_runtime_status(%s): %s", ws.slug, e)
             stats["errors"] += 1
             continue
+
+        # The commit a new application runs (CAT-400).
+        if refreshed.status == WorkspaceStatus.READY and _type(refreshed) == "application":
+            await record_first_commit(repository, k8s, refreshed)
 
         # --- Instability (D10): >=3 restarts / 15 min -> Degraded +
         #     compute.runtime.unstable ONCE per episode; cleared when healthy.
@@ -337,7 +350,9 @@ async def reconcile_once(
         # Off by default; when enabled, delete instances that have been
         # STOPPED longer than the configured window. Volume goes with the
         # namespace — the Storage page commit-and-push is the rescue path.
+        # Never a deployment: only a person removes those (CAT-400, MGT-5).
         if (reaper.get("delete_enabled")
+                and _type(refreshed) not in _DEPLOYED_TYPES
                 and refreshed.status == WorkspaceStatus.STOPPED):
             try:
                 cutoff = datetime.now(timezone.utc) - timedelta(
@@ -379,6 +394,10 @@ async def reconcile_once(
         for w in orphans:
             st = str(getattr(w.status, "value", w.status))
             if st not in ("terminated", "error") or getattr(w, "locked", False):
+                continue
+            # An application that crashed was not destroyed by anyone: it and
+            # its volume wait for its owner (CAT-400, MGT-5).
+            if st == "error" and _type(w) == "application":
                 continue
             ta = w.terminated_at or w.updated_at
             if ta is not None and ta.tzinfo is None:

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from api.middleware.auth import get_current_user
+from core.compute.deploy_origin import origin_of
 from core.compute.forgejo_authz import forgejo_username_for
 from models.auth import CurrentUser
 from services.serving import registrations as work
@@ -217,7 +218,7 @@ async def start_registration(
         _spawn_watch(state, _then_revoke(work.run(
             state, registration=registration, model=model, user=user,
             signature=body.signature, credential=credential,
-            access=body.access), temporary_key))
+            access=body.access, origin=origin_of(request)), temporary_key))
     return _public(state, registration, model, user)
 
 
