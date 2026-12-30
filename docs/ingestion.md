@@ -160,6 +160,11 @@ Server Source ingestion includes security protections:
 
 **Default allowed paths:** `/data`, `/var/catalyst/data`, `/tmp`
 
+### S3 Drop-zone
+
+Files put in the landing bucket under `landing/{catalog}/{namespace}/{table}/` load by themselves.
+See [ingestion/dropzone.md](ingestion/dropzone.md).
+
 ### Bulk Import (Server-side)
 
 Import multiple files from a directory on the server:

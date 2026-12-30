@@ -598,6 +598,7 @@ def create_job_checked(repo: SchedulerRepository, job: JobCreate, user: CurrentU
     (POST /scheduler/jobs, /ingest/schedule*): cron, write-mode, python-admin
     and owner lake-read checks, then token/header encryption (spec §3.2 D9)."""
     reject_internal_job_type(job.job_type)
+    reject_dropzone_config(job.config)
 
     valid, error = repo.validate_cron(job.cron_expression)
     if not valid:
@@ -706,6 +707,18 @@ def reject_internal_job_type(job_type: JobType) -> None:
         )
 
 
+def reject_dropzone_config(*configs: Optional[dict]) -> None:
+    """Drop-zone jobs are created by the bucket notification, one per table
+    (core/ingestion_dropzone.py). They can be paused, rescheduled or deleted
+    here, but not written by hand."""
+    if any((c or {}).get("source_type") == "dropzone" for c in configs):
+        raise HTTPException(
+            status_code=400,
+            detail="Drop-zone jobs are managed by the platform. Change how a table's "
+            "files are loaded in dropzone_rules.",
+        )
+
+
 _LAKE_READING_JOB_TYPES = frozenset({JobType.QUERY, JobType.SCRIPT, JobType.FEATURE_DATASET_BUILD})
 
 
@@ -795,6 +808,7 @@ def update_job(
     existing = _get_job_for_mutation(repo, job_id, user)
     if update.config is not None:
         _require_config_owner(existing, user)
+        reject_dropzone_config(existing.config, update.config)
         require_python_script_admin(existing.job_type, update.config, user)
         require_owner_lake_read(existing.job_type, update.config, user)
         require_explicit_write_mode(existing.job_type, update.config)

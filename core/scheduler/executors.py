@@ -363,6 +363,12 @@ def execute_ingestion_job(job: Job) -> JobExecutionResult:
     target_table = config.get("target_table")
     normalize_columns = config.get("normalize_columns", True)
 
+    if source_type == "dropzone":
+        # Commits file by file and keeps its own etag ledger (spec Phase 5).
+        from core.ingestion_dropzone import run_dropzone_job
+
+        return JobExecutionResult(success=True, output=run_dropzone_job(job))
+
     if not target_table:
         raise JobExecutionError("Ingestion job requires 'target_table' in config")
 
