@@ -51,17 +51,17 @@ def _restricted_user(user_id: str) -> Optional[CurrentUser]:
     return UserApiKeysRepository(get_app_db_uri()).restricted_user_context(user_id)
 
 
-def _sign_in_enabled() -> bool:
+def _sign_in_allowed(resource_kind: str) -> bool:
     from core.oauth.settings import get_settings
 
-    return get_settings().enabled
+    return get_settings().allows(resource_kind)
 
 
 def resolve(token: str, kind: str) -> Optional[SignInPrincipal]:
     """The live token and the narrowed principal, else None: unknown, expired,
     revoked, ended connection, blocked application, deactivated person,
-    disabled MCP server, or sign-in switched off."""
-    if kind not in (tokens.ACCESS, tokens.INTERNAL) or not _sign_in_enabled():
+    disabled resource, or sign-in switched off for that kind of resource."""
+    if kind not in (tokens.ACCESS, tokens.INTERNAL):
         return None
     repository = _oauth_repository()
     if repository is None:
@@ -70,7 +70,7 @@ def resolve(token: str, kind: str) -> Optional[SignInPrincipal]:
     if info is None:
         return None
     registered = repository.get_resource(info.resource)
-    if registered is None or not registered.enabled:
+    if registered is None or not registered.enabled or not _sign_in_allowed(registered.kind):
         return None
     person = _restricted_user(info.user_id)
     if person is None:

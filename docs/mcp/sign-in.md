@@ -108,7 +108,8 @@ approves again. Both numbers are administrator settings.
 
 | Setting | Default | Effect |
 |---|---|---|
-| Allow sign-in | on | Off: no new sign-ins, sign-in tokens are refused within 30 seconds, renewals answer "try again later". Keys and session tokens are unaffected. Turning it back on restores existing connections. This is the way back if something goes wrong. |
+| Allow sign-in for MCP | on | Off, for the MCP servers: no new sign-ins, sign-in tokens are refused within 30 seconds, renewals answer "try again later". Keys and session tokens are unaffected. Turning it back on restores existing connections. This is the way back if something goes wrong. |
+| Allow sign-in for web applications | on | The same, for web applications that sign people in through Catalyst, such as [Hadron](../external-integration/hadron-sign-in.md). Turning one of the two off leaves the other working. |
 | Let applications register themselves | off | Dynamic registration. On: any client may register itself at `/oauth/register`. Leave off unless a client you need cannot use a metadata document. |
 | Days a connection lasts when unused | 30 | |
 | Days before it must be approved again | 90 | |
@@ -117,6 +118,14 @@ The same tab lists every application anybody has connected, with **Block** (ends
 refuses new ones) and every connection, with **Disconnect**.
 
 The API reads these settings at most ten seconds after a change.
+
+Which of the two switches governs a resource is its `kind`: `mcp` (the default) or `web`. A web
+application is registered with `"kind": "web"`; a later `PUT` without `kind` leaves it as it is.
+
+**Upgrading an install that has one switch:** apply
+`docker/supabase/migrations/add_web_sign_in_switch.sql` before rolling out the API image. The new
+switch starts with the value the old one has. Then set `"kind": "web"` on each web application already
+registered; until then it still answers to the MCP switch.
 
 ## Operating an MCP server with sign-in
 

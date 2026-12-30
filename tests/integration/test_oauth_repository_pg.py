@@ -23,7 +23,7 @@ from core.oauth import tokens
 from core.oauth.repository import OAuthRepository
 from core.oauth.repository_grants import revoke_user_grants_in_tx
 from models.auth import AuditEventType
-from tests.integration.oauth_support import (DB, INIT, MIGRATION, TABLES, Clock, _connect, _init_files,
+from tests.integration.oauth_support import (DB, INIT, MIGRATION, WEB_INIT, WEB_MIGRATION, TABLES, Clock, _connect, _init_files,
                                              _run_script, _snapshot, _swap_database, fresh_database)
 
 pytestmark = pytest.mark.skipif(not DB, reason="AUTH_TEST_DATABASE_URL not set")
@@ -110,7 +110,7 @@ def test_fresh_install_created_every_table_in_public(sql):
 def test_migration_and_init_rerun_change_nothing(sql):
     before = _snapshot(sql)
     assert len(before) > 80
-    for script in (MIGRATION, MIGRATION, INIT, INIT):
+    for script in (MIGRATION, MIGRATION, INIT, INIT, WEB_MIGRATION, WEB_MIGRATION, WEB_INIT):
         _run_script(sql, script)
     assert _snapshot(sql) == before
 
@@ -125,12 +125,14 @@ def test_migration_applies_to_a_database_without_it(database):
         conn = _connect(_swap_database(DB, name))
         cur = conn.cursor()
         for path in _init_files():
-            if path != INIT:
+            if path not in (INIT, WEB_INIT):
                 _run_script(cur, path)
         cur.execute("SELECT count(*) FROM pg_tables WHERE tablename LIKE 'oauth\\_%'")
         assert cur.fetchone()[0] == 0
         _run_script(cur, MIGRATION)
         _run_script(cur, MIGRATION)
+        _run_script(cur, WEB_MIGRATION)
+        _run_script(cur, WEB_MIGRATION)
         upgraded = _snapshot(cur)
         conn.close()
         fresh = _connect(database)
@@ -139,6 +141,35 @@ def test_migration_applies_to_a_database_without_it(database):
     finally:
         admin.cursor().execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
         admin.close()
+
+
+@pytest.mark.parametrize("was_on", [True, False])
+def test_the_web_switch_starts_where_the_one_switch_was(sql, was_on):
+    """An upgrade changes nobody's access: with sign-in off, all of it stays off."""
+    try:
+        sql.execute("DELETE FROM public.feature_flags WHERE flag_key = 'web_sign_in_enabled'")
+        sql.execute("UPDATE public.feature_flags SET enabled = %s WHERE flag_key = 'mcp_sign_in_enabled'", (was_on,))
+        _run_script(sql, WEB_MIGRATION)
+        sql.execute("SELECT flag_key, enabled FROM public.feature_flags WHERE flag_key LIKE '%%sign\\_in\\_enabled' "
+                    "ORDER BY 1")
+        assert sql.fetchall() == [("mcp_sign_in_enabled", was_on), ("web_sign_in_enabled", was_on)]
+        # Run again after an administrator has changed it: theirs stands.
+        sql.execute("UPDATE public.feature_flags SET enabled = %s WHERE flag_key = 'web_sign_in_enabled'",
+                    (not was_on,))
+        _run_script(sql, WEB_MIGRATION)
+        sql.execute("SELECT enabled FROM public.feature_flags WHERE flag_key = 'web_sign_in_enabled'")
+        assert sql.fetchone()[0] is (not was_on)
+    finally:
+        sql.execute("UPDATE public.feature_flags SET enabled = TRUE WHERE flag_key LIKE '%%sign\\_in\\_enabled'")
+
+
+def test_a_resource_keeps_its_kind_unless_told_otherwise(repo):
+    address = "https://desk.example.test"
+    save = lambda **k: repo.save_resource(slug="desk", resource=address, display_name="Desk", **k).kind  # noqa: E731
+    assert save() == "mcp"
+    assert save(kind="web") == "web"
+    assert save() == "web" and repo.get_resource(address).kind == "web"
+    assert save(kind="mcp") == "mcp"
 
 
 def test_rerun_never_overwrites_an_administrators_settings(sql):

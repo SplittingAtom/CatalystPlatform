@@ -35,12 +35,13 @@ import {
   connectionsError,
   lastUsedLabel,
   lifetimeProblem,
+  switchOffWarning,
 } from "@/lib/oauth-connections";
 import type { OAuthAdminClient, OAuthConnection, OAuthSignInSettings } from "@/types/oauth";
 import { ConnectionIdentity } from "./connection-identity";
 
 type Confirm =
-  | { kind: "off" }
+  | { kind: "off"; what: "mcp" | "web" }
   | { kind: "block"; client: OAuthAdminClient; connections: number }
   | { kind: "revoke"; connection: OAuthConnection };
 
@@ -121,18 +122,19 @@ export function McpSignInAdminTab() {
       {settings && (
         <section className="space-y-4">
           <div>
-            <h3 className="text-lg font-medium">Sign-in for MCP</h3>
+            <h3 className="text-lg font-medium">Sign-in through Catalyst</h3>
             <p className="text-sm text-muted-foreground">
-              Lets people connect an application to the Catalyst and Foundry MCP servers by signing in, instead
-              of pasting an API key. API keys work either way.
+              Lets people use their Catalyst account to connect an application to the MCP servers, and to sign
+              in to web applications such as Hadron. Each has its own switch. API keys work either way.
             </p>
           </div>
           <div className="flex items-start justify-between gap-4 rounded-md border p-4">
             <div>
-              <Label htmlFor="mcp-enabled">Allow sign-in</Label>
+              <Label htmlFor="mcp-enabled">Allow sign-in for MCP</Label>
               <p className="text-sm text-muted-foreground">
-                Off: applications connected by sign-in stop working within half a minute and nobody can connect a
-                new one. Connections are kept and work again when this is turned back on.
+                Off: applications connected to the MCP servers by sign-in stop working within half a minute and
+                nobody can connect a new one. Web applications are not affected. Connections are kept and work
+                again when this is turned back on.
               </p>
             </div>
             <Switch
@@ -141,7 +143,25 @@ export function McpSignInAdminTab() {
               checked={settings.enabled}
               disabled={busy}
               onCheckedChange={(on) =>
-                on ? run(() => saveOAuthSettings({ enabled: true })) : setConfirm({ kind: "off" })
+                on ? run(() => saveOAuthSettings({ enabled: true })) : setConfirm({ kind: "off", what: "mcp" })
+              }
+            />
+          </div>
+          <div className="flex items-start justify-between gap-4 rounded-md border p-4">
+            <div>
+              <Label htmlFor="web-enabled">Allow sign-in for web applications</Label>
+              <p className="text-sm text-muted-foreground">
+                Off: nobody can sign in to a web application through Catalyst, and people already signed in to one
+                are refused within about a minute. The MCP servers are not affected.
+              </p>
+            </div>
+            <Switch
+              id="web-enabled"
+              data-testid="web-enabled"
+              checked={settings.web_enabled}
+              disabled={busy}
+              onCheckedChange={(on) =>
+                on ? run(() => saveOAuthSettings({ web_enabled: true })) : setConfirm({ kind: "off", what: "web" })
               }
             />
           </div>
@@ -329,13 +349,13 @@ export function McpSignInAdminTab() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {confirm?.kind === "off" && "Turn off sign-in for MCP?"}
+              {confirm?.kind === "off" &&
+                (confirm.what === "web" ? "Turn off sign-in for web applications?" : "Turn off sign-in for MCP?")}
               {confirm?.kind === "block" && "Block this application?"}
               {confirm?.kind === "revoke" && "Disconnect this application?"}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {confirm?.kind === "off" &&
-                `${connections.length} connected application${connections.length === 1 ? "" : "s"} will stop working within half a minute. API keys keep working. Turning it back on restores the connections.`}
+              {confirm?.kind === "off" && switchOffWarning(confirm.what, connections)}
               {confirm?.kind === "block" &&
                 `${connectionLabel(confirm.client).heading}: ${confirm.connections} connection${confirm.connections === 1 ? "" : "s"} will end now, for everyone, and it cannot connect again until you unblock it. Unblocking does not bring the connections back.`}
               {confirm?.kind === "revoke" &&
@@ -350,7 +370,8 @@ export function McpSignInAdminTab() {
               onClick={(event) => {
                 event.preventDefault();
                 if (!confirm) return;
-                if (confirm.kind === "off") run(() => saveOAuthSettings({ enabled: false }));
+                if (confirm.kind === "off")
+                  run(() => saveOAuthSettings(confirm.what === "web" ? { web_enabled: false } : { enabled: false }));
                 else if (confirm.kind === "block") run(() => setOAuthClientBlocked(confirm.client.id, true));
                 else run(() => revokeConnection(confirm.connection.id));
               }}

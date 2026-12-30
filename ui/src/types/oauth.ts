@@ -40,7 +40,8 @@ export interface OAuthConnection {
     verified_host: string | null;
     blocked: boolean;
   };
-  resource: { address: string; name: string };
+  /** `kind` decides which switch governs it: the MCP servers or web applications. */
+  resource: { address: string; name: string; kind?: "mcp" | "web" };
   scope: string[];
   connected_at: string | null;
   last_used_at: string | null;
@@ -65,7 +66,10 @@ export interface OAuthAdminClient {
 
 /** The switches and lifetimes: GET/PUT /oauth/admin/settings. */
 export interface OAuthSignInSettings {
+  /** Sign-in for the MCP servers. */
   enabled: boolean;
+  /** Sign-in for web applications such as Hadron. */
+  web_enabled: boolean;
   dynamic_registration: boolean;
   refresh_days: number;
   max_days: number;

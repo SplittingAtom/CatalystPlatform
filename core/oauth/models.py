@@ -10,6 +10,11 @@ KIND_METADATA_DOCUMENT = "metadata_document"
 KIND_PRE_REGISTERED = "pre_registered"
 KIND_DYNAMIC = "dynamic"
 
+# What a token is issued for. Each has its own off switch (CAT-369).
+RESOURCE_MCP = "mcp"
+RESOURCE_WEB = "web"
+RESOURCE_KINDS = (RESOURCE_MCP, RESOURCE_WEB)
+
 
 def _scope(value: Any) -> tuple[str, ...]:
     return tuple(sorted(set(value or ())))
@@ -24,6 +29,7 @@ class Resource:
     scopes: tuple[str, ...]
     service_account_id: Optional[str]
     enabled: bool
+    kind: str = RESOURCE_MCP
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> "Resource":
@@ -31,7 +37,7 @@ class Resource:
             id=str(row["id"]), slug=row["slug"], resource=row["resource"],
             display_name=row["display_name"], scopes=_scope(row["scopes"]),
             service_account_id=str(row["service_account_id"]) if row.get("service_account_id") else None,
-            enabled=bool(row["enabled"]),
+            enabled=bool(row["enabled"]), kind=row["kind"],
         )
 
 

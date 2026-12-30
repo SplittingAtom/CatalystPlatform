@@ -99,7 +99,7 @@ def http(database, repo, clock, accounts, switches, monkeypatch):
     from core.user_api_keys_repository import UserApiKeysRepository
 
     monkeypatch.setattr(oauth_principal, "_oauth_repository", lambda: repo)
-    monkeypatch.setattr(oauth_principal, "_sign_in_enabled", lambda: switches["settings"].enabled)
+    monkeypatch.setattr(oauth_principal, "_sign_in_allowed", lambda kind: switches["settings"].allows(kind))
     monkeypatch.setattr(oauth_principal, "_restricted_user", lambda user_id: UserApiKeysRepository(
         database, use_pool=False).restricted_user_context(user_id))
     monkeypatch.setattr(introspection_service, "_registered_module_actions", lambda: MODULES)
@@ -305,7 +305,7 @@ def test_exchange_is_not_advertised_and_refuses_while_sign_in_is_off(http, conne
         "grant_types_supported"]
     app = connect()
     token = internal(http, app)
-    switches["settings"] = OAuthSettings(enabled=False, dynamic_registration=False)
+    switches["settings"] = OAuthSettings(enabled=False, dynamic_registration=False, web_enabled=True)
     oauth_error(exchange(http, app["access"]), "temporarily_unavailable", 503)
     assert http.get("/catalog/things", headers=bearer(token)).status_code == 401   # and existing ones stop
 

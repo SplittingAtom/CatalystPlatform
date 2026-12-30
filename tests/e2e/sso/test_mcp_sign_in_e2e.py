@@ -698,7 +698,8 @@ def test_ac8_the_off_switch_stops_sign_in_and_leaves_keys_working(person, admin)
         assert admin.put("/oauth/admin/settings", json={"enabled": False}).status_code == 200
         took = refused_within(30, lambda: call(CATALYST, "list_streams", token=connection.access))
         print(f"off switch: sign-in token refused after {took:.0f} s")
-        assert httpx.get(f"{API}/.well-known/oauth-authorization-server").status_code == 404
+        # Still there for web applications, whose switch is a separate one.
+        assert httpx.get(f"{API}/.well-known/oauth-authorization-server").status_code == 200
         assert httpx.get(OwnClient(CATALYST).client_id).status_code == 200       # (the client itself is fine)
         refused = httpx.get(f"{API}/oauth/authorize", params={"client_id": connection.client_id},
                             follow_redirects=False)

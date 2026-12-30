@@ -182,7 +182,8 @@ sequenceDiagram
   and a disconnect button.
 - **Administrator.** The same list for everyone; blocking a client; the dynamic-registration
   switch;
-  a switch that turns sign-in for MCP off and leaves keys working.
+  a switch that turns sign-in for MCP off and leaves keys working. Web applications that sign
+  people in through Catalyst have a switch of their own (CAT-369).
 - **Automatic.** Deactivating a person, a password change and an administrator revocation each
   end that person's grants. The two caches between a token and an MCP server add up to about 90
   seconds today; the build should bring this under 30.

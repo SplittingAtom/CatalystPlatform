@@ -9,8 +9,8 @@ Hadron asks for the `read` scope. It uses its token for one thing: asking
 
 ## What you need
 
-- Catalyst's API over https, with MCP sign-in allowed (Settings, or `PUT /oauth/admin/settings`). The same switch
-  turns Hadron's sign-in off.
+- Catalyst's API over https, with sign-in for web applications allowed (User Management → MCP sign-in, or
+  `PUT /oauth/admin/settings` with `web_enabled`). It is separate from the switch for the MCP servers.
 - Hadron's web address over https. The examples use `https://hadron.example.com` and
   `https://catalyst-api.example.com`.
 - A Catalyst super admin, signed in. `$TOKEN` below is their session token.
@@ -40,7 +40,7 @@ The resource is Hadron's web address with no path and no slash at the end. It mu
 ```bash
 curl -X PUT https://catalyst-api.example.com/oauth/admin/resources/hadron \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"resource": "https://hadron.example.com", "display_name": "Hadron", "scopes": ["read"]}'
+  -d '{"resource": "https://hadron.example.com", "display_name": "Hadron", "scopes": ["read"], "kind": "web"}'
 
 curl -X POST https://catalyst-api.example.com/oauth/admin/clients \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -72,4 +72,5 @@ group is sent back to a page that says who to ask.
 | To | Do |
 |---|---|
 | Stop one person | Take them out of both groups, or deactivate them. They are out of Hadron within 60 seconds |
-| Stop everybody | Block the client: `POST /oauth/admin/clients/{id}/block` |
+| Stop everybody | Block the client: `POST /oauth/admin/clients/{id}/block`. Its connections end |
+| Pause every web application | Turn off **Allow sign-in for web applications**. Connections are kept for when it is turned on again |

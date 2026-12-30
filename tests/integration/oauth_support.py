@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 INIT_DIR = ROOT / "docker/supabase/init"
 INIT = INIT_DIR / "26-mcp-sign-in.sql"
 MIGRATION = ROOT / "docker/supabase/migrations/add_mcp_sign_in.sql"
+WEB_INIT = INIT_DIR / "30-web-sign-in-switch.sql"
+WEB_MIGRATION = ROOT / "docker/supabase/migrations/add_web_sign_in_switch.sql"
 TABLES = ("oauth_resources", "oauth_clients", "oauth_grants", "oauth_authorization_codes", "oauth_tokens")
 
 

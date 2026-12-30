@@ -1,14 +1,15 @@
-"""Administrator settings for MCP sign-in, and the deployment's addresses.
+"""Administrator settings for sign-in through Catalyst, and the deployment's addresses.
 
 Switches are feature flags and the two lifetimes are app_config rows, so the
 existing configuration screens, history and audit apply to them:
 
-* ``mcp_sign_in_enabled``              the off switch (keys keep working)
+* ``mcp_sign_in_enabled``              the off switch for the MCP servers (keys keep working)
+* ``web_sign_in_enabled``              the off switch for web applications such as Hadron (CAT-369)
 * ``mcp_dynamic_registration_enabled`` D3, off by default
 * ``mcp_sign_in_refresh_days``         D6, 30: a connection unused this long ends
 * ``mcp_sign_in_max_days``             D6, 90: a connection never outlives this
 
-Everything fails closed: when the database cannot be read both switches read
+Everything fails closed: when the database cannot be read every switch reads
 as off (``FEATURE_*`` environment fallback, default false).
 """
 
@@ -21,9 +22,12 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Mapping, Optional
 
+from core.oauth.models import RESOURCE_MCP, RESOURCE_WEB
+
 logger = logging.getLogger(__name__)
 
 FLAG_ENABLED = "mcp_sign_in_enabled"
+FLAG_WEB_ENABLED = "web_sign_in_enabled"
 FLAG_DYNAMIC_REGISTRATION = "mcp_dynamic_registration_enabled"
 KEY_REFRESH_DAYS = "mcp_sign_in_refresh_days"
 KEY_MAX_DAYS = "mcp_sign_in_max_days"
@@ -45,11 +49,20 @@ TEST_INSECURE_ORIGINS_ENV = "OAUTH_TEST_INSECURE_CLIENT_ORIGINS"
 
 @dataclass(frozen=True)
 class OAuthSettings:
-    enabled: bool
+    enabled: bool                            # for the MCP servers
     dynamic_registration: bool
     refresh_days: int = DEFAULT_REFRESH_DAYS
     max_days: int = DEFAULT_MAX_DAYS
     access_ttl_seconds: int = ACCESS_TOKEN_TTL_SECONDS
+    web_enabled: bool = False                # for web applications
+
+    def allows(self, resource_kind: str) -> bool:
+        """Whether sign-in is on for this kind of resource. An unknown kind is refused."""
+        return {RESOURCE_MCP: self.enabled, RESOURCE_WEB: self.web_enabled}.get(resource_kind, False)
+
+    @property
+    def any_enabled(self) -> bool:
+        return self.enabled or self.web_enabled
 
     @property
     def refresh_ttl_seconds(self) -> int:
@@ -90,17 +103,20 @@ def read_settings() -> OAuthSettings:
     from config.settings import is_auth_enabled, is_feature_enabled
 
     try:
-        enabled = bool(is_auth_enabled()) and bool(is_feature_enabled(FLAG_ENABLED))
+        auth = bool(is_auth_enabled())
+        enabled = auth and bool(is_feature_enabled(FLAG_ENABLED))
+        web_enabled = auth and bool(is_feature_enabled(FLAG_WEB_ENABLED))
         dynamic = enabled and bool(is_feature_enabled(FLAG_DYNAMIC_REGISTRATION))
     except Exception as exc:
-        logger.error("MCP sign-in switches unreadable, treating as off: %s", type(exc).__name__)
+        logger.error("Sign-in switches unreadable, treating as off: %s", type(exc).__name__)
         return OAuthSettings(enabled=False, dynamic_registration=False)
     try:
         refresh, maximum = clamp_days(_read_config_value(KEY_REFRESH_DAYS), _read_config_value(KEY_MAX_DAYS))
     except Exception as exc:
         logger.warning("MCP sign-in lifetimes unreadable, using defaults: %s", type(exc).__name__)
         refresh, maximum = DEFAULT_REFRESH_DAYS, DEFAULT_MAX_DAYS
-    return OAuthSettings(enabled=enabled, dynamic_registration=dynamic, refresh_days=refresh, max_days=maximum)
+    return OAuthSettings(enabled=enabled, dynamic_registration=dynamic, refresh_days=refresh, max_days=maximum,
+                         web_enabled=web_enabled)
 
 
 class SettingsCache:

@@ -809,6 +809,55 @@ def test_switched_off_everything_refuses_and_connections_are_kept_for_later(flow
     assert f.refresh(body["refresh_token"]).status_code == 200
 
 
+DESK = "https://desk.example.test"       # a web application, such as Hadron
+
+
+@pytest.mark.parametrize("off,on", [("mcp", "web"), ("web", "mcp")])
+def test_each_switch_stops_its_own_kind_and_leaves_the_other_working(flow, world, http, off, on):
+    world.repo().save_resource(slug="desk", resource=DESK, display_name="Desk", kind="web")
+    world.settings = replace(world.settings, enabled=True, web_enabled=True)
+    flows = {"mcp": flow(), "web": flow(resource=DESK)}
+    bodies = {kind: f.connect() for kind, f in flows.items()}
+    parked = {kind: f.request_id() for kind, f in flows.items()}
+    code = flows[off].code()
+    world.settings = replace(world.settings, enabled=off != "mcp", web_enabled=off != "web")
+
+    stopped, working = flows[off], flows[on]
+    refused(stopped.authorize(), "disabled", 404)
+    for call in (http.get(f"/oauth/consent/{parked[off]}", headers=stopped.person["headers"]),
+                 stopped.decide(parked[off])):
+        assert call.status_code == 404 and call.json()["detail"]["code"] == "disabled"
+    oauth_error(stopped.exchange(code), "temporarily_unavailable", 503)
+    oauth_error(stopped.refresh(bodies[off]["refresh_token"]), "temporarily_unavailable", 503)
+
+    assert http.get("/.well-known/oauth-authorization-server").status_code == 200
+    assert working.decide(parked[on]).status_code == 200
+    assert working.refresh(bodies[on]["refresh_token"]).status_code == 200
+    assert "access_token" in flow(resource=working.resource).connect()
+
+    # Nothing was used up while it was off.
+    world.settings = replace(world.settings, enabled=True, web_enabled=True)
+    assert stopped.exchange(code).status_code == 200
+    assert stopped.refresh(bodies[off]["refresh_token"]).status_code == 200
+
+
+def test_with_mcp_off_an_unknown_server_is_refused_without_fetching_the_client(flow, world):
+    world.settings = replace(world.settings, enabled=False, web_enabled=True)
+    before = list(world.fetches)
+    for resource in (RESOURCE, "https://nowhere.example.test/mcp", None):
+        refused(flow(client_id="https://new.example.test/client.json").authorize(resource=resource), "disabled", 404)
+    assert world.fetches == before
+
+
+def test_a_web_resource_named_for_an_mcp_token_does_not_get_past_the_mcp_switch(flow, world):
+    world.repo().save_resource(slug="desk", resource=DESK, display_name="Desk", kind="web")
+    f = flow()
+    body, code = f.connect(), f.code()
+    world.settings = replace(world.settings, enabled=False, web_enabled=True)
+    oauth_error(f.exchange(code, resource=DESK), "temporarily_unavailable", 503)
+    oauth_error(f.refresh(body["refresh_token"], resource=DESK), "temporarily_unavailable", 503)
+
+
 def test_every_endpoint_is_rate_limited(flow, world, http, monkeypatch):
     monkeypatch.setattr(common, "LIMITS", {name: 2 for name in common.LIMITS})
     f = flow()

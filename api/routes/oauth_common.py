@@ -133,14 +133,15 @@ async def calling_service_account(request: Request) -> Optional[str]:
 
 # -- connected applications (CAT-360) -------------------------------------------
 
-def connection_view(view: Any, resources: dict[str, str], *, with_person: bool = False) -> dict[str, Any]:
+def connection_view(view: Any, resources: dict[str, Any], *, with_person: bool = False) -> dict[str, Any]:
     """One connected application, as the Settings and administration lists show
     it. Ids, names and times: nothing that authenticates."""
     from urllib.parse import urlsplit
 
-    from core.oauth.models import KIND_METADATA_DOCUMENT
+    from core.oauth.models import KIND_METADATA_DOCUMENT, RESOURCE_MCP
 
     grant = view.grant
+    known = grant.resource in resources
     verified = view.client_kind == KIND_METADATA_DOCUMENT
 
     def when(value: Any) -> Optional[str]:
@@ -152,7 +153,8 @@ def connection_view(view: Any, resources: dict[str, str], *, with_person: bool =
                    "client_id": view.client_id,
                    "verified_host": urlsplit(view.client_id).hostname if verified else None,
                    "blocked": view.client_blocked},
-        "resource": {"address": grant.resource, "name": resources.get(grant.resource, grant.resource)},
+        "resource": {"address": grant.resource, "name": resources[grant.resource].display_name if known else grant.resource,
+                     "kind": resources[grant.resource].kind if known else RESOURCE_MCP},
         "scope": list(grant.scope),
         "connected_at": when(grant.consented_at),
         "last_used_at": when(grant.last_used_at),
@@ -165,7 +167,7 @@ def connection_view(view: Any, resources: dict[str, str], *, with_person: bool =
 
 def list_connections(*, user_id: Optional[str]) -> list[dict[str, Any]]:
     repo = get_repo()
-    resources = {r.resource: r.display_name for r in repo.list_resources()}
+    resources = {r.resource: r for r in repo.list_resources()}
     return [connection_view(v, resources, with_person=user_id is None) for v in repo.list_grants(user_id=user_id)]
 
 

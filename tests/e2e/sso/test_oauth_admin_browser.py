@@ -216,7 +216,8 @@ def test_the_off_switch_refuses_sign_in_and_leaves_keys_working(page, app, perso
         page.get_by_test_id("mcp-confirm").click()
         panel.locator('[data-testid="mcp-enabled"][aria-checked="false"]').wait_for()
         page.wait_for_timeout(11_000)               # the API reads its switches at most every 10 s
-        assert httpx.get(f"{API}/.well-known/oauth-authorization-server").status_code == 404
+        # Still there for web applications, whose switch is a separate one.
+        assert httpx.get(f"{API}/.well-known/oauth-authorization-server").status_code == 200
         refused = httpx.get(Attempt(app["client_id"]).url, follow_redirects=False)
         assert refused.status_code == 404 and "location" not in refused.headers
         assert not _active(connection)
