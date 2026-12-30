@@ -32,6 +32,7 @@ mod config;
 mod flight;
 mod groups;
 mod http;
+mod ingest;
 mod lake_gate;
 mod policy;
 mod query;
@@ -127,6 +128,10 @@ async fn main() -> Result<()> {
     };
     tokio::spawn(metrics::serve(gate.clone(), limiter.clone(), lake_gate.clone()));
 
+    // CAT-165: uploads (DoPut), off unless FLIGHT_PUT_ENABLED=true.
+    let put = ingest::PutService::new(ingest::PutConfig::from_env()?);
+    info!("Flight uploads (DoPut) enabled: {}", put.config.enabled);
+
     // Create the Flight (gRPC) server with shared resources
     let flight_server = FlightServer::with_shared(
         config.clone(),
@@ -136,6 +141,7 @@ async fn main() -> Result<()> {
         limiter.clone(),
         lake_gate.clone(),
         authenticator.clone(),
+        put,
     );
     let flight_addr = config.flight_addr();
 

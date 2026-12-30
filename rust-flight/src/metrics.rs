@@ -25,6 +25,7 @@ async fn render(
     let mut out = gate.render_prometheus();
     out.push_str(&limiter.render_prometheus());
     out.push_str(&lake_gate.render_prometheus());
+    out.push_str(&crate::ingest::metrics::render_prometheus());
     out.push_str(&crate::policy::masking::render_default_salt_metric(
         crate::policy::masking::default_salt_in_use(),
     ));

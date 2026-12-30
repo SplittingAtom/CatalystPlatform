@@ -223,6 +223,37 @@ fn build_iceberg_table(
         .context("Failed to build Iceberg Table")
 }
 
+/// Load a table's full metadata from its current metadata file.
+///
+/// `catalog_config` is the catalog's answer for the table: standard Iceberg S3
+/// property keys, which the opendal storage backend understands natively.
+pub async fn load_iceberg_table(
+    table_id: &str,
+    metadata_location: &str,
+    catalog_config: &HashMap<String, String>,
+) -> Result<IcebergTable> {
+    // Table identifier from the dotted name (e.g., "baseball.mlb.batting")
+    let parts: Vec<&str> = table_id.split('.').collect();
+    let (table_name, namespace) = match parts.split_last() {
+        Some((name, ns)) if matches!(ns.len(), 1 | 2) => (*name, ns),
+        _ => anyhow::bail!("Invalid table identifier for Iceberg: {}", table_id),
+    };
+    let namespace =
+        NamespaceIdent::from_strs(namespace).context("Failed to build NamespaceIdent")?;
+    let table_ident = TableIdent::new(namespace, table_name.to_string());
+
+    let file_io = build_file_io(catalog_config);
+    let metadata_bytes = file_io
+        .new_input(metadata_location)
+        .context("Failed to create input for metadata file")?
+        .read()
+        .await
+        .context("Failed to read metadata file from S3")?;
+    let table_metadata: iceberg::spec::TableMetadata = serde_json::from_slice(&metadata_bytes)
+        .context("Failed to parse Iceberg metadata JSON")?;
+    build_iceberg_table(file_io, table_metadata, table_ident, metadata_location)
+}
+
 /// Build a `SessionContext` with a bounded, spill-capable runtime (C0-F3).
 ///
 /// A `FairSpillPool` sized to `DATAFUSION_MEMORY_POOL_MB` reserves headroom for
@@ -510,6 +541,19 @@ impl QueryExecutor {
         let refs = [table_id.to_string()];
         let (masks, _) = self.evaluate_policies(&refs, token, principal).await?;
         Ok(masks)
+    }
+
+    /// Whether a Shield row policy applies to this caller on `table_id`. Errors
+    /// (fail closed) when the table is denied or Shield cannot answer.
+    pub async fn has_row_policy(
+        &self,
+        token: Option<&str>,
+        principal: Option<&Principal>,
+        table_id: &str,
+    ) -> Result<bool> {
+        let refs = [table_id.to_string()];
+        let (_, row_filters) = self.evaluate_policies(&refs, token, principal).await?;
+        Ok(!row_filters.is_empty())
     }
 
     /// The count(*) fast-path answer, if this query qualifies and metadata has it.
@@ -821,22 +865,8 @@ impl QueryExecutor {
             table_id, metadata_location
         );
 
-        // Build FileIO with S3 credentials from the REST catalog response.
-        // The catalog config uses standard Iceberg S3 property keys that
-        // the opendal storage backend understands natively.
-        let file_io = build_file_io(catalog_config);
-
-        // Read metadata JSON from the metadata location
-        let metadata_input = file_io
-            .new_input(metadata_location)
-            .context("Failed to create input for metadata file")?;
-        let metadata_bytes = metadata_input
-            .read()
-            .await
-            .context("Failed to read metadata file from S3")?;
-        let table_metadata: iceberg::spec::TableMetadata =
-            serde_json::from_slice(&metadata_bytes)
-                .context("Failed to parse Iceberg metadata JSON")?;
+        let table = load_iceberg_table(table_id, metadata_location, catalog_config).await?;
+        let table_metadata = table.metadata();
 
         // Empty-table fast path: if the table has no snapshots yet, iceberg-datafusion
         // panics when asked to scan it. Register a schema-only MemTable so SELECTs and
@@ -852,22 +882,6 @@ impl QueryExecutor {
             );
             return Ok(Arc::new(provider));
         }
-
-        // Build table identifier from the dotted name (e.g., "baseball.mlb.batting")
-        let parts: Vec<&str> = table_id.split('.').collect();
-        let (ns_parts, tbl_name) = if parts.len() == 3 {
-            (vec![parts[0], parts[1]], parts[2])
-        } else if parts.len() == 2 {
-            (vec![parts[0]], parts[1])
-        } else {
-            anyhow::bail!("Invalid table identifier for Iceberg: {}", table_id);
-        };
-
-        let namespace = NamespaceIdent::from_strs(ns_parts)
-            .context("Failed to build NamespaceIdent")?;
-        let table_ident = TableIdent::new(namespace, tbl_name.to_string());
-
-        let table = build_iceberg_table(file_io, table_metadata, table_ident, metadata_location)?;
 
         // Create the DataFusion table provider from the Iceberg table.
         // (iceberg-datafusion 0.10 moved the catalog-less constructor to

@@ -266,6 +266,8 @@ PUBLIC_ENDPOINTS = {
     "/auth/login",
     "/auth/refresh",
     "/auth/webhook/password-changed",  # identity-provider webhook for password changes
+    # MinIO bucket notifications (CAT-167): the handler checks the shared secret.
+    "/ingest/events/s3",
     # Token introspection (CAT-197) authenticates its caller itself: an
     # inactive credential must get 200 {"active": false}, not a 401.
     "/auth/introspect",

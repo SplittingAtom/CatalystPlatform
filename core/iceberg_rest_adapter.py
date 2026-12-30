@@ -1291,6 +1291,10 @@ class IcebergRestAdapter:
         try:
             iceberg_table.catalog.commit_table(iceberg_table, requirements, updates)
         except CommitFailedException as e:
+            # The committer built on an old version, possibly one this process
+            # served from its cache (another process committed since). Drop it,
+            # or every retry reloads the same old version until the TTL ends.
+            self.catalog.invalidate_table_cache(table_identifier)
             raise ValueError(f"Commit conflict: {e}") from e
         except Exception as e:
             logger.error(f"Commit failed for {table_identifier}: {e}")

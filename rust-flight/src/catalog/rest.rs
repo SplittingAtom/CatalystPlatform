@@ -152,6 +152,47 @@ pub struct TableIdentifier {
     pub name: String,
 }
 
+/// Why the catalog did not confirm a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitFailure {
+    /// 409: another writer got there first. Nothing was applied.
+    Conflict(String),
+    /// 401/403: the caller may not write this table. Nothing was applied.
+    Denied(String),
+    /// Any other definite refusal. Nothing was applied.
+    Rejected(String),
+    /// No definite answer (timeout, connection lost, server error): the commit
+    /// may have been applied.
+    Unknown(String),
+}
+
+/// A commit waits longer than a read: giving up early leaves its outcome unknown.
+const COMMIT_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The message of an Iceberg REST error body, capped.
+fn error_message(body: &str) -> String {
+    let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let message = parsed.as_ref().and_then(|v| {
+        ["/detail/error/message", "/error/message", "/detail"]
+            .iter()
+            .find_map(|path| v.pointer(path)?.as_str())
+    });
+    message.unwrap_or("no details").chars().take(500).collect()
+}
+
+fn commit_failure(status: u16, body: &str) -> CommitFailure {
+    let message = error_message(body);
+    match status {
+        409 => CommitFailure::Conflict(message),
+        401 | 403 => CommitFailure::Denied(message),
+        // The catalog also answers 400 when writing the new metadata or updating
+        // its database failed, and the database may have been updated by then.
+        400 if message.contains("Commit failed") => CommitFailure::Unknown(message),
+        400..=499 => CommitFailure::Rejected(message),
+        _ => CommitFailure::Unknown(format!("HTTP {status}: {message}")),
+    }
+}
+
 impl RestCatalogClient {
     /// Create a new REST catalog client.
     pub fn new(config: &CatalogConfig) -> Result<Self> {
@@ -286,6 +327,36 @@ impl RestCatalogClient {
         Ok(table_response)
     }
 
+    /// Commit table updates as the CALLER.
+    ///
+    /// Never uses the service identity, whatever is configured: that would let
+    /// anyone this server talks to write with the server's rights.
+    pub async fn commit_table_as_caller(
+        &self,
+        namespace: &str,
+        table: &str,
+        caller_token: Option<&str>,
+        body: &serde_json::Value,
+    ) -> std::result::Result<(), CommitFailure> {
+        let url = format!("{}/namespaces/{}/tables/{}", self.base_uri, namespace, table);
+        let mut request = self.client.post(&url).timeout(COMMIT_TIMEOUT).json(body);
+        if let Some(token) = caller_token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let response = match request.send().await {
+            Ok(r) => r,
+            Err(e) if e.is_connect() => {
+                return Err(CommitFailure::Rejected("cannot reach the catalog".to_string()))
+            }
+            Err(_) => return Err(CommitFailure::Unknown("no answer from the catalog".to_string())),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        Err(commit_failure(status.as_u16(), &response.text().await.unwrap_or_default()))
+    }
+
     /// Extract S3 credentials from table config.
     pub fn extract_s3_credentials(config: &HashMap<String, String>) -> Option<S3Credentials> {
         let endpoint = config.get("s3.endpoint").cloned()?;
@@ -400,6 +471,39 @@ impl RestCatalogClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_definite_refusal_counts_as_not_committed() {
+        let body = |m: &str| serde_json::json!({"detail": {"error": {"message": m}}}).to_string();
+        assert_eq!(commit_failure(409, &body("c")), CommitFailure::Conflict("c".into()));
+        assert_eq!(commit_failure(403, &body("d")), CommitFailure::Denied("d".into()));
+        assert_eq!(commit_failure(400, &body("bad")), CommitFailure::Rejected("bad".into()));
+        assert!(matches!(commit_failure(400, &body("Commit failed: x")), CommitFailure::Unknown(_)));
+        assert!(matches!(commit_failure(502, "<html>"), CommitFailure::Unknown(_)));
+    }
+
+    #[tokio::test]
+    async fn a_commit_carries_the_caller_never_the_service_identity() {
+        use axum::{http::HeaderMap, routing::post, Router};
+        let seen = Arc::new(std::sync::Mutex::new(vec![]));
+        let record = seen.clone();
+        let app = Router::new().route(
+            "/namespaces/{ns}/tables/{t}",
+            post(move |headers: HeaderMap| async move {
+                let auth = headers.get("authorization").map(|v| v.to_str().unwrap().to_string());
+                record.lock().unwrap().push(auth);
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rest_uri = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = CatalogConfig { rest_uri, ..Default::default() };
+        let client = RestCatalogClient::with_token(&config, "service".into()).unwrap();
+        let body = serde_json::json!({});
+        client.commit_table_as_caller("a.b", "t", Some("caller"), &body).await.unwrap();
+        client.commit_table_as_caller("a.b", "t", None, &body).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec![Some("Bearer caller".to_string()), None]);
+    }
 
     #[test]
     fn test_parse_table_identifier() {

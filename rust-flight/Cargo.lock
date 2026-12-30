@@ -800,6 +800,7 @@ dependencies = [
  "datafusion-common",
  "dotenvy",
  "futures",
+ "http-body",
  "iceberg",
  "iceberg-datafusion",
  "iceberg-storage-opendal",

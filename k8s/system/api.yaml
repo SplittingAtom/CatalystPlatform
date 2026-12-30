@@ -42,7 +42,7 @@ spec:
       serviceAccountName: catalyst-compute-controller
       containers:
         - name: api
-          image: localhost:30500/catalyst/api@sha256:04612e5da560976d10b7df0e0345c0b1b0364dd59a07486958b1fcfec1a332de
+          image: localhost:30500/catalyst/api@sha256:5e3118fa148fac41271fc00f22b17277723feee537c71420922d1ea812aad8f8
           ports:
             - containerPort: 8000
               name: http
@@ -229,6 +229,16 @@ spec:
                   key: S3_SECRET_KEY
             - name: S3_BUCKET
               value: data
+            - name: INGESTION_DROPZONE_BUCKET
+              value: catalyst-landing
+            # Shared with MinIO's webhook target (scripts/ops/setup-dropzone.sh).
+            # Without it every bucket notification is refused.
+            - name: INGESTION_DROPZONE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-dropzone
+                  key: secret
+                  optional: true
 
             # Valkey
             - name: VALKEY_HOST
