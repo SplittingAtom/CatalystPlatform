@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: worker
-          image: localhost:30500/catalyst/api@sha256:e769c60e27c585fb6b9d64348bb5566bb3135e77b12db0de88caab2c5f094ec4
+          image: localhost:30500/catalyst/api@sha256:4c483df9ca7b4f82e8109fc4ee29e326f933ea89f1d474deccc259d8e374aeed
           command:
             - python
             - -m
