@@ -187,7 +187,7 @@ spec:
           value: git.atom.splittingatom.io/catalyst-containers
         - name: COMPUTE_WORKSPACE_NS_PREFIX
           value: catalyst-ws-
-        # Built-in "catalyst" MCP server URL injected into Foundry agent pods
+        # Built-in "catalyst" MCP server URL injected into Foundry pods
         # (CATALYST_MCP_URL). Unset = {api_internal_url}/mcp (the Python
         # mount). Set at MCP cutover day 0 (CAT-233/CAT-236): running pods
         # keep their old URL until re-provisioned or woken from hibernation.
@@ -214,8 +214,8 @@ spec:
         # Legacy TOTAL cap (counts every non-terminated row of any type, stopped
         # and hibernated included). Disabled 2026-11-07: it contradicted the D3
         # per-type RUNNING caps (COMPUTE_MAX_RUNNING_PER_USER=3 dev,
-        # _APPLICATION_RUNTIMES=5, _AGENT_RUNTIMES=5, _MODEL_RUNTIMES=12, all
-        # defaults) and blocked non-super-admin credentials (personal API keys
+        # _APPLICATION_RUNTIMES=5, _MODEL_RUNTIMES=12, all defaults) and
+        # blocked non-super-admin credentials (personal API keys
         # are never super-admin) with "Workspace quota reached (6 of 5)" even
         # with zero running apps. WS dc140ad6.
         - name: COMPUTE_MAX_WORKSPACES_PER_USER
@@ -242,12 +242,6 @@ spec:
               name: catalyst-models-secrets
               key: MODELS_INTERNAL_TOKEN
               optional: true
-        # Headless agent runs, until Reactions are removed (CAT-401): the TTL sent
-        # to the pod with its tool policy, and the model of a definition without one.
-        - name: AGENTS_APPROVAL_TTL_SECONDS
-          value: "3600"
-        - name: AGENTS_DEFAULT_MODEL
-          value: catalyst/code
         # Env-var subsystem (WS 2e20b90c). Compute owns ALL authz, so it needs
         # its own Forgejo admin token to check workspace-admin (org Owners) and
         # project-admin (repo admin). Reuses the BFF's token + Forgejo service.

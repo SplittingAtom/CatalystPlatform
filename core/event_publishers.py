@@ -362,56 +362,6 @@ def publish_compute_event(
     _safe_publish("events:compute", envelope)
 
 
-AGENT_RUNTIME_VERBS = ("woke", "hibernated", "materialized")
-AGENT_TOOL_VERBS = ("approved", "denied", "expired")
-
-
-def publish_agent_tool_event(
-    verb: str,
-    workspace_slug: str,
-    workspace_id: Any,
-    *,
-    user_id: str = "system",
-    user_email: str = "system",
-    data: Optional[dict[str, Any]] = None,
-) -> None:
-    """Publish ``agent.tool.<verb>`` on ``events:compute`` (fc2ee8af D9) — metadata
-    only: session, approval id, tool name, decider. Never the arguments."""
-    if verb not in AGENT_TOOL_VERBS:
-        raise ValueError(f"unknown agent tool verb: {verb!r}")
-    payload = {"workspace_id": str(workspace_id), "runtime_type": "agent", **(data or {})}
-    _safe_publish("events:compute", _build_envelope(
-        event_type=f"agent.tool.{verb}", source="compute", subject_type="runtime",
-        subject_identifier=workspace_slug, user_id=user_id, user_email=user_email, module="compute", data=payload,
-    ))
-
-
-def publish_agent_runtime_event(
-    verb: str,
-    workspace_slug: str,
-    workspace_id: Any,
-    *,
-    user_id: str = "system",
-    user_email: str = "system",
-    data: Optional[dict[str, Any]] = None,
-) -> None:
-    """Publish ``agent.runtime.<verb>`` on ``events:compute`` (Catalyst Agents
-    spec fc2ee8af). ``verb`` is ``woke``, ``hibernated`` or ``materialized``
-    (45224610: names/counts of what a wake materialized, never values); metadata only.
-    Fail-safe on the transport, loud on a bad verb."""
-    if verb not in AGENT_RUNTIME_VERBS:
-        raise ValueError(f"unknown agent runtime verb: {verb!r}")
-    payload = {"workspace_id": str(workspace_id), "runtime_type": "agent", **(data or {})}
-    _safe_publish("events:compute", _build_envelope(
-        event_type=f"agent.runtime.{verb}",
-        source="compute",
-        subject_type="runtime",
-        subject_identifier=workspace_slug,
-        user_id=user_id, user_email=user_email, module="compute",
-        data=payload,
-    ))
-
-
 def publish_runtime_event(
     verb: str,
     workspace_slug: str,
@@ -506,73 +456,6 @@ def publish_application_event(
         user_id=user_id, user_email=user_email, module="compute",
         data=payload, scope=_runtime_scope(runtime),
     ))
-
-
-def publish_reaction_event(
-    verb: str,
-    reaction_id: str,
-    reaction_name: str,
-    *,
-    correlation_id: Optional[str] = None,
-    user_id: str = "system",
-    data: Optional[dict[str, Any]] = None,
-) -> None:
-    """Publish a Reaction lifecycle/decision event (spec 0caa3c5e P2):
-    ``reaction.<verb>`` on ``events:system`` — verbs armed|disarmed|tripped|
-    matched|spawned|skipped. Carries the source ``correlation_id`` so a
-    dispatch decision threads with the event that caused it. Fail-safe."""
-    from models.events import (
-        Actor, ActorType, EventEnvelope, EventMetadata, Subject,
-    )
-    payload = {"reaction_id": str(reaction_id), "reaction_name": reaction_name, **(data or {})}
-    env = EventEnvelope(
-        event_type=f"reaction.{verb}",
-        source="reaction-dispatcher",
-        actor=Actor(
-            type=ActorType.SYSTEM if user_id == "system" else ActorType.USER,
-            id=str(user_id), name="reaction-dispatcher"),
-        subject=Subject(type="reaction", identifier=str(reaction_id)),
-        data=payload,
-        metadata=EventMetadata(module="reactions"),
-    )
-    if correlation_id:
-        env.correlation_id = correlation_id
-    _safe_publish("events:system", env)
-
-
-def publish_agent_result(
-    workspace_slug: str,
-    workspace_id: str,
-    *,
-    correlation_id: str,
-    reaction_id: Optional[str],
-    state: str,
-    exit_code: Optional[int],
-    output: str,
-) -> None:
-    """Close the loop (spec 0caa3c5e P2 result-loop): a finished Agent Runtime
-    publishes its result to ``agents:results`` as an AGENT actor, carrying the
-    **source correlation_id** so the result can match the next Reaction and
-    cascades emerge for free — all reconstructable from catalyst.system.events."""
-    from models.events import (
-        Actor, ActorType, EventEnvelope, EventMetadata, Subject,
-    )
-    env = EventEnvelope(
-        event_type="agent.result",
-        source="agent-runtime",
-        actor=Actor(type=ActorType.AGENT, id=str(workspace_id), name=workspace_slug),
-        subject=Subject(type="agent_result", identifier=workspace_slug),
-        data={
-            "workspace_id": str(workspace_id),
-            "reaction_id": str(reaction_id) if reaction_id else None,
-            "state": state,
-            "exit_code": exit_code,
-            "output": (output or "")[:8000],
-        },
-        metadata=EventMetadata(module="agents"),
-    )
-    env.correlation_id = correlation_id
-    _safe_publish("agents:results", env)
 
 
 def publish_envvar_event(

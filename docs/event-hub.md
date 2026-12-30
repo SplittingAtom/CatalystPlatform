@@ -29,14 +29,10 @@ Shipped functionality (Phases 1 and 2):
 
 See [event-hub-agent-development.md](event-hub-agent-development.md) for the agent-facing development guide.
 
-> **Events can now wake agents.** The Event Hub is wired to Foundry agents via the
-> **Reaction** primitive — *when this event happens, run this agent with this
-> prompt, under these guardrails*. A consumer-group dispatcher matches events and
-> spawns a headless Agent Runtime whose prompt is the rendered event; the agent's
-> result is published back to `agents:results` with the same `correlation_id`, so
-> cascades emerge for free. Build and arm Reactions in the **Event Hub Console**
-> (`/event-hub` in the portal). Full reference:
-> [event-driven-agents.md](event-driven-agents.md).
+> Foundry's **Reactions**, which started an agent when an event matched, were removed on
+> 2026-12-30 (CAT-401); agents run in Kaiju. The **Event Hub
+> Console** (`/event-hub` in the portal) keeps the live Firehose, the Cascade view, the
+> subscriptions and the catalog.
 
 ### Design Principles
 
@@ -187,7 +183,6 @@ An event whose Workspace cannot be determined is delivered to super admins only.
 | `events:all` (the firehose), by any of the three | The same, decided by the stream the entry came from |
 | Webhooks | Not available on these streams, except to super admins: a webhook fires with nobody present, so membership cannot be checked |
 | `catalyst.system.events` (the lake log, which the console's Cascade view reads) | These two streams are never written to the lake: the table has no per-row access rule |
-| Reaction dry run and the Reaction dispatcher | Only entries the Reaction's owner may see are scanned or dispatched |
 | MCP tools `poll_events`, `read_group`, `ack_group`, `subscribe_webhook` | They call the REST endpoints above as the signed-in person. `query_event_log` reads the lake log, which no longer receives these streams |
 
 **Who is a member.** The API asks the compute service (`GET /foundry/workspaces`) with the caller's own credential, and reuses the answer for 30 seconds per person. So a person removed from a Workspace stops receiving its events within 30 seconds. If the lookup fails, the request is answered `503` and nothing is read: a failed lookup is never treated as "no Workspaces", because a consumer group would then acknowledge, and so lose, the reader's own events. Service accounts have no Workspace identity and receive nothing from these streams.
@@ -387,7 +382,7 @@ How `expired.unread` is found: the server keeps, per group, how many entries the
 
 **Catalog.** `GET /event-hub/catalog` lists every event type the platform publishes: stream, description, who receives it (`audience`: `stream_readers`, `workspace_members` or `super_admins`), whether it is deprecated and what replaces it, and whether the caller may read the stream (`can_read`). `?stream=` narrows it. `?event_type=` returns one type with the JSON schema of its `data` and a sample event; `?detail=true` does so for the whole list (about 200 KB). It is documentation, the same for every signed-in person; samples are made up.
 
-The entries live in `core/event_catalog/`, by area: `lake.py`, `foundry.py` and `agents.py` (Foundry's own agents and Reactions, apart so they can be deleted together). `tests/unit/test_event_catalog.py` reads the publish calls out of the source and fails when
+The entries live in `core/event_catalog/`, by area: `lake.py`, `foundry.py` and `agents.py` (what agents and tools post to the `agents:*` streams). `tests/unit/test_event_catalog.py` reads the publish calls out of the source and fails when
 
 - a published type has no entry, or an entry is left for a type nobody publishes;
 - a publish call names its type in a way the test cannot follow;
@@ -414,7 +409,7 @@ It consumes nothing. The caller needs read access to each stream, and the Worksp
 
 - Only the subscription's owner may; anybody else, super admins included, gets `404`. The owner must be able to read the stream now, and the subscription must be active and take the type (`400` otherwise).
 - It is marked: `metadata.test` is `true`, `entry_id` starts with `test:`, and a webhook call has the header `X-Event-Test: true`. The actor is the person who sent it.
-- It never enters a stream. It does not reach the firehose, SSE, `catalyst.system.events`, metrics, a Reaction or another subscription.
+- It never enters a stream. It does not reach the firehose, SSE, `catalyst.system.events`, metrics or another subscription.
 - A **consumer group** gets it with its next read, ahead of real events. It comes again until acknowledged on the usual `ack` endpoint. After the maximum number of deliveries it is discarded, not dead-lettered. It waits at most 24 hours, and is not counted in the group's `status`.
 - A **webhook** gets it like any event, signature and retries included. On `events:serving` and `events:compute` only a super admin's webhook does, as with real events.
 - An **SSE** subscription cannot be tested (`400`): an open connection is not tied to a subscription.

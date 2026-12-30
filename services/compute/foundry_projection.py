@@ -3,9 +3,8 @@
 The ``/foundry`` routes show every owner's Runtimes inside a Workspace. The
 caller's own rows (and every row, for a super-admin) keep the full ``/runtimes``
 shapes; anyone else's row is cut down to this allowlist. Infrastructure detail
-(namespace, ssh_nodeport, ingress_host), credentials (lake/model/serving key ids,
-headless service account), the owner's id and user-written commands or output
-(app_command, agent_output) never reach a non-owner.
+(namespace, ssh_nodeport, ingress_host), credentials (lake/model/serving key ids),
+the owner's id and user-written commands (app_command) never reach a non-owner.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ REDUCED_ROW_KEYS = frozenset({
 # Extra detail fields a non-owner may see on top of the reduced row.
 DETAIL_EXTRA_KEYS = frozenset({
     "description", "provision_phase", "init_progress", "effective_access",
-    "always_on", "idle_timeout_minutes", "updated_at", "ready_at",
+    "always_on", "updated_at", "ready_at",
     "last_started_at", "last_stopped_at",
 })
 

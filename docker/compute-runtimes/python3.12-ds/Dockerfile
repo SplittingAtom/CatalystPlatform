@@ -2,7 +2,7 @@
 #
 # A reusable base (Python 3.12 + DuckDB / Polars / PyIceberg / pandas /
 # PyArrow) that data-capable Container definitions build FROM: python-app
-# (../python-app/) and the Catalyst Agent image (../catalyst-agent-pi/).
+# (../python-app/).
 #
 # Nothing secret or environment-specific is baked here — lake/model/MCP
 # credentials arrive as env vars injected by compute at spin-up.

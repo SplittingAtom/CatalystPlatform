@@ -72,18 +72,16 @@ class RuntimeType(str, Enum):
     """The first-class type of a provisioned Foundry Runtime.
 
     Containers (definitions) declare which of these they ``supported_types``;
-    each Runtime (instance) carries an immutable ``type``. Four types are
-    live: ``development`` (v1), ``application`` (v1.3), ``agent`` (v1.4 as a
-    persistent protocol server; spec 0caa3c5e P1 additionally makes ``agent``
-    provisionable as a headless run-to-completion substrate — spawned
-    with a prompt), and ``model`` (spec fb278c86 — one MLServer pod per Model
-    Deployment, headless, sealed to router-only ingress). Provisioning an
-    unsupported type is a clean 4xx, never a 500.
+    each Runtime (instance) carries an immutable ``type``: ``development``
+    (v1), ``application`` (v1.3) or ``model`` (spec fb278c86 — one MLServer pod
+    per Model Deployment, headless, sealed to router-only ingress).
+    Provisioning an unsupported type is a clean 4xx, never a 500.
+
+    The Postgres enum still has ``agent``, a type removed by CAT-401.
     """
 
     DEVELOPMENT = "development"
     APPLICATION = "application"
-    AGENT = "agent"
     MODEL = "model"
 
 
@@ -331,7 +329,7 @@ class WorkspaceCreate(BaseModel):
     # POST /runtimes route requires it explicitly.
     type: Optional[RuntimeType] = Field(
         default=None,
-        description="Runtime type (development, application; agent reserved).",
+        description="Runtime type (development, application).",
     )
 
     # Application-type inputs (v1.3). Optional; populated by the app process /
@@ -346,42 +344,11 @@ class WorkspaceCreate(BaseModel):
     app_health_path: Optional[str] = Field(default=None, max_length=512)
     access_tier: Optional[AccessTier] = None
 
-    # Agent-type inputs (v1.4). Ignored for non-agent Runtimes.
-    # ``workspace_ref`` (Catalyst Agents fc2ee8af D2): the Foundry Workspace a
-    # per-(user, workspace) conversational agent pod belongs to when it has no
-    # Project. Satisfies the tenancy scope that a Project otherwise supplies.
     workspace_ref: Optional[str] = Field(
         default=None, max_length=63, pattern=r"^[a-z0-9][a-z0-9._-]{0,62}$",
-        description="Foundry Workspace (org) scope for a Project-less Agent Runtime.",
+        description="Foundry Workspace (org) the Runtime belongs to; wins over the Project's.",
     )
     always_on: Optional[bool] = None
-    idle_timeout_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
-    token_quota_monthly: Optional[int] = Field(default=None, ge=0)
-
-    # Headless Agent Runtime inputs (spec 0caa3c5e P1). Supplying ``agent_prompt``
-    # on a ``type: agent`` create makes the Runtime run-to-completion (batch):
-    # the agent image runs the prompt non-interactively, then the Runtime terminates.
-    # ``reaction_id`` / ``correlation_id`` are passthrough (null for manual
-    # Phase-1 spawns; the Phase-2 dispatcher populates them). Ignored for
-    # non-agent Runtimes.
-    # NOTE: ``headless_service_account_id`` (fc2ee8af D12) is deliberately NOT a create field —
-    # only compute's headless helper may bind a pod to a Workspace service account, in process
-    # (api.routes.workspaces._create_workspace); a public field would let any caller boot a pod
-    # holding another Workspace's sealed key.
-    agent_prompt: Optional[str] = Field(
-        default=None, max_length=100_000,
-        description="Opening instruction for a headless Agent Runtime; its presence makes a type:agent Runtime run-to-completion.",
-    )
-    agent_timeout_seconds: Optional[int] = Field(
-        default=None, ge=30, le=86_400,
-        description="Wall-clock budget for a headless agent run; killed at expiry (default 900).",
-    )
-    reaction_id: Optional[str] = Field(default=None, max_length=128)
-    correlation_id: Optional[str] = Field(default=None, max_length=128)
-    hibernate_on_completion: Optional[bool] = Field(
-        default=None,
-        description="Policy: hibernate (retain PV) instead of terminating on completion. Default off (terminate).",
-    )
 
     # Model-type inputs (spec fb278c86). The serving control plane provisions
     # ``type: model`` Runtimes and passes the artifact pull coordinates; the
@@ -487,24 +454,8 @@ class Workspace(BaseModel):
     access_tier: AccessTier = AccessTier.WORKSPACE
     config_source: Optional[str] = None
 
-    # Agent-type fields (v1.4). None/default for other types.
-    protocol_port: Optional[int] = None
+    # Set for model Runtimes unless the caller says otherwise.
     always_on: bool = False
-    idle_timeout_minutes: int = 30
-    token_quota_monthly: Optional[int] = None
-
-    # Headless Agent Runtime fields (spec 0caa3c5e P1). Populated only for
-    # batch agents (spawned with a prompt — run-to-completion). ``agent_state``
-    # is None for every other Runtime, including v1.4 persistent-protocol agents.
-    agent_state: Optional[str] = None          # pending|running|completed|failed|timeout
-    agent_exit_code: Optional[int] = None
-    agent_output: Optional[str] = None         # captured final message (retrievable for the P2 result loop)
-    agent_timeout_seconds: Optional[int] = None
-    agent_reaction_id: Optional[str] = None    # passthrough (null for manual Phase-1 spawns)
-    agent_correlation_id: Optional[str] = None
-    agent_started_at: Optional[datetime] = None
-    agent_finished_at: Optional[datetime] = None
-    agent_hibernate_on_completion: bool = False
 
     runtime_id: UUID
     runtime_name: Optional[str] = None
@@ -530,9 +481,6 @@ class Workspace(BaseModel):
     # Tables an application declared in foundry.yaml (CAT-384). NULL on an
     # application: it still runs with its owner's lake key.
     lake_tables: Optional[list[str]] = None
-    # Headless parity (fc2ee8af D12): the Workspace service account this pod runs as (lake/MCP
-    # credential = the SA's key; run/session principal = the SA). NULL for every other Runtime.
-    headless_service_account_id: Optional[UUID] = None
     model_key_id: Optional[UUID] = None
     serving_token_id: Optional[UUID] = None
     locked: bool

@@ -254,7 +254,6 @@ OWNER_ONLY = [
     ("GET", "/runtimes/{id}/snapshots", None),
     ("POST", "/runtimes/{id}/snapshot/s1/revert", {}),
     ("GET", "/runtimes/{id}/ssh", None),
-    ("GET", "/runtimes/{id}/output", None),
     ("GET", "/runtimes/{id}/usage", None),
 ]
 EVERYTHING = VIEW + STOP + ROLLBACK + TRANSFER + DELETE + OWNER_ONLY
@@ -480,7 +479,7 @@ def test_transfer_refusals(world):
 
 
 def test_only_an_application_is_transferred_here(world):
-    for rtype in (RuntimeType.MODEL, RuntimeType.DEVELOPMENT, RuntimeType.AGENT):
+    for rtype in (RuntimeType.MODEL, RuntimeType.DEVELOPMENT):
         w = world(_app(rtype=rtype))
         assert w.call(OWNER, *TRANSFER[0]).status_code == 409
         assert w.call(ADMIN, *TRANSFER[0]).status_code == 404

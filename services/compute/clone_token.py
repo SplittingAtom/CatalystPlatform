@@ -45,11 +45,9 @@ def _platform_git_url(url: str) -> bool:
     return bool(host) and host in allowed_clone_hosts()
 
 
-def _wants_token(payload: WorkspaceCreate, user: Any,
-                 headless_service_account_id: Optional[Any]) -> bool:
+def _wants_token(payload: WorkspaceCreate, user: Any) -> bool:
     url = payload.project_clone_url or ""
-    if not (url and not payload.project_git_token and headless_service_account_id is None
-            and not wm.is_service_account(user)):
+    if not (url and not payload.project_git_token and not wm.is_service_account(user)):
         return False
     if not _platform_git_url(url):
         logger.warning("clone token refused: %s is not a platform Git host", urlsplit(url).hostname)
@@ -74,11 +72,10 @@ async def _mint_for(username: str, email: str) -> Optional[str]:
         return None
 
 
-async def with_clone_token(payload: WorkspaceCreate, user: Any, *,
-                           headless_service_account_id: Optional[Any] = None) -> WorkspaceCreate:
+async def with_clone_token(payload: WorkspaceCreate, user: Any) -> WorkspaceCreate:
     """``payload`` with a freshly minted ``project_git_token`` when one is
     needed and obtainable; otherwise ``payload`` unchanged (never mutated)."""
-    if not _wants_token(payload, user, headless_service_account_id):
+    if not _wants_token(payload, user):
         return payload
     email = getattr(user, "email", "") or ""
     username = forgejo_username_for(email)

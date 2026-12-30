@@ -14,8 +14,8 @@ Forgejo org membership as the authorization rule:
 The Runtime routes are the ONLY place that widens the repository fetch, and the
 result is filtered to the Workspace before anything is returned. Attribution:
 ``row.workspace_ref`` when set, else the org part of ``row.project_ref``
-(case-insensitive). Agent Runtimes are never shown, nor is a teammate's private
-application; a teammate's other Runtimes are cut to the ``foundry_projection``
+(case-insensitive). A teammate's private application is
+never shown; a teammate's other Runtimes are cut to the ``foundry_projection``
 allowlist.
 """
 
@@ -102,10 +102,6 @@ async def list_foundry_workspaces(user: CurrentUser = Depends(get_current_user),
             "identity": "super_admin" if super_admin else "member"}
 
 
-def _is_agent(w: Any) -> bool:
-    return str(getattr(getattr(w, "type", None), "value", getattr(w, "type", ""))) == "agent"
-
-
 def _attributed(w: Any, ref: str) -> bool:
     """Is Runtime row ``w`` attributed to Workspace ``ref``? (shared rule:
     ``runtime_rows.attributed_ref``)."""
@@ -113,9 +109,8 @@ def _attributed(w: Any, ref: str) -> bool:
 
 
 def _visible(w: Any, ref: str, user: Any) -> bool:
-    """Agent Runtimes are out of scope for this surface: never listed or shown.
-    A private application is shown to its owner and super-admins only (CAT-399)."""
-    return (not _is_agent(w) and _attributed(w, ref)
+    """A private application is shown to its owner and super-admins only (CAT-399)."""
+    return (_attributed(w, ref)
             and (sees_full_row(w, user) or not hidden_from_members(w)))
 
 

@@ -1,6 +1,0 @@
-list_runtimes n=300 rps=9.6 err=0% p50=1289.4ms p95=7663.7ms p99=9120.5ms max=9129.7ms
-list_workspaces n=351 rps=11.3 err=0% p50=1718.1ms p95=3110.3ms p99=3694.2ms max=4632ms
-capacity_native n=4050 rps=111.7 err=0% p50=54.7ms p95=144.7ms p99=269.5ms max=6490.8ms
-capacity_named n=3573 rps=119 err=0% p50=44.6ms p95=115.4ms p99=183.2ms max=6463.3ms
-runtime_series n=474 rps=15.4 err=0% p50=602ms p95=6483.4ms p99=7910.6ms max=8165.6ms
-api_health n=2403 rps=71 err=0% p50=183.4ms p95=400.5ms p99=4536.1ms max=6971.2ms

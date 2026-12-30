@@ -5,8 +5,7 @@
 -- so this only makes the catalog say so: the row is marked `disabled`, as
 -- retire_agent_containers.sql does for the containers CAT-403 retired.
 --
--- `catalyst-agent-pi` is left alone on purpose: headless runs (Reactions) boot
--- it until CAT-401 removes them.
+-- `catalyst-agent-pi` is retired by retire_agent_pi_container.sql (CAT-401).
 --
 -- Deletes nothing and touches no Runtime. Idempotent; a no-op where the row
 -- does not exist. Order against the API rollout does not matter. Apply:

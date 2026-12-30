@@ -135,7 +135,6 @@ def test_all_live_builtin_slugs_have_shipped_dockerfiles():
     live_slugs = [
         "code-server", "jupyterlab", "marimo",
         "python-app", "node-app", "catalyst-mlserver",
-        "catalyst-agent-pi",
     ]
     for slug in live_slugs:
         d = SLUG_TO_DIR.get(slug, slug)

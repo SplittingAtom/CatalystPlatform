@@ -36,7 +36,7 @@ def _user(is_super_admin: bool = False) -> CurrentUser:
 
 
 SETTINGS = SimpleNamespace(
-    max_running_per_user=3, max_application_runtimes=5, max_agent_runtimes=5,
+    max_running_per_user=3, max_application_runtimes=5,
     max_model_runtimes=12, pause_max_minutes=60,
 )
 
@@ -50,8 +50,7 @@ class TestQuotaPreflight:
              patch("config.settings.is_feature_enabled", return_value=False):
             result = await runtime_quota(_user())
 
-        assert result["limits"] == {"development": 3, "application": 5,
-                                    "agent": 5, "model": 12}
+        assert result["limits"] == {"development": 3, "application": 5, "model": 12}
         assert result["running"]["development"] == 2
         # The dialog needs both halves: what may I do, and what does it cost.
         assert result["pause"] == {"enabled": False, "max_minutes": 60}

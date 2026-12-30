@@ -39,11 +39,10 @@ export const createProject = (org: string, name: string) =>
 export interface TreeEntry { path: string; type: string; }
 
 // Foundry Runtime types (spec 1f94d8b3). "development" (v1), "application"
-// (v1.3), "agent" (v1.4, retired: the API can still return it, the portal
-// does not show it — see lib/workload.ts). "model" is Model Serving: it is a TYPE TAB, not a
+// (v1.3). "model" is Model Serving: it is a TYPE TAB, not a
 // provisionable runtime — Deployed Models live in the serving registry and
 // never appear in `/runtimes` responses.
-export type RuntimeType = "development" | "application" | "agent" | "model";
+export type RuntimeType = "development" | "application" | "model";
 
 export interface Container {
   id: string; slug: string; name: string; image: string;

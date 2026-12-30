@@ -212,7 +212,7 @@ registration.
 `feature.entity.created`, `feature.view.created|updated|deleted`,
 `feature.dataset.build_started|ready|build_failed` on the `events:features`
 stream (standard envelope, module `features`), persisted to
-`catalyst.system.events` by the event-log drain. A Reaction can trigger on
+`catalyst.system.events` by the event-log drain. A subscriber can act on
 `feature.dataset.ready`.
 
 ## MCP agent surface

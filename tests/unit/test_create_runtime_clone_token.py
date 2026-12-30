@@ -4,7 +4,7 @@ Forgejo refuses anonymous clones, so after the membership gate passes compute mi
 short-lived ``read:repository`` token for the caller's shadow user (basic auth, the only
 auth Forgejo accepts for token management), prunes that user's stale ``catalyst-clone-*``
 tokens, and hands the token to ``resolve_config`` as ``project_git_token``. Pinned: the
-token is never minted for refused callers, an explicit token, the headless path, or when
+token is never minted for refused callers, an explicit token, or when
 admin basic creds are unset; minting failures degrade to today's behaviour; the token
 appears in no log record.
 """
@@ -106,7 +106,7 @@ def _mints(h):
 class TestCloneToken:
     async def test_member_gets_read_only_token_passed_to_resolve_config(self, h, caplog):
         caplog.set_level(logging.DEBUG)
-        ws = await ws_routes._create_workspace(_payload(), _user())
+        ws = await ws_routes.create_workspace(_payload(), _user())
         assert h.prov.resolved[0]["project_git_token"] == TOKEN
         (mint,) = _mints(h)
         assert mint[1] == "/users/alice/tokens" and mint[2] is True  # basic auth
@@ -116,7 +116,7 @@ class TestCloneToken:
         assert TOKEN not in repr(ws)
 
     async def test_stale_clone_tokens_are_pruned_before_minting(self, h):
-        await ws_routes._create_workspace(_payload(), _user())
+        await ws_routes.create_workspace(_payload(), _user())
         deletes = [c[1] for c in h.http.calls if c[0] == "DELETE"]
         assert deletes == ["/users/alice/tokens/1"]
         assert all(c[2] for c in h.http.calls if "/tokens" in c[1])
@@ -125,50 +125,45 @@ class TestCloneToken:
 
     async def test_missing_shadow_user_is_created_first(self, h):
         h.http.users.pop("alice")  # member per the fake, but no shadow row yet
-        await ws_routes._create_workspace(_payload(), _user())
+        await ws_routes.create_workspace(_payload(), _user())
         paths = [c[1] for c in h.http.calls]
         assert paths.index("/admin/users") < paths.index("/users/alice/tokens")
 
     async def test_explicit_token_is_not_replaced(self, h):
-        await ws_routes._create_workspace(_payload(project_git_token="mine"), _user())
+        await ws_routes.create_workspace(_payload(project_git_token="mine"), _user())
         assert h.prov.resolved[0]["project_git_token"] == "mine"
         assert _mints(h) == []
 
     async def test_no_admin_basic_creds_means_no_mint_no_error(self, h, monkeypatch):
         monkeypatch.setattr(h.forgejo, "_admin_password", "")
-        await ws_routes._create_workspace(_payload(), _user())
+        await ws_routes.create_workspace(_payload(), _user())
         assert h.prov.resolved[0]["project_git_token"] is None
         assert [c for c in h.http.calls if "/tokens" in c[1]] == []
 
     async def test_mint_failure_degrades_to_no_token(self, h, caplog):
         h.http.mint_status = 500
-        await ws_routes._create_workspace(_payload(), _user())
+        await ws_routes.create_workspace(_payload(), _user())
         assert h.prov.resolved[0]["project_git_token"] is None
         assert len(h.prov.provisioned) == 1
         assert TOKEN not in caplog.text
 
     async def test_non_member_is_403_before_minting(self, h):
         with pytest.raises(HTTPException) as e:
-            await ws_routes._create_workspace(_payload(), _user("bob@example.com"))
+            await ws_routes.create_workspace(_payload(), _user("bob@example.com"))
         assert e.value.status_code == 403
         assert [c for c in h.http.calls if "/tokens" in c[1]] == []
 
     async def test_service_account_is_403_before_minting(self, h):
         sa = _user("ci@service-account.local", service_account=True)
         with pytest.raises(HTTPException):
-            await ws_routes._create_workspace(_payload(), sa)
+            await ws_routes.create_workspace(_payload(), sa)
         assert [c for c in h.http.calls if "/tokens" in c[1]] == []
-
-    async def test_headless_path_never_mints(self, h):
-        await ws_routes._create_workspace(_payload(), _user(),
-                                          headless_service_account_id=uuid4())
-        assert _mints(h) == []
 
     async def test_foreign_git_host_never_gets_a_token(self, h, caplog):
         """The membership gate passes on the org NAME, so a clone URL on another host
         would otherwise carry the caller's token there (security review HIGH 1)."""
         with caplog.at_level(logging.WARNING):
-            await ws_routes._create_workspace(
+            await ws_routes.create_workspace(
                 _payload(project_clone_url="https://evil.example/acme/site.git"), _user())
         assert _mints(h) == []
         assert h.prov.resolved[0]["project_git_token"] is None
@@ -178,11 +173,11 @@ class TestCloneToken:
         """``a.lice@other`` maps to the same shadow name as ``alice@example.com``: a
         shadow whose email is not the caller's is no identity (security review HIGH 2)."""
         h.http.users = {"alice": "alice@other.example"}
-        await ws_routes._create_workspace(_payload(), _user("alice@example.com"))
+        await ws_routes.create_workspace(_payload(), _user("alice@example.com"))
         assert _mints(h) == []
         assert h.prov.resolved[0]["project_git_token"] is None
         assert all(p != "/admin/users" for _, p, _, _ in h.http.calls)
 
     async def test_no_clone_url_never_mints(self, h):
-        await ws_routes._create_workspace(_payload(project_clone_url=None), _user())
+        await ws_routes.create_workspace(_payload(project_clone_url=None), _user())
         assert h.http.calls == []

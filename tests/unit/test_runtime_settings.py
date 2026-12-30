@@ -152,9 +152,8 @@ def test_development_runtime_sizing_ok(make):
     assert r.json()["rolled"] is True
 
 
-@pytest.mark.parametrize("rtype", [RuntimeType.MODEL, RuntimeType.AGENT])
-def test_model_and_agent_types_409(make, rtype):
-    h = make({"rtype": rtype})
+def test_model_type_409(make):
+    h = make({"rtype": RuntimeType.MODEL})
     r = _patch(h, {"cpus": 2})
     assert r.status_code == 409
     assert "cannot be changed for this Runtime type" in r.json()["detail"]

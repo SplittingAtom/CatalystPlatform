@@ -303,7 +303,7 @@ class TestStamps:
 
     def test_every_runtime_event_names_its_runtime(self):
         missing = []
-        for root in ("api/routes", "core/compute", "core/reactions", "services/compute"):
+        for root in ("api/routes", "core/compute", "services/compute"):
             for path in sorted((REPO / root).glob("*.py")):
                 for node in ast.walk(ast.parse(path.read_text())):
                     if not isinstance(node, ast.Call):
@@ -734,22 +734,6 @@ class TestStreamConfiguration:
         from config.settings import NEVER_PERSISTED_STREAMS
 
         assert {"events:serving", "events:compute"} <= set(NEVER_PERSISTED_STREAMS)
-
-
-class TestReactionDryRun:
-    def test_dry_run_scans_only_what_the_owner_may_see(self):
-        from services.compute import reactions
-
-        reaction = MagicMock()
-        reaction.match.streams = ["events:serving"]
-        hub = MagicMock()
-        hub.read_recent.return_value = ENTRIES
-        with patch("core.event_hub.get_event_hub", return_value=hub), \
-             patch.object(reactions, "matches", return_value=False):
-            member = reactions._dry_run(
-                reaction, 10, ReaderScope(user_id=BOB, workspaces=frozenset({"acme"})))
-            nobody = reactions._dry_run(reaction, 10, None)
-        assert member["scanned"] == 1 and nobody["scanned"] == 0
 
 
 class TestNoReadPathAroundTheRule:

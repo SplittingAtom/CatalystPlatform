@@ -481,22 +481,14 @@ async def list_workspaces(
 
 def _missing_scope_detail(
     effective_type: str,
-    batch_agent: bool,
     project_clone_url: "str | None",
-    workspace_ref: "str | None",
 ) -> "str | None":
     """Why a create request lacks its mandatory tenancy scope, or None.
 
-    Applications and Models need a Project. A persistent Agent needs a Project
-    OR an explicit ``workspace_ref`` (Catalyst Agents fc2ee8af D2: one pod per
-    (user, workspace), no Project required). Headless batch agents and
-    Development Runtimes never need one here.
+    Applications and Models need a Project; Development Runtimes do not.
     """
     if effective_type in ("application", "model") and not project_clone_url:
         return f"{effective_type.capitalize()} Runtimes require a Project (project_clone_url)."
-    if (effective_type == "agent" and not batch_agent
-            and not project_clone_url and not workspace_ref):
-        return "Agent Runtimes require a Project (project_clone_url) or a workspace_ref."
     return None
 
 
@@ -565,29 +557,10 @@ async def create_workspace(
     _: None = Depends(require_workspaces_enabled),
 ):
     """Provision a new workspace for the caller."""
-    return await _create_workspace(payload, user)
-
-
-async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
-                            headless_service_account_id: Optional[UUID] = None) -> Workspace:
-    """The create path. ``headless_service_account_id`` (Catalyst Agents D12) is in-process only:
-    the public route never accepts it (a caller could otherwise boot a pod holding another
-    Workspace's sealed service-account key) and the reserved headless pod name is refused from
-    the public path so nobody can squat the Workspace's shared headless pod."""
-    if getattr(payload.type, "value", payload.type) == "agent":
-        # Imported here only: no other Runtime type depends on the agent code (CAT-388).
-        from core.compute.agent_freeze import refuse_if_frozen
-        from core.compute.agent_headless import is_headless_pod_name
-        refuse_if_frozen()
-        if headless_service_account_id is None and is_headless_pod_name(payload.name):
-            raise HTTPException(status_code=400, detail="that Runtime name is reserved for Workspace headless agents")
     _require_module_edit(user)
     # Workspace/Project scope is authority (secrets + serving token are injected), so gate it
-    # before any quota read or provisioning. The in-process headless path is exempt: the agent
-    # routes / Reaction dispatcher already enforced Workspace membership, and it runs as the
-    # Workspace's service account, which has no Forgejo identity to check.
-    if headless_service_account_id is None:
-        await _require_scope_membership(payload, user)
+    # before any quota read or provisioning.
+    await _require_scope_membership(payload, user)
     repo = get_repository()
     settings = get_compute_settings()
 
@@ -596,7 +569,7 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
 
     # Per-user cap on concurrently RUNNING instances (0 = disabled).
     # Decision-5 (3-running cap / 2h hibernate) is scoped to Development
-    # Runtimes only (D3); Application/Agent get Workspace-level quotas instead.
+    # Runtimes only (D3); Applications get Workspace-level quotas instead.
     # Hibernated (stopped) instances don't count — resume one instead.
     if (effective_type == "development"
             and settings.max_running_per_user
@@ -645,25 +618,8 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
                 detail=(f"Model pod limit reached ({running_models} of "
                         f"{settings.max_model_runtimes}). Delete a Model Deployment first."))
 
-    # Agent per-user cap (D3): max_agent_runtimes over running agent Runtimes.
-    if (effective_type == "agent"
-            and settings.max_agent_runtimes
-            and not getattr(user, "is_super_admin", False)):
-        running_agents = repo.count_running_workspaces_for_owner(user.id, runtime_type="agent")
-        if running_agents >= settings.max_agent_runtimes:
-            record_quota_rejection()
-            raise HTTPException(
-                status_code=429,
-                detail=(f"Agent limit reached ({running_agents} of "
-                        f"{settings.max_agent_runtimes}). Delete an Agent Runtime first."))
-
-    # Project association is mandatory for Applications and for v1.4 persistent
-    # (protocol) Agents (D4). A HEADLESS batch agent (spec 0caa3c5e — spawned
-    # with a prompt, run-to-completion) does NOT require a repo: it acts against
-    # the lake via MCP/REST and writes only to its own namespace.
-    _batch_agent = effective_type == "agent" and payload.agent_prompt is not None
-    _scope_problem = _missing_scope_detail(
-        effective_type, _batch_agent, payload.project_clone_url, payload.workspace_ref)
+    # Project association is mandatory for Applications and Models (D4).
+    _scope_problem = _missing_scope_detail(effective_type, payload.project_clone_url)
     if _scope_problem:
         raise HTTPException(status_code=400, detail=_scope_problem)
 
@@ -697,8 +653,7 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
     # user (best effort; never logged or returned). Done after the quota checks so a
     # refused request never mints.
     from services.compute.clone_token import with_clone_token
-    payload = await with_clone_token(
-        payload, user, headless_service_account_id=headless_service_account_id)
+    payload = await with_clone_token(payload, user)
 
     provisioner = get_provisioner()
     try:
@@ -715,8 +670,6 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
             app_health_path=payload.app_health_path,
             access_tier=(payload.access_tier.value if payload.access_tier else None),
             always_on=payload.always_on,
-            idle_timeout_minutes=payload.idle_timeout_minutes,
-            token_quota_monthly=payload.token_quota_monthly,
             package_id=payload.package_id,
             cpus=payload.cpus,
             memory_mb=payload.memory_mb,
@@ -724,16 +677,10 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
             requested_slug=payload.slug,
             project_clone_url=payload.project_clone_url,
             project_git_token=payload.project_git_token,
-            agent_prompt=payload.agent_prompt,
-            agent_timeout_seconds=payload.agent_timeout_seconds,
-            reaction_id=payload.reaction_id,
-            correlation_id=payload.correlation_id,
-            hibernate_on_completion=payload.hibernate_on_completion,
             model_artifact_url=payload.model_artifact_url,
             model_pull_token=payload.model_pull_token,
             model_version_label=payload.model_version_label,
             workspace_ref=payload.workspace_ref,
-            headless_service_account_id=headless_service_account_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -749,28 +696,12 @@ async def _create_workspace(payload: WorkspaceCreate, user: CurrentUser, *,
         raise HTTPException(status_code=500, detail=f"Provisioning failed: {e}") from e
 
     record_action("create", success=True)
-    if _batch_agent:
-        # Headless Agent Runtime (spec 0caa3c5e P1): the lifecycle is
-        # spawned → started → completed/failed/timeout (NOT created/…), and it
-        # carries the Reaction passthrough ids. No legacy dual-emit.
-        publish_runtime_event(
-            "spawned", workspace.slug, workspace.id, runtime=workspace,
-            runtime_type=workspace.type,
-            user_id=str(user.id), user_email=getattr(user, "email", "") or "",
-            data={
-                "runtime_id": str(workspace.runtime_id),
-                "reaction_id": workspace.agent_reaction_id,
-                "correlation_id": workspace.agent_correlation_id,
-                "timeout_seconds": workspace.agent_timeout_seconds,
-            },
-        )
-    else:
-        publish_runtime_event(
-            "created", workspace.slug, workspace.id, runtime=workspace,
-            runtime_type=workspace.type, legacy_event="workspace.created",
-            user_id=str(user.id), user_email=getattr(user, "email", "") or "",
-            data={"runtime_id": str(workspace.runtime_id)},
-        )
+    publish_runtime_event(
+        "created", workspace.slug, workspace.id, runtime=workspace,
+        runtime_type=workspace.type, legacy_event="workspace.created",
+        user_id=str(user.id), user_email=getattr(user, "email", "") or "",
+        data={"runtime_id": str(workspace.runtime_id)},
+    )
     # Refresh the gauge so the new workspace shows up immediately.
     try:
         observe_workspace_counts(repo)

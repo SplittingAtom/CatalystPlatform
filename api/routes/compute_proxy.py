@@ -137,14 +137,3 @@ async def proxy_workspaces(request: Request, path: str):
 @router.api_route("/workspaces", methods=["GET", "POST"], include_in_schema=False)
 async def proxy_workspaces_root(request: Request):
     return await _forward(request, "/workspaces")
-
-
-@router.api_route(
-    "/agents/{path:path}",
-    methods=["GET", "POST"],
-    include_in_schema=False,
-)
-async def proxy_agents(request: Request, path: str):
-    """Headless runs: POST /agents/definitions/{id}/invoke, the one agent route
-    compute still has. Removed with Reactions (CAT-401)."""
-    return await _forward(request, f"/agents/{path}")
