@@ -12,27 +12,10 @@ class Frozen(BaseModel):
 class CatalystStatus(Frozen):
     """What the studio is connected to — drives which UI affordances show."""
 
-    lake_available: bool
     repo_available: bool
     deploy_available: bool
     owner: str | None = None
     repo: str | None = None
-
-
-class FeatureSource(Frozen):
-    """A feature view or ready training dataset the user can import."""
-
-    id: str
-    kind: Literal["feature_view", "training_dataset"]
-    name: str
-    entity: str | None = None
-    table: str
-    columns: tuple[str, ...] = ()
-    description: str | None = None
-
-
-class ImportRequest(Frozen):
-    source_id: str = Field(min_length=1, max_length=200)
 
 
 class SaveResult(Frozen):

@@ -1,16 +1,14 @@
 import { useNavigate } from 'react-router-dom'
 
-import { useCatalystStatus, useDatasets, useUploadDataset } from '../../api/hooks'
+import { useDatasets, useUploadDataset } from '../../api/hooks'
 import { ErrorBanner } from '../../components/ErrorBanner'
 import { DropZone } from './DropZone'
-import { FeatureStorePicker } from './FeatureStorePicker'
 import { SampleDatasetPicker } from './SampleDatasetPicker'
 
 export function UploadPage() {
   const navigate = useNavigate()
   const datasets = useDatasets()
   const upload = useUploadDataset()
-  const catalyst = useCatalystStatus()
 
   const handleFile = (file: File) => {
     upload.mutate(file, {
@@ -31,19 +29,6 @@ export function UploadPage() {
 
       <ErrorBanner error={upload.error} />
       <DropZone onFile={handleFile} busy={upload.isPending} />
-
-      {catalyst.data?.lake_available && (
-        <>
-          <h2 style={{ marginTop: '2rem' }}>Or pick from the Feature Store</h2>
-          <p className="muted small">
-            Feature views and training datasets from the Catalyst Data Lake,
-            imported with your own data permissions.
-          </p>
-          <FeatureStorePicker
-            onImported={(id) => navigate(`/datasets/${id}/configure`)}
-          />
-        </>
-      )}
 
       <h2 style={{ marginTop: '2rem' }}>Or try a sample dataset</h2>
       <SampleDatasetPicker

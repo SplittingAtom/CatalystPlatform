@@ -162,7 +162,7 @@ export default function AutomlPage({ params }:
           <CardContent className="px-4">
             <ol className="space-y-1.5 text-xs text-muted-foreground list-decimal list-inside">
               <li>Launch the studio — it runs as a Workload in this project</li>
-              <li>Drop in a CSV (saved to the repo) or import a Feature Store dataset</li>
+              <li>Drop in a CSV or Excel file (saved to the repo)</li>
               <li>Training runs inside the studio container</li>
               <li>Artifacts are committed to <code>/models</code> in the repo</li>
               <li>Deploy the model as a live endpoint from the results page</li>
@@ -224,7 +224,7 @@ function StudioCard({ container, containersLoaded, workloadsLoaded, studio, laun
           <Sparkles className="h-4 w-4 text-primary" /> AutoML Studio
         </CardTitle>
         <CardDescription>
-          Build a prediction model from a spreadsheet or a Feature Store dataset —
+          Build a prediction model from a spreadsheet —
           no machine learning experience needed. The studio runs as an Application
           Workload in this project; models train inside its container and land in
           the project repo.

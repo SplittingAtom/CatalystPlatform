@@ -396,7 +396,13 @@ def _policy_resolver(request: Optional[Request]):
 
     # The caller also decides which Catalyst views can be spliced in (L10).
     user = getattr(getattr(request, "state", None), "user", None)
-    return BoundResolver(resolve, Viewer.of(user) if user is not None else None)
+    bound = BoundResolver(resolve, Viewer.of(user) if user is not None else None)
+    app_tables = getattr(getattr(request, "state", None), "app_tables", None)
+    if app_tables is None:
+        return bound
+    from core.data_policies.table_scope import limit_to_tables
+
+    return limit_to_tables(bound, app_tables)  # CAT-384
 
 
 class SQLQueryRequest(BaseModel):
@@ -671,6 +677,10 @@ async def execute_sql_query(body: SQLQueryRequest, request: Request):
     # body asks for.
     if getattr(request.state, "oauth_read_only", False) and not body.read_only:
         body = body.model_copy(update={"read_only": True})
+    # An application key (CAT-384) is read-only too, and stays on DuckDB: its
+    # table limit is applied by the policy resolver, which DataFusion does not use.
+    if getattr(request.state, "app_tables", None) is not None:
+        body = body.model_copy(update={"read_only": True, "engine": "duckdb"})
     if body.read_only:
         _require_read_only(body.sql)
 

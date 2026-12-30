@@ -67,10 +67,12 @@ table browser).
 
 ## Good to know
 
-- **Your lake access is already configured.** Every container gets
+- **Your lake access is already configured.** Every development container gets
   `CATALYST_API_URL`, `CATALYST_API_KEY` (user-bound), and
   `CATALYST_ICEBERG_URI`. In Python runtimes, `import catalyst_lake` and go —
-  see the [developer guide](developer-guide.md).
+  see the [developer guide](developer-guide.md). An **application** reads only the
+  tables it lists in `foundry.yaml`:
+  [Lake access for applications](developer-guide.md#lake-access-for-applications).
 - **Idle containers hibernate automatically.** An idle instance (sustained
   low CPU past the admin-configured window) is stopped with the reason
   "Auto-hibernated (idle)"; its volume and uncommitted work survive. Resume

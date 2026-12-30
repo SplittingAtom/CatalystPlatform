@@ -18,7 +18,7 @@ pytestmark = pytest.mark.skipif(not DB, reason="AUTH_TEST_DATABASE_URL not set")
 
 # Not part of the fresh-install chain. The second adds the "paused" status.
 MIGRATIONS = [ROOT / "docker/supabase/migrations" / n
-              for n in ("add_user_api_keys.sql", "workload_pause.sql")]
+              for n in ("add_user_api_keys.sql", "workload_pause.sql", "add_app_lake_keys.sql")]
 
 
 @pytest.fixture(scope="module")
@@ -29,6 +29,8 @@ def database():
         cur.execute("SET search_path TO public")
         for path in MIGRATIONS:
             _run_script(cur, path)
+        # From add_runtime_versions.sql, which needs the image-build tables.
+        cur.execute("ALTER TABLE compute.compute_workspaces ADD COLUMN IF NOT EXISTS runtime_version_id UUID")
         conn.close()
         yield url
 
@@ -127,3 +129,66 @@ def test_missing_key_is_counted_except_where_none_is_expected(world):
     world.runtime(hours_left=0, key=False)
     world.runtime(hours_left=0, key=False, kind="model")
     assert world.repo.count_unusable_lake_keys()["missing"] == 1
+
+
+# --- application keys limited to declared tables (CAT-384) ---
+
+def _application(world, tables):
+    """An application row with ``tables`` declared, created as the provisioner does."""
+    slug = uuid4().hex[:10]
+    ws = world.repo.create_workspace(
+        slug=slug, name=slug, description=None, runtime_id=world.image, package_id=None, template_id=None, cpus=1,
+        memory_mb=512, storage_gb=1, namespace="ws-" + slug, ingress_host=None, access_token_enc=None,
+        owner_id=world.owner, runtime_type="application", subdomain=slug, lake_tables=tables)
+    world.cur.execute("UPDATE compute.compute_workspaces SET status = 'ready' WHERE id = %s", (str(ws.id),))
+    return ws
+
+
+def test_application_key_carries_its_tables_and_is_not_a_personal_key(world):
+    secret, key_id = world.keys.create_instance_key(world.owner, "workspace-lake-a", tables=["c.n.T"])
+    found = world.keys.validate_app_key(secret)
+    assert found.tables == {"c.n.t"} and found.user.id == world.owner and not found.user.is_super_admin
+    assert world.keys.validate_personal_key(secret) is None
+    assert world.keys.validate_app_key(secret[:-1] + ("a" if secret[-1] != "a" else "b")) is None
+    personal, _ = world.keys.create_instance_key(world.owner, "workspace-lake-b")
+    assert world.keys.validate_app_key(personal) is None
+    world.keys.deactivate_key_by_id(key_id)
+    assert world.keys.validate_app_key(secret) is None
+
+
+def test_deploy_key_carries_its_project_and_no_tables(world):
+    secret, _ = world.keys.create_instance_key(world.owner, "workspace-lake-a", deploy_project="acme/demo")
+    found = world.keys.validate_app_key(secret)
+    assert secret.startswith("ak_live_") and found.deploy_project == "acme/demo" and found.tables == frozenset()
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE public.user_api_keys SET expires_at = NOW() - interval '1 hour'",
+    "UPDATE public.user_api_keys SET table_scope = NULL",
+    "UPDATE public.user_api_keys SET table_scope = '{}'",
+    "UPDATE public.users SET is_active = FALSE",
+])
+def test_application_key_stops_working(world, change):
+    secret, _ = world.keys.create_instance_key(world.owner, "workspace-lake-a", tables=["c.n.t"])
+    world.cur.execute(change)
+    assert world.keys.validate_app_key(secret) is None
+
+
+def test_declared_tables_are_stored_and_the_unmoved_are_listed(world):
+    old, none, some = (_application(world, t) for t in (None, (), ("c.n.t",)))
+    assert [world.repo.get_workspace(w.id).lake_tables for w in (old, none, some)] == [None, [], ["c.n.t"]]
+    assert [str(a["id"]) for a in world.repo.list_owner_key_applications()] == [str(old.id)]
+    # No key is expected where nothing is declared.
+    assert world.repo.count_unusable_lake_keys()["missing"] == 2
+    world.repo.update_workspace_lake_tables(old.id, ())
+    assert world.repo.list_owner_key_applications() == []
+
+
+def test_a_running_application_keeps_its_limited_key(world):
+    ws = _application(world, ("c.n.t",))
+    secret, key_id = world.keys.create_instance_key(world.owner, "workspace-lake-a", expires_in_hours=1,
+                                                    tables=["c.n.t"])
+    world.repo.update_workspace_lake_key(ws.id, key_id)
+    assert world.repo.renew_lake_keys() == 1
+    assert world.hours_left(key_id) > 100
+    assert world.keys.validate_app_key(secret).tables == {"c.n.t"}

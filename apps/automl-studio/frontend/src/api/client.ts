@@ -38,8 +38,6 @@ import {
   DeployabilitySchema,
   type DeploymentInfo,
   DeploymentInfoSchema,
-  type FeatureSource,
-  FeatureSourceSchema,
   type SaveResult,
   SaveResultSchema,
 } from './schemas'
@@ -187,16 +185,6 @@ export const api = {
 
   catalystStatus: (): Promise<CatalystStatus> =>
     request(CatalystStatusSchema, '/api/catalyst/status'),
-
-  listFeatureSources: (): Promise<FeatureSource[]> =>
-    request(FeatureSourceSchema.array(), '/api/catalyst/feature-sources'),
-
-  importFeatureSource: (sourceId: string): Promise<DatasetMeta> =>
-    request(DatasetMetaSchema, '/api/catalyst/import', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source_id: sourceId }),
-    }),
 
   saveModelToProject: (modelId: string): Promise<SaveResult> =>
     request(SaveResultSchema, `/api/catalyst/models/${modelId}/save`, {

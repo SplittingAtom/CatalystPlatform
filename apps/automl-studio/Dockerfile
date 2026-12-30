@@ -6,8 +6,8 @@
 #
 # Inside a Foundry workload the provisioner clones the project repo onto the
 # PVC at /home/workspace (origin remote carries a managed PAT) and injects
-# CATALYST_API_URL / CATALYST_API_KEY, which the studio uses for Feature
-# Store imports, git artifact sync, and Model Serving deploys.
+# CATALYST_DEPLOY_KEY, which only deploys models of this project. The studio
+# has no access to the lake.
 #
 # Build + push: scripts/build-automl-studio.sh (context = apps/automl-studio)
 
