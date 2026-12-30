@@ -1,0 +1,92 @@
+name: skills
+
+# The "Deploy to Foundry" skill (CAT-394): its templates must start and pass
+# their health check, and a model saved by its training script must load the
+# way the serving image loads it. Unit tests of the skill (version pins, tool
+# names, package limits) run with the other unit tests in tests.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "skills/**"
+      - "scripts/skills/**"
+      - "docker/compute-runtimes/mlserver/**"
+      - "docker/compute-runtimes/python-app/**"
+      - "services/serving/mlmodel.py"
+      - "services/serving/router/translate.py"
+      - ".github/workflows/skills.yml"
+  pull_request:
+    paths:
+      - "skills/**"
+      - "scripts/skills/**"
+      - "docker/compute-runtimes/mlserver/**"
+      - "docker/compute-runtimes/python-app/**"
+      - "services/serving/mlmodel.py"
+      - "services/serving/router/translate.py"
+      - ".github/workflows/skills.yml"
+
+jobs:
+  deploy-to-foundry:
+    name: "deploy-to-foundry: templates start, model loads"
+    runs-on: ubuntu-latest
+    env:
+      SKILL: skills/deploy-to-foundry
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      # 3.12 is the Python of the python-app Container and of a Kaiju sandbox;
+      # 3.11 is the serving image's.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.11
+            3.12
+
+      - name: Package fits Kaiju's upload rules
+        run: |
+          python3.12 -m pip install -q pyyaml==6.0.3
+          python3.12 scripts/skills/package_skill.py "$SKILL" -o "$RUNNER_TEMP/deploy-to-foundry.zip"
+
+      - name: Flask template starts and passes its health check
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/flask"
+          "$RUNNER_TEMP/flask/bin/pip" install -q -r "$SKILL/templates/flask/requirements.txt"
+          "$RUNNER_TEMP/flask/bin/python" "$SKILL/scripts/check_app.py" "$SKILL/templates/flask" --page '/?day=2027-01-15'
+
+      - name: Django template starts and passes its health check
+        run: |
+          python3.12 -m venv "$RUNNER_TEMP/django"
+          "$RUNNER_TEMP/django/bin/pip" install -q -r "$SKILL/templates/django/requirements.txt"
+          "$RUNNER_TEMP/django/bin/python" "$SKILL/templates/django/manage.py" check
+          "$RUNNER_TEMP/django/bin/python" "$SKILL/scripts/check_app.py" "$SKILL/templates/django" --page '/?day=2027-01-15'
+
+      # A project as the skill lays it out: a template at the root, train/ beside it.
+      - name: Train and save a model as the skill says
+        run: |
+          mkdir "$RUNNER_TEMP/project"
+          cp -r "$SKILL/templates/flask/." "$RUNNER_TEMP/project/"
+          cp -r "$SKILL/templates/train" "$RUNNER_TEMP/project/train"
+          python3.12 -m venv "$RUNNER_TEMP/train"
+          "$RUNNER_TEMP/train/bin/pip" install -q -r "$RUNNER_TEMP/project/train/requirements.txt"
+          "$RUNNER_TEMP/train/bin/python" "$RUNNER_TEMP/project/train/train.py" --demo --name trips
+          "$RUNNER_TEMP/train/bin/python" "$SKILL/scripts/check_model.py" "$RUNNER_TEMP/project/models/trips/model.tar.gz"
+
+      # Installed from the serving image's own pins, so this follows the image.
+      - name: The saved model loads and predicts as in the serving image
+        run: |
+          python3.12 - > "$RUNNER_TEMP/serving-pins.txt" <<'PY'
+          import re
+          wanted = {"mlserver", "mlserver-xgboost", "xgboost", "scikit-learn", "pandas", "mlflow"}
+          text = open("docker/compute-runtimes/mlserver/Dockerfile", encoding="utf-8").read()
+          for token in re.split(r"[\s\\]+", text):
+              match = re.fullmatch(r"([A-Za-z0-9._-]+)==[0-9][0-9A-Za-z.]*", token)
+              if match and match.group(1) in wanted:
+                  print(token)
+          PY
+          cat "$RUNNER_TEMP/serving-pins.txt"
+          test "$(wc -l < "$RUNNER_TEMP/serving-pins.txt")" -eq 6
+          python3.11 -m venv "$RUNNER_TEMP/serving"
+          "$RUNNER_TEMP/serving/bin/pip" install -q -r "$RUNNER_TEMP/serving-pins.txt" pyyaml
+          "$RUNNER_TEMP/serving/bin/python" scripts/skills/serving_load_check.py \
+            "$RUNNER_TEMP/project/models/trips/model.tar.gz" "$RUNNER_TEMP/project/models/trips/sample.json"
