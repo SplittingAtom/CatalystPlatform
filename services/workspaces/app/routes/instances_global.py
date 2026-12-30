@@ -270,6 +270,30 @@ async def rollback(runtime_id: str, request: Request,
     return _started_or_raise(resp, "rollback failed")
 
 
+# ── Application: who can open it (CAT-391) ──────────────────────────────────
+
+@router.patch("/{runtime_id}/access")
+async def update_access(runtime_id: UUID, request: Request,
+                        user: CatalystUser = Depends(require_user)):
+    """Change an application's access tier after creation. Compute decides who
+    may (the owner or a super-admin; a Workspace admin to go public) from the
+    caller's own token, which is all this route passes on. Its refusals keep
+    their status and reason."""
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="a JSON body is required")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="a JSON object is required")
+    resp = await _compute_body(request, "PATCH", f"/runtimes/{runtime_id}/access", body)
+    if resp.status_code != 200:
+        detail = "access change failed"
+        try: detail = resp.json().get("detail", detail)
+        except Exception: pass
+        raise HTTPException(status_code=resp.status_code, detail=detail)
+    return resp.json()
+
+
 # ── Application: upgrade (Container version bump) + Longhorn snapshots (v1.3) ─
 
 @router.post("/{runtime_id}/upgrade")
