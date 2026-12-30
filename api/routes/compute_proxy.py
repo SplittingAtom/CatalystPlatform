@@ -56,9 +56,12 @@ async def _forward(request: Request, path: str) -> Response:
             content='{"detail":"compute service unavailable"}',
             status_code=502, media_type="application/json",
         )
+    # httpx has already decompressed upstream.content, so the upstream
+    # Content-Encoding no longer describes the body. Passing it on made
+    # clients try to gunzip plain bytes (CAT-412).
     response_headers = {
         name: value for name, value in upstream.headers.items()
-        if name.lower() not in _HOP_HEADERS
+        if name.lower() not in _HOP_HEADERS and name.lower() != "content-encoding"
     }
     return Response(
         content=upstream.content,
