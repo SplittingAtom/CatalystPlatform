@@ -145,6 +145,8 @@ def _record_deploy_baseline(repo, ws, out: str, new_sha: str, at: str) -> None:
     history = repo.get_deploys(ws.id)
     if history and history[0].get("sha") == prev:
         return
+    if not history and getattr(ws, "ready_at", None) is None:
+        return  # the first commit never ran: nothing to roll back to (CAT-415)
     note = "provision" if not history else "baseline"
     started = getattr(ws, "ready_at", None) or getattr(ws, "last_started_at", None)
     baseline_at = started.isoformat() if hasattr(started, "isoformat") else at
@@ -598,7 +600,8 @@ def _publish_outcome(verb: str, ws, deploy_id, ref: str, note: str, actor_id: st
 async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]], ws,
                          deploy_id, ref: str, note: str = "",
                          rolled: "Optional[asyncio.Future]" = None,
-                         actor_id: str = "system") -> None:
+                         actor_id: str = "system",
+                         refresh: Optional[Callable[[Any], Awaitable[Any]]] = None) -> None:
     """Run one deploy attempt to its end, writing each step to its row.
 
     ``rolled`` (for a caller that waits) resolves with the legacy deploy
@@ -685,6 +688,14 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
         step = "start"
         _advance(repo, deploy_id, step=step)
         await _watch_start(k8s, health, ws, now, sha, place.up)
+        if refresh is not None:
+            # A failed first start left "error" on the row; whoever sees this
+            # deploy as done must not read that beside it.
+            try:
+                await refresh(ws.id)
+            except Exception as e:
+                logger.warning("status of %s not refreshed after its deploy: %s",
+                               ws.slug, type(e).__name__)
         repo.update_app_deploy(deploy_id, status="succeeded", step="done")
         _publish_outcome("deployed", ws, deploy_id, ref, note, actor_id, commit_sha=sha)
     except DeployFailed as f:

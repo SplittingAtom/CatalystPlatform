@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DeployEntries } from "@/components/deployments/deploy-entries";
 import type { DeployAttempt, DeploymentRow } from "../api";
 import {
-  accessChoices, applicationDeploys, filterRows, healthOf, lossOf, modelDeploys, resourcesLabel,
+  accessChoices, applicationDeploys, filterRows, healthOf, lossOf, modelDeploys, resourcesLabel, rollbackTarget,
   unknownPrivate, useLabel,
 } from "../deployments";
 
@@ -77,6 +77,15 @@ describe("deploys", () => {
     expect(html).toContain("Reported by the caller: client Kaiju · agent builder · conversation conv-1");
     // The creation predates the record: say so instead of guessing the person.
     expect(html).toContain("by not recorded");
+  });
+  test("a rollback goes to the last commit that did not fail to start", () => {
+    const rec = (sha: string) => ({ sha, ref: "main", at: "t" });
+    const deploys = [rec("ccc"), rec("bbb"), rec("aaa")];
+    const failed = { ...attempt, commit_sha: "bbb", status: "failed" as const };
+    expect(rollbackTarget({ deploys, attempts: [failed] })).toBe("aaa");
+    expect(rollbackTarget({ deploys, attempts: [failed, { ...failed, status: "succeeded" }] })).toBe("bbb");
+    expect(rollbackTarget({ deploys: [rec("ccc"), rec("ccc")] })).toBeNull();
+    expect(rollbackTarget({ deploys: [] })).toBeNull();
   });
   test("a caller's text is shown as text", () => {
     const [entry] = modelDeploys([{ action: "promote", status: "succeeded", version: 2,
