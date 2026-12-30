@@ -156,6 +156,31 @@ FROM compute.compute_audit_log WHERE action LIKE 'deployment.%' ORDER BY id DESC
 (`accepted` in between for work that continues in the background). `started` is
 written first, and when it cannot be written the action is not done (503).
 
+### The Deployments page
+
+**Deployments** in the top bar lists applications and model deployments
+together (CAT-400): health, URL, who can use it, owner, resources, commit, the
+models an application calls, and use. A row opens its deploys and the actions
+the person may take. The rows come from `GET /deployments/applications`
+(compute) and `GET /deployments` (serving), which apply the rule above and
+return the caller's `actions` with each row; the BFF joins them as
+`GET /deployments` and names a half that did not answer in `unavailable`.
+
+- **Which application calls which model** is taken from real calls: the serving
+  router sees the application's own instance token (`CATALYST_SERVING_TOKEN`). A call
+  with a deployment key does not say which application made it and is not
+  listed. A line is shown only to someone who may see both sides.
+- **Use** of a private application is its owner opening its address; use of a
+  model is an authenticated call to it. Background work and calls from inside
+  the cluster are not seen. Uses of shared applications are not recorded.
+- **Unused** means 30 days without a use *and* a complete record of those 30
+  days. Otherwise it is **unknown**. The record starts when this version is
+  rolled out, when an application becomes private, and again after the recorder
+  (compute, or the router's report) was silent for more than an hour.
+- **Private, unused for 30 days** is a filter. A person opens a deployment and
+  deletes it after a confirmation that says what is lost. Nothing deletes a
+  deployment on its own; see [Reclamation](#reclamation-admin-reaper).
+
 ## Runtime types
 
 Every Runtime carries a `type` (immutable after provision); the Container it
@@ -333,6 +358,9 @@ The compute reconciler (60s sweep) enforces admin-tunable rules stored in
 `compute_reaper_config`: hibernate instances idle beyond N hours (idle =
 sustained low CPU via metrics-server; fail-safe when metrics are missing),
 optionally delete instances hibernated beyond M days (off by default).
+The delete rule leaves applications and model containers alone (CAT-400). The
+volume of an application somebody deleted is removed after
+`orphan_retention_hours`.
 Reaped instances are stamped `Auto-hibernated (idle)`. Admin UI on the
 **Instances** page: rules editor, dry-run preview, bulk actions.
 

@@ -324,9 +324,21 @@ export interface DeployAttempt {
   commit_sha: string | null; previous_sha: string | null;
   reason: string | null; log_tail: string | null;
   created_at: string; updated_at: string; finished_at: string | null;
+  requested_by_name?: string | null;
 }
-export const getRuntimeDeploys = (id: string) =>
-  bff<{ deploys: DeployRecord[]; latest?: DeployAttempt | null }>(`/runtimes/${id}/deploys`);
+/** Where a deploy came from. `client`, `agent` and `conversation` are what the
+ * caller said about itself; only `connection` is established by the platform. */
+export interface DeployOrigin {
+  client?: string | null; agent?: string | null; conversation?: string | null;
+  /** session | api_key | app_key | mcp:<client id> */
+  connection?: string | null;
+}
+export interface RuntimeDeploys {
+  deploys: DeployRecord[]; latest?: DeployAttempt | null;
+  attempts?: (DeployAttempt & DeployOrigin)[];
+  created?: (DeployOrigin & { requested_by_name: string | null; created_at: string }) | null;
+}
+export const getRuntimeDeploys = (id: string) => bff<RuntimeDeploys>(`/runtimes/${id}/deploys`);
 export const getRuntimeDeploy = (id: string, deployId: string) =>
   bff<DeployAttempt>(`/runtimes/${id}/deploys/${deployId}`);
 /** Starts a deploy and returns at once; follow it with getRuntimeDeploy. */
@@ -777,7 +789,7 @@ export interface MintedServingKey extends ServingKey {
   rotated_from?: string;
 }
 
-export interface DeployHistoryEntry {
+export interface DeployHistoryEntry extends DeployOrigin {
   action: string;
   version?: number | null;
   status: "started" | "succeeded" | "failed" | "aborted";
@@ -785,6 +797,8 @@ export interface DeployHistoryEntry {
   started_at: string;
   finished_at?: string | null;
   actor?: string | null;
+  actor_name?: string | null;
+  commit?: string | null;
 }
 
 const SV = (ws: string, proj: string) =>
@@ -904,3 +918,59 @@ export interface LauncherApp {
 
 export const listApps = () =>
   bff<{ apps: LauncherApp[]; base_domain: string }>("/apps");
+
+// ── Deployments page: applications and models in one list (CAT-400) ─────────
+
+export interface ModelCall {
+  deployment_id: string; workspace: string; project: string; slug: string; name: string;
+  last_called_at: string;
+}
+export interface DeploymentRow {
+  kind: "application" | "model";
+  id: string;
+  runtime_id: string | null;
+  name: string;
+  slug?: string;                 // models
+  workspace: string | null;
+  project: string | null;
+  status: string;
+  status_message: string;
+  url?: string | null;           // applications; a model's address is built here
+  access: AccessTier;
+  owner_id: string; owner_name: string | null; mine: boolean; locked: boolean;
+  cpus: number | null; memory_mb: number | null; storage_gb: number | null;
+  commit: string | null; version: number | null;
+  created_at: string;
+  last_deploy: (DeployOrigin & {
+    kind: string; status: string; at: string; by: string | null;
+  }) | null;
+  use: {
+    state: "active" | "unused" | "unknown"; days: number;
+    last_used_at: string | null; known_since: string | null;
+  };
+  role: string;
+  /** What the server would let this person do; offer nothing else. */
+  actions: string[];
+  calls?: ModelCall[];           // applications
+}
+export interface DeploymentsList {
+  deployments: DeploymentRow[];
+  /** From when on calls to models are recorded; null when they are not. */
+  calls_known_since: string | null;
+  unavailable: ("applications" | "models")[];
+}
+export const listDeployments = () => bff<DeploymentsList>("/deployments");
+
+export const stopRuntime = (id: string) =>
+  bff<unknown>(`/runtimes/${id}/stop`, { method: "POST" });
+export const setRuntimeAccess = (id: string, access_tier: AccessTier) =>
+  bff<unknown>(`/runtimes/${id}/access`, { method: "PATCH", body: JSON.stringify({ access_tier }) });
+export const transferRuntime = (id: string, new_owner_email: string) =>
+  bff<{ owner_name: string; next?: string }>(`/runtimes/${id}/transfer`,
+    { method: "POST", body: JSON.stringify({ new_owner_email }) });
+export const setDeploymentAccess = (ws: string, proj: string, slug: string, access: AccessTier) =>
+  bff<unknown>(`${SVM(ws, proj, slug)}/deployment/access`,
+    { method: "PUT", body: JSON.stringify({ access }) });
+export const transferDeployment = (ws: string, proj: string, slug: string, new_owner_email: string) =>
+  bff<unknown>(`${SVM(ws, proj, slug)}/deployment/transfer`,
+    { method: "POST", body: JSON.stringify({ new_owner_email }) });

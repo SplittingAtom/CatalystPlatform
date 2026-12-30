@@ -114,7 +114,7 @@ def access_mismatch(deployment: Optional[dict], access: Optional[str]) -> str:
 
 
 def _start_deploy(state, registration: dict, model: dict, version: dict, user,
-                  access: Optional[str] = None):
+                  access: Optional[str] = None, origin: Optional[dict] = None):
     """Record the deploy: a first deployment, or a promote of the existing
     one. Returns what ``run_deploy`` needs.
 
@@ -162,13 +162,14 @@ def _start_deploy(state, registration: dict, model: dict, version: dict, user,
             status_message=f"promote to {label} in progress")
     history = deployments.history_start(
         deployment_id=str(deployment["id"]), version_id=str(version["id"]),
-        version=version["version"], action=action, actor=str(user.id))
+        version=version["version"], action=action, actor=str(user.id),
+        origin=origin)
     return deployment, history, action, previous
 
 
 async def run(state, *, registration: dict, model: dict, user,
               signature: Optional[str], credential: str,
-              access: Optional[str] = None) -> None:
+              access: Optional[str] = None, origin: Optional[dict] = None) -> None:
     """validating -> (deploying ->) final. Never raises."""
     registrations = state.registrations
     registration_id = str(registration["id"])
@@ -201,7 +202,7 @@ async def run(state, *, registration: dict, model: dict, user,
         if not registrations.heartbeat(registration_id):
             return
         deployment, history, action, previous = _start_deploy(
-            state, registration, model, version, user, access)
+            state, registration, model, version, user, access, origin)
         if not registrations.start_deploying(
                 registration_id, deployment_id=str(deployment["id"]),
                 history_id=str(history["id"])):

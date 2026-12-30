@@ -127,6 +127,36 @@ async def workspace_role(ref: str, user: Any, cache: Optional[dict] = None) -> s
     return role
 
 
+def _granted_by(grant: int, role: str, action: Action) -> str:
+    """Which of the two gives ``action`` on a shared application: ``grant``,
+    the Workspace ``role``, or ``""``. The table above, for everyone but the
+    owner and super-admins."""
+    if grant and grant >= _GRANTS.get(action, 99):
+        return "grant"
+    return role if action in {"workspace_admin": _ADMIN, "member": _MEMBER}.get(role, ()) else ""
+
+
+def _open_to_others(ws: Any) -> bool:
+    return not hidden_from_members(ws) and _text(getattr(ws, "status", None)) != "terminated"
+
+
+async def permitted(ws: Any, user: Any, repo: Any, *,
+                    cache: Optional[dict] = None) -> tuple[str, frozenset[Action]]:
+    """The caller's role and every action :func:`authorize` would let them do;
+    no ``VIEW`` in it means they may not know that ``ws`` exists. For lists,
+    and for offering only what will not be refused. Audits nothing."""
+    if getattr(user, "is_super_admin", False):
+        return "super_admin", frozenset(Action)
+    if str(ws.owner_id) == str(user.id):
+        return "owner", frozenset(Action)
+    if not _open_to_others(ws):
+        return "", frozenset()
+    grant = _LEVELS.get(repo.resolve_effective_access(ws.id, user.id), 0)
+    role = await workspace_role(attributed_ref(ws), user, cache)
+    return (role or ("grant" if grant else ""),
+            frozenset(a for a in Action if _granted_by(grant, role, a)))
+
+
 async def authorize(ws: Any, user: Any, action: Action, repo: Any, *,
                     cache: Optional[dict] = None) -> Access:
     """The caller's access to deployed Runtime ``ws``, or the refusal.
@@ -140,12 +170,12 @@ async def authorize(ws: Any, user: Any, action: Action, repo: Any, *,
         return Access("owner")
 
     role = ""
-    if not hidden_from_members(ws) and _text(getattr(ws, "status", None)) != "terminated":
+    if _open_to_others(ws):
         grant = _LEVELS.get(repo.resolve_effective_access(ws.id, user.id), 0)
-        if grant and grant >= _GRANTS.get(action, 99):
+        if _granted_by(grant, "", action):
             return Access("grant")
         role = await workspace_role(attributed_ref(ws), user, cache)
-        if action in {"workspace_admin": _ADMIN, "member": _MEMBER}.get(role, ()):
+        if _granted_by(0, role, action):
             return Access(role)
         role = role or ("grant" if grant else "")
 

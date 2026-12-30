@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from api.middleware.auth import get_current_user
+from core.compute.deploy_origin import origin_of
 from models.auth import CurrentUser
 from services.serving import deployment_access as da
 from services.serving.deployment_access import Action
@@ -221,7 +222,8 @@ async def create_deployment(
             access=body.access)
         history = state.deployments.history_start(
             deployment_id=str(deployment["id"]), version_id=str(version["id"]),
-            version=version["version"], action="deploy", actor=str(user.id))
+            version=version["version"], action="deploy", actor=str(user.id),
+            origin=origin_of(request))
         publish_serving_event(
             "serving.deployment.created", str(deployment["id"]),
             {"workspace": workspace, "project": project, "model": slug,
@@ -295,7 +297,8 @@ async def _promote_impl(request, workspace, project, slug, version_number,
                 status_message=f"{action} to v{version['version']} in progress")
             history = state.deployments.history_start(
                 deployment_id=str(deployment["id"]), version_id=str(version["id"]),
-                version=version["version"], action=action, actor=str(user.id))
+                version=version["version"], action=action, actor=str(user.id),
+                origin=origin_of(request))
             audit.update(outcome="accepted", history_id=str(history["id"]))
             _spawn_watch(state, _then_revoke(_then_record(
                 state, target, user, act, history, state.orchestrator.run_deploy(

@@ -33,6 +33,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
+from core.compute.deploy_origin import FIELDS
+
 logger = logging.getLogger(__name__)
 
 # A git ref as deploy accepts it: starts with a letter/digit (never "-", so it
@@ -249,6 +251,9 @@ def deploy_view(row: dict) -> dict:
         "created_at": stamp(row.get("created_at")),
         "updated_at": stamp(row.get("updated_at")),
         "finished_at": stamp(row.get("finished_at")),
+        "requested_by_name": row.get("requested_by_name"),
+        # As the caller reported them (core/compute/deploy_origin.py).
+        **{f: row.get(f) for f in FIELDS},
     }
 
 

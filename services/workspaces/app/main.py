@@ -15,7 +15,7 @@ from .config import Settings, settings_from_env
 from .events import ForgeEventBus
 from .forgejo import ForgejoClient
 from .identity_db import IdentityDB
-from .routes import apps_launcher, clusters, env, favorites, identity, inspect, instances, metrics, models, projects, pypi, serving, serving_test, session, sse, terminal, webhooks, workspaces
+from .routes import apps_launcher, clusters, deployments, env, favorites, identity, inspect, instances, metrics, models, projects, pypi, serving, serving_test, session, sse, terminal, webhooks, workspaces
 from .routes import settings as settings_routes
 from .routes import compute_admin as compute_admin_routes
 from .routes import git_admin as git_admin_routes
@@ -69,6 +69,7 @@ def create_app(settings: Settings | None = None, stream: Any | None = None,
     app.include_router(serving.router)
     app.include_router(serving_test.router)
     app.include_router(apps_launcher.router)
+    app.include_router(deployments.router)
     app.include_router(settings_routes.router)
     app.include_router(compute_admin_routes.router)
     app.include_router(git_admin_routes.router)

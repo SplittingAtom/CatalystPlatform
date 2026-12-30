@@ -14,14 +14,16 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from core.base_repository import BaseRepository
+from core.compute.deploy_origin import FIELDS, bounded
 from core.compute.deployment_audit import find_active_person, insert_audit
+from services.serving.use_repository import DeploymentUseMixin
 from services.serving.repository import (ACCESS_LEVELS, ACCESS_WORKSPACE,
                                          AUTH_MODES, DEPLOYMENT_STATUSES)
 
 logger = logging.getLogger(__name__)
 
 
-class DeploymentsRepository(BaseRepository):
+class DeploymentsRepository(DeploymentUseMixin, BaseRepository):
 
     def create_deployment(
         self, *, model_id: str, auth_mode: str, resource_profile: str,
@@ -357,16 +359,19 @@ class DeploymentsRepository(BaseRepository):
     def history_start(
         self, *, deployment_id: str, version_id: Optional[str], version: Optional[int],
         action: str, actor: str, runtime_id: Optional[str] = None,
+        origin: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
+        """``origin``: where it came from (core/compute/deploy_origin.py)."""
+        said = bounded(origin)
         with self._get_cursor() as cursor:
             cursor.execute(
                 """INSERT INTO serving.deploy_history
                    (id, deployment_id, version_id, version, action, status,
-                    actor, runtime_id)
-                   VALUES (%s,%s,%s,%s,%s,'started',%s,%s)
+                    actor, runtime_id, client, agent, conversation, connection)
+                   VALUES (%s,%s,%s,%s,%s,'started',%s,%s,%s,%s,%s,%s)
                    RETURNING *""",
                 (str(uuid4()), deployment_id, version_id, version, action,
-                 actor, runtime_id),
+                 actor, runtime_id, *(said[f] for f in FIELDS)),
             )
             return dict(cursor.fetchone())
 
@@ -412,9 +417,12 @@ class DeploymentsRepository(BaseRepository):
     def list_history(self, deployment_id: str, limit: int = 50) -> list[dict[str, Any]]:
         with self._get_cursor() as cursor:
             cursor.execute(
-                """SELECT h.*, v.version AS version_number
+                """SELECT h.*, v.version AS version_number,
+                          v.source_commit AS commit,
+                          COALESCE(NULLIF(u.display_name, ''), u.email) AS actor_name
                    FROM serving.deploy_history h
                    LEFT JOIN serving.model_versions v ON v.id = h.version_id
+                   LEFT JOIN public.users u ON u.id::text = h.actor
                    WHERE h.deployment_id = %s
                    ORDER BY h.started_at DESC LIMIT %s""",
                 (deployment_id, limit),

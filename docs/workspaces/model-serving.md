@@ -332,6 +332,11 @@ flips only once it reports healthy.
 - **Rollback** — one click returns to the previous version, or pick any
   earlier one. A single version is never deleted; versions go only when the
   whole model is deleted (below).
+- **Where a deploy came from** — the history also has the person, the commit of
+  the version and the client, agent and conversation the caller reported
+  ([the headers](application-deploys.md#where-a-deploy-came-from)). All
+  deployments you can see are on the
+  [Deployments page](overview.md#the-deployments-page).
 - **Deploy history** — every deploy, promote, rollback and abort is kept
   with actor and outcome.
 

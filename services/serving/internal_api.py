@@ -181,6 +181,29 @@ async def stamp_last_used(
     return {"stamped": len(body.key_ids)}
 
 
+class UseReport(BaseModel):
+    # Deployments called since the last report, and the serving tokens of the
+    # Runtimes that called them. Sent when both are empty too: it says that
+    # uses are being recorded.
+    deployment_ids: list[str] = []
+    instance_calls: list[tuple[str, str]] = []
+
+
+@router.post("/use")
+async def record_use(
+    request: Request, body: UseReport,
+    x_internal_token: str = Header(default=None),
+):
+    """What the router saw being called (CAT-400)."""
+    _require_internal(request, x_internal_token)
+    try:
+        request.app.state.deployments.record_use(body.deployment_ids, body.instance_calls)
+    except Exception as e:
+        logger.error("recording use failed: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="recording failed")
+    return {"recorded": len(body.deployment_ids)}
+
+
 @router.get("/artifacts/{version_id}")
 async def pull_artifact(
     request: Request, version_id: str,
