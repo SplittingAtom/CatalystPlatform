@@ -1797,6 +1797,12 @@ class WorkspaceProvisioner:
             # (an existing claim is left untouched).
             if _wtype == "agent":
                 await self._ensure_runtime_pvc(workspace, labels)
+            # A Runtime in error usually still has its workload (it crash-loops),
+            # and creating it again would be refused as already existing after
+            # the credentials it runs with were revoked above (CAT-415). The
+            # volume is kept.
+            if workspace.status == WorkspaceStatus.ERROR:
+                await self._k8s.delete_workspace_workload(workspace.namespace, workspace.slug)
             await self._k8s.create_workspace_workload(
                 namespace=workspace.namespace,
                 spec=pod_spec,

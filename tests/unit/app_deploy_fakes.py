@@ -106,17 +106,40 @@ class FakeRepo:
         return next(iter(self.rows.values()))
 
 
+def container(state: str = "running", *, started: bool = True, restarts: int = 0,
+              reason: str = "", ended_before: bool = False):
+    """The ``workspace`` container's status as Kubernetes reports it."""
+    states = {s: None for s in ("running", "waiting", "terminated")}
+    states[state] = SimpleNamespace(reason=reason)
+    return SimpleNamespace(
+        name="workspace", ready=started and state == "running", started=started,
+        restart_count=restarts, state=SimpleNamespace(**states),
+        last_state=SimpleNamespace(terminated=SimpleNamespace() if ended_before else None))
+
+
+CRASH_LOOP = container("waiting", started=False, restarts=4, reason="CrashLoopBackOff",
+                       ended_before=True)
+
+
 class FakePod:
     """The k8s client as the worker uses it. Each exec is answered by the step
-    its script belongs to; ``gate`` holds the fetch until the test releases it."""
+    its script belongs to; ``gate`` holds the fetch until the test releases it.
+
+    ``status`` is the application's container (up by default; None: the pod has
+    no container yet). An exec in a container that is not running is refused, as
+    the kubelet does. ``running=False`` is a stopped application: no Deployment."""
 
     def __init__(self, fetch: str = FETCH_OUT, install: str = INSTALL_OUT,
                  checkout: str = CHECKOUT_OUT, health: dict | None = None,
-                 logs: str = "", running: bool = True):
+                 logs: str = "", running: bool = True, status=container(), replicas: int = 1):
         self.outputs = {"fetch": fetch, "install": install, "checkout": checkout}
         self.health_result = health or {"ready": True, "restart_count": 0, "crash_reason": None}
         self.logs = logs
         self.running = running
+        self.status = status
+        self.replicas = replicas
+        self.deploy_pod = None
+        self.calls: list[str] = []
         self.scripts: list[tuple[str, str]] = []
         self.restart_stamp: str | None = None
         self.restart_mock = AsyncMock()
@@ -134,7 +157,17 @@ class FakePod:
     async def exec_in_workspace(self, namespace, slug, command, container="workspace"):
         if not self.running:
             raise RuntimeError("Workspace pod is not running")
+        if self.replicas == 0 or not (self.status and self.status.state.running):
+            raise ConnectionError("container not found")
+        return await self._run(command)
+
+    async def exec_in_deploy_pod(self, namespace, slug, command):
+        assert self.deploy_pod and self.replicas == 0, "the volume is not the deploy pod's"
+        return await self._run(command)
+
+    async def _run(self, command):
         step = self._step(command[-1])
+        self.calls.append(step)
         self.scripts.append((step, command[-1]))
         if step == "fetch" and self.gate is not None:
             await self.gate.wait()
@@ -142,12 +175,42 @@ class FakePod:
 
     async def restart_workspace_deployment(self, namespace, slug, stamp):
         await self.restart_mock(namespace, slug, stamp)
+        assert self.deploy_pod is None, "the deploy pod still holds the volume"
+        self.calls.append("restart")
         self.restart_stamp = stamp
+        self.replicas = 1
+
+    async def read_workspace_deployment(self, namespace, slug):
+        return SimpleNamespace(spec=SimpleNamespace(replicas=self.replicas)) if self.running else None
+
+    async def scale_workspace_deployment(self, namespace, slug, replicas):
+        self.calls.append(f"scale {replicas}")
+        self.replicas = replicas
+
+    async def create_deploy_pod(self, namespace, slug, deployment, *, ttl_seconds, node=None):
+        assert self.replicas == 0, "the application still holds the volume"
+        self.calls.append("create deploy pod")
+        self.deploy_pod = SimpleNamespace(status=SimpleNamespace(
+            phase="Running", container_statuses=[container()]))
+
+    async def read_deploy_pod(self, namespace, slug):
+        return self.deploy_pod
+
+    async def delete_deploy_pod(self, namespace, slug):
+        if self.deploy_pod is not None:
+            self.calls.append("delete deploy pod")
+        self.deploy_pod = None
 
     async def read_workspace_pod(self, namespace, slug):
-        return SimpleNamespace(metadata=SimpleNamespace(
-            annotations={app_deploys.RESTART_ANNOTATION: self.restart_stamp},
-            deletion_timestamp=None))
+        if self.replicas == 0 or not self.running:
+            return None
+        return SimpleNamespace(
+            metadata=SimpleNamespace(
+                annotations={app_deploys.RESTART_ANNOTATION: self.restart_stamp},
+                deletion_timestamp=None),
+            spec=SimpleNamespace(node_name="node-1"),
+            status=SimpleNamespace(phase="Running",
+                                   container_statuses=[self.status] if self.status else None))
 
     async def read_workspace_logs(self, namespace, slug, tail_lines=200, previous=False):
         return self.logs

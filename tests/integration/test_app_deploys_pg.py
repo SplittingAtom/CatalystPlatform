@@ -28,6 +28,7 @@ def database():
         for _ in range(2):
             cur.execute("SET search_path TO public")
             _run_script(cur, MIGRATION)
+        _run_script(cur, ROOT / "docker/supabase/migrations/workload_pause.sql")
         conn.close()
         yield url
 
@@ -46,11 +47,13 @@ def world(database, monkeypatch):
     image = cur.fetchone()[0]
 
     def runtime():
-        slug = uuid4().hex[:10]
+        slug, owner = uuid4().hex[:10], str(uuid4())
+        cur.execute("INSERT INTO public.users (id, email, display_name) VALUES (%s, %s, 'T')",
+                    (owner, slug + "@example.com"))
         cur.execute(
             "INSERT INTO compute.compute_workspaces (slug, name, status, type, owner_id, namespace, runtime_id) "
             "VALUES (%s, %s, 'ready', 'application', %s, %s, %s) RETURNING id",
-            (slug, slug, str(uuid4()), "ws-" + slug, image))
+            (slug, slug, owner, "ws-" + slug, image))
         return cur.fetchone()[0]
 
     yield ComputeRepository(database), runtime, cur
@@ -109,3 +112,36 @@ def test_heartbeat_moves_updated_at_and_attempts_go_with_the_runtime(world):
     assert repo.fail_stale_app_deploys(app, 30, "gone") == 0
     repo.delete_workspace_row(app)
     assert repo.get_app_deploy(row["id"]) is None
+
+
+async def test_fixing_an_application_that_never_started_changes_only_its_deploys(world, monkeypatch):
+    """CAT-415: address, owner, sharing, declared lake access and credentials
+    are the ones it was created with."""
+    from services.compute import app_deploys
+    from tests.unit.app_deploy_fakes import CRASH_LOOP, FakePod
+
+    monkeypatch.setattr(app_deploys, "START_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(app_deploys, "START_POLL_SECONDS", 0)
+    repo, make, cur = world
+    runtime = make()
+    cur.execute(
+        "UPDATE compute.compute_workspaces SET status = 'error', type = 'application', "
+        "access_tier = 'workspace', subdomain = 'site-web', lake_tables = '{a.b.c}', "
+        "lake_key_id = gen_random_uuid() WHERE id = %s", (runtime,))
+
+    def kept():
+        cur.execute(
+            "SELECT owner_id, access_tier, subdomain, ingress_host, lake_tables, lake_key_id, "
+            "model_key_id, serving_token_id, access_token_enc, app_command, namespace, slug "
+            "FROM compute.compute_workspaces WHERE id = %s", (runtime,))
+        return cur.fetchone()
+
+    before = kept()
+    row = repo.create_app_deploy(runtime, "deploy", "main", None)
+    pod = FakePod(status=CRASH_LOOP)
+    await app_deploys.run_app_deploy(
+        repo, pod, pod.health, repo.get_workspace(runtime), row["id"], "main")
+    assert repo.get_app_deploy(row["id"])["status"] == "succeeded"
+    assert "create deploy pod" in pod.calls
+    assert kept() == before
+    assert repo.get_deploys(runtime)[0]["sha"] == "def5678"
