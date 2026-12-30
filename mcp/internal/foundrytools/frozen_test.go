@@ -47,6 +47,9 @@ func canonical(t *testing.T, raw []byte) string {
 var mutationTools = map[string]bool{
 	"create_project": true, "create_runtime": true, "create_workspace": true, "hibernate_runtime": true, "write_project_files": true, "start_runtime": true, "stop_runtime": true,
 	"deploy_runtime": true, "rollback_runtime": true, "delete_runtime": true, "upgrade_runtime": true, "update_runtime": true,
+	// The task tools (CAT-393); get_deployment is a read tool.
+	"deploy_model": true, "test_model": true, "deploy_app": true, "rollback_deployment": true,
+	"share_deployment": true, "release_update": true, "delete_deployment": true,
 }
 
 // appTools are the MCP App launch tools: the only tools with a _meta (its

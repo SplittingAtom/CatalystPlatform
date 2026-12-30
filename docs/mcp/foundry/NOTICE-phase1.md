@@ -29,6 +29,8 @@
 
 **Runtimes dashboard (CAT-249, deployed 2026-11-10):** `open_runtimes` (optional `workspace_ref`) opens a dashboard of a workspace's deployed Runtimes with live CPU and memory use and Start/Stop buttons; `get_runtimes_metrics` (read-only) samples up to 24 Runtimes you can see in one call. Start/Stop in the app go through the existing `start_runtime`/`stop_runtime`, so a host that only lets apps call read-only tools will refuse them. Tool list 26 → 28; `resources/list` gains `ui://foundry/runtimes`.
 
-**What changes for existing users:** the tool list grows from 8 to 28. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
+**Task tools (CAT-393, built 2026-12-30, not deployed by this entry):** eight tools that deploy and manage a model or a web application from a project and a name, with no Runtime id, port or subdomain: `deploy_model`, `test_model`, `deploy_app`, `get_deployment` (read-only), `rollback_deployment`, and three marked destructive, `share_deployment`, `release_update` and `delete_deployment`. Everything an agent deploys with them is private to its owner until the person shares it; the private tools refuse a shared target and name `release_update`. No tool waits: a deploy returns an operation id and `get_deployment` is polled. Reference: [task-tools.md](task-tools.md). The Runtime tools are unchanged. Tool list 30 → **38** (19 read-only + 19 mutations); pinned clients must re-pin.
+
+**What changes for existing users:** the tool list grows from 8 to 38. No agent runtime image was changed and no existing connection is affected unless it pins the tool hash (see above).
 
 **Questions / problems:** Hadron project WS, spec e369bd69 (tickets F0–F5, Phase 3: 9cdd66a6, 240d627b, 98aa26ea, b4378503; Phase 4: 524ea98b, ba749f67, 92441a34).

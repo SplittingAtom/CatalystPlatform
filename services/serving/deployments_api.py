@@ -72,6 +72,8 @@ def _auth_header(request: Request) -> str:
 
 # Longer than any deployment takes; the key is revoked when the deployment ends.
 _DEPLOY_CREDENTIAL_HOURS = 2
+# Credentials that compute refuses, or that end before a deployment does.
+_SHORT_LIVED = ("app_key", "mcp_internal")
 
 
 async def _compute_credential(request: Request, user: CurrentUser) -> "tuple[str, Optional[UUID]]":
@@ -79,8 +81,14 @@ async def _compute_credential(request: Request, user: CurrentUser) -> "tuple[str
 
     AutoML Studio's key (CAT-384) may start a deployment but is refused by
     compute, so this service makes a short-lived key of the owner's for its own
-    calls. The studio never sees it."""
-    if getattr(request.state, "authenticated_via", None) != "app_key":
+    calls. The studio never sees it.
+
+    An MCP sign-in connection (CAT-393) gets the same: the token an MCP server
+    forwards for it lasts about five minutes, and a deployment that outlived
+    it would be judged failed and its new pod left behind. The connected
+    application never sees the key either, and a read-only connection is
+    refused before it reaches this function."""
+    if getattr(request.state, "authenticated_via", None) not in _SHORT_LIVED:
         return _auth_header(request), None
     from config.settings import get_app_db_uri
     from core.user_api_keys_repository import UserApiKeysRepository

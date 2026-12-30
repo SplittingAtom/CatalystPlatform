@@ -131,7 +131,7 @@ func post(t *testing.T, url string, headers map[string]string, body any) (int, r
 	payload := data
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		sc := bufio.NewScanner(bytes.NewReader(data))
-		sc.Buffer(make([]byte, 0, 1<<20), 1<<20) // tools/list with 30 tools is one data: line well over the 64 KB default
+		sc.Buffer(make([]byte, 0, 1<<20), 1<<20) // tools/list with 38 tools is one data: line well over the 64 KB default
 		for sc.Scan() {
 			if line, ok := strings.CutPrefix(sc.Text(), "data:"); ok {
 				payload = []byte(strings.TrimSpace(line))
@@ -214,12 +214,12 @@ func TestFoundryInitializeIdentity(t *testing.T) {
 	}
 }
 
-// Tool sets per MCP_FOUNDRY_ENABLE_MUTATIONS: the 18 read tools always, the
-// 12 mutation tools only when it is true (its default).
+// Tool sets per MCP_FOUNDRY_ENABLE_MUTATIONS: the 19 read tools always, the
+// 19 mutation tools only when it is true (its default).
 const (
-	readTools     = "get_app_icons,get_app_url,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,get_runtimes_metrics,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_application_picker,open_cluster_stats,open_containers,open_runtimes,open_workspace_picker"
-	allTools      = "create_project,create_runtime,create_workspace,delete_runtime,deploy_runtime,get_app_icons,get_app_url,get_capacity,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,get_runtimes_metrics,hibernate_runtime,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_application_picker,open_cluster_stats,open_containers,open_runtimes,open_workspace_picker,rollback_runtime,start_runtime,stop_runtime,update_runtime,upgrade_runtime,write_project_files"
-	mutationNames = "create_project,create_runtime,create_workspace,delete_runtime,deploy_runtime,hibernate_runtime,rollback_runtime,start_runtime,stop_runtime,update_runtime,upgrade_runtime,write_project_files"
+	readTools     = "get_app_icons,get_app_url,get_capacity,get_deployment,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,get_runtimes_metrics,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_application_picker,open_cluster_stats,open_containers,open_runtimes,open_workspace_picker"
+	allTools      = "create_project,create_runtime,create_workspace,delete_deployment,delete_runtime,deploy_app,deploy_model,deploy_runtime,get_app_icons,get_app_url,get_capacity,get_deployment,get_quota,get_runtime,get_runtime_logs,get_runtime_metrics,get_runtimes_metrics,hibernate_runtime,list_containers,list_deploys,list_projects,list_runtimes,list_workspaces,open_application_picker,open_cluster_stats,open_containers,open_runtimes,open_workspace_picker,release_update,rollback_deployment,rollback_runtime,share_deployment,start_runtime,stop_runtime,test_model,update_runtime,upgrade_runtime,write_project_files"
+	mutationNames = "create_project,create_runtime,create_workspace,delete_deployment,delete_runtime,deploy_app,deploy_model,deploy_runtime,hibernate_runtime,release_update,rollback_deployment,rollback_runtime,share_deployment,start_runtime,stop_runtime,test_model,update_runtime,upgrade_runtime,write_project_files"
 	// uiTools are the tools with a _meta (each MCP App launch tool's
 	// ui.resourceUri): the Workspace Picker, Cluster Stats, Containers, Runtimes and the
 	// Application Picker, plus get_app_icons (app-only visibility, no template).

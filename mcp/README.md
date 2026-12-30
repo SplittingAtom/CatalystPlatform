@@ -144,7 +144,7 @@ docker build -t catalyst-mcp ./   # distroless, runs as nonroot
 
 A second binary from this module: the Foundry MCP server. Like `catalyst-mcp` it is a stateless proxy with no
 secrets and no authorization of its own, but it proxies the Foundry **compute** service instead of the datalake
-API. Every request's credential is still checked against the datalake API's `POST /auth/introspect`, then forwarded
+API (and, for the model task tools, the Model Serving control plane). Every request's credential is still checked against the datalake API's `POST /auth/introspect`, then forwarded
 to compute, whose middleware decides each call. Phase 1 exposes the read-only tools `list_workspaces`, `list_projects`,
 `list_runtimes`, `get_runtime`, `get_runtime_logs`, `get_runtime_metrics`, `list_containers`, `get_capacity` and
 `get_quota`, plus the MCP App launch tool `open_workspace_picker` (ten read tools), frozen in
@@ -208,6 +208,18 @@ dimmed with their status and do not open. Tool list: 30 (18 read-only + 12 mutat
 **Kobe:** Kobe does not implement `ui/open-link` (SPEC §8 item 6 denies it) and its app frame is sandboxed
 `allow-scripts` only, so in Kobe a click opens nothing until Kobe allows one of the two.
 
+**Task tools** (CAT-393; reference: [docs/mcp/foundry/task-tools.md](../docs/mcp/foundry/task-tools.md)): eight tools that
+name a deployment by `workspace_ref`, `project_ref`, `kind` (`model` or `app`) and `name`, never by a Runtime id, port or
+subdomain. `deploy_model` (registers a file from a project commit and deploys it **private**), `test_model` (sample records
+in, predictions out), `deploy_app` (creates a **private** application from a project, or deploys a commit to it),
+`get_deployment` (read-only: state, step, URL, health and the reason for a failure; the one tool to poll),
+`rollback_deployment`, and the three marked destructive because they need a person's approval: `share_deployment`,
+`release_update` (deploy to or roll back something already shared) and `delete_deployment` (refused without
+`confirm=true`). No tool waits for a long operation: a deploy returns an `operation.id` and `next` says what to call. The
+private tools refuse a shared target and name `release_update`. The model half calls the **Model Serving control plane**
+(`MCP_FOUNDRY_SERVING_BASE_URL`) with the caller's credential, as the rest calls compute; the server still decides nothing
+itself. Tool list: 38 (19 read-only + 19 mutations).
+
 Phase 2 (F4/F5, enabled live 2026-10-24) adds four mutation tools, registered only when `MCP_FOUNDRY_ENABLE_MUTATIONS` is true (14 tools in all): `start_runtime`,
 `stop_runtime`, `hibernate_runtime` (each looks the Runtime up in the workspace first; stopping or hibernating your
 own Runtime needs `confirm_self=true`) and `create_runtime` (`development` or `application` only, never `agent` or
@@ -250,3 +262,5 @@ Foundry-specific variables:
 | `MCP_FOUNDRY_LOG_TAIL_LINES` | `500` | maximum log lines a log tool returns |
 | `MCP_FOUNDRY_LOG_MAX_BYTES` | `262144` | maximum log bytes a log tool returns |
 | `MCP_FOUNDRY_GIT_BASE_URL` | `https://git.atom.splittingatom.io` | Forgejo base of `create_runtime`'s clone URL (`<base>/<workspace>/<repo>.git`, as the portal builds it); https, host only |
+| `MCP_FOUNDRY_SERVING_BASE_URL` | `http://serving:8000` | Model Serving control plane the model task tools proxy to; a host only (no path, query or credentials) |
+| `MCP_FOUNDRY_SERVING_PUBLIC_URL` | `https://serve.foundry.atom.splittingatom.io` | public base of model endpoints, for `get_deployment`'s `url`; https, host only |

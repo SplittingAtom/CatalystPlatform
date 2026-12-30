@@ -112,6 +112,7 @@ curl -s "$BASE/registrations/<id>" -H "Authorization: Bearer $TOKEN"
 | `deploy` | Default `true`. `false` registers and validates only |
 | `resource_profile` | For a first deployment (`small`, `medium`, `large`). An existing deployment keeps its own |
 | `signature` | Sidecar signature, for a bare booster only |
+| `access` | `private` or `workspace` (see [Private models](#private-models)). A first deployment is created with it, so a private one is never open to the Workspace, not even while it starts. An existing deployment must already have it: otherwise the request is refused with `409` and nothing is registered. Omitted: a first deployment is `workspace` and an existing one keeps what it has. Not allowed with `deploy: false` |
 | `name`, `description` | Used only when the model does not exist yet: it is created with this slug |
 
 The `ref` is resolved to a commit sha when the request arrives, and the file
@@ -130,6 +131,15 @@ afterwards changes nothing.
 - A first registration creates the deployment (api-key mode); later ones
   **promote**, with the same surge and auto-abort as below. A failed promote
   leaves the old version serving.
+- With `access`, the deployment is compared with it when the request arrives
+  and again when the validation has finished. If it was shared, or made
+  private, in between, the version stays registered and valid and the
+  registration ends `failed` with that reason. A deployment in public mode
+  counts as `public`, which matches neither value.
+- A caller connected through MCP sign-in carries a token that lasts about five
+  minutes. The deploy uses a temporary key of that person's instead, made by
+  this service and revoked when the deploy ends; the connected application
+  never sees it. The same applies to `deployment`, `promote` and `rollback`.
 - A `failed` registration with `failed_step: validating` carries the
   validation message (signature, flavor, offending packages) or names the
   file that was not found at the commit.
@@ -226,6 +236,24 @@ audited.
 
 The model pods themselves accept traffic **only from the router** (enforced
 by NetworkPolicy), so nothing in the cluster can bypass this.
+
+### Testing a model with your own credential
+
+```
+POST /workspaces/{ws}/projects/{project}/models/{slug}/test
+     {"records": [{"age": 22.0, "fare": 7.25}], "proba": false}
+```
+
+The test console reaches the router through the portal. A client that has only
+a person's credential (the Foundry MCP server's `test_model` tool, a script)
+uses this route: the serving service checks that the caller can read the
+project and relays the records to the router as the test tool, stating who is
+testing. `records` holds 1 to 100 records. The status and body are the
+router's own, so a wrong column answers `400` and names it, a model that is
+not serving answers `503`, and a [private model](#private-models) answers only
+its owner (`403` for anyone else). The call is held for at most 30 seconds
+(`504` after that) and is logged as `source: test`. AutoML Studio's deploy key
+cannot call it.
 
 ### Private models
 

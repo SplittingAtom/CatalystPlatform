@@ -28,6 +28,15 @@ const (
 	envFoundryGitBaseURL         = "MCP_FOUNDRY_GIT_BASE_URL"
 	envFoundryAppsBaseDomain     = "MCP_FOUNDRY_APPS_BASE_DOMAIN"
 	envFoundryWorkspaceNSPrefix  = "MCP_FOUNDRY_WORKSPACE_NS_PREFIX"
+	envFoundryServingBaseURL     = "MCP_FOUNDRY_SERVING_BASE_URL"
+	envFoundryServingPublicURL   = "MCP_FOUNDRY_SERVING_PUBLIC_URL"
+	// defaultFoundryServingBaseURL is the Model Serving control plane's
+	// in-cluster Service (services/serving); the task tools' model half
+	// calls it with the caller's credential.
+	defaultFoundryServingBaseURL = "http://serving:8000"
+	// defaultFoundryServingPublicURL is where deployed models answer
+	// (serving's SERVING_EXTERNAL_BASE default).
+	defaultFoundryServingPublicURL = "https://serve.foundry.atom.splittingatom.io"
 )
 
 // defaultFoundryWorkspaceNSPrefix is compute's COMPUTE_WORKSPACE_NS_PREFIX
@@ -61,6 +70,12 @@ type Foundry struct {
 	// WorkspaceNSPrefix is compute's Runtime namespace prefix; the
 	// Application Picker derives <prefix><slug> to fetch favicons in-cluster.
 	WorkspaceNSPrefix string
+	// ServingBaseURL is the Model Serving control plane the model task tools
+	// proxy to: http(s)://<host>[:port], no path.
+	ServingBaseURL string
+	// ServingPublicURL is the public base of deployed models' endpoints
+	// (get_deployment builds <base>/<workspace>/<project>/<model>).
+	ServingPublicURL string
 }
 
 // foundryConfig reads the MCP_FOUNDRY_* knobs, or returns the zero Foundry
@@ -101,9 +116,31 @@ func (d Defaults) foundryConfig(getenv func(string) string) (Foundry, error) {
 	if !nsPrefixPattern.MatchString(nsPrefix) {
 		return Foundry{}, fmt.Errorf("%s must be a lower-case namespace prefix ending in '-', such as catalyst-ws-", envFoundryWorkspaceNSPrefix)
 	}
+	servingBase, err := parseHostURL(envFoundryServingBaseURL, valueOr(getenv(envFoundryServingBaseURL), defaultFoundryServingBaseURL), false)
+	if err != nil {
+		return Foundry{}, err
+	}
+	servingPublic, err := parseHostURL(envFoundryServingPublicURL, valueOr(getenv(envFoundryServingPublicURL), defaultFoundryServingPublicURL), true)
+	if err != nil {
+		return Foundry{}, err
+	}
 	return Foundry{EnableMutations: enable, MutationConcurrency: int(slots), MutationRatePerMinute: int(rate),
 		LogTailLines: int(lines), LogMaxBytes: maxBytes, GitBaseURL: gitBase, AppsBaseDomain: appsDomain,
-		WorkspaceNSPrefix: nsPrefix}, nil
+		WorkspaceNSPrefix: nsPrefix, ServingBaseURL: servingBase, ServingPublicURL: servingPublic}, nil
+}
+
+// parseHostURL accepts a URL that is a scheme and host (and optional port)
+// only: no path, credentials, query or fragment. httpsOnly is for an address
+// that is shown to callers; an in-cluster upstream may be plain http.
+func parseHostURL(name, raw string, httpsOnly bool) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.Opaque != "" || (u.Scheme != "https" && (httpsOnly || u.Scheme != "http")) {
+		return "", fmt.Errorf("%s must be a URL of a host, such as %s", name, map[bool]string{true: "https://serve.example", false: "http://serving:8000"}[httpsOnly])
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil {
+		return "", fmt.Errorf("%s must be a host only: no path, query, fragment or userinfo", name)
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 // parseGitBaseURL accepts an https URL that is a host (and optional port)

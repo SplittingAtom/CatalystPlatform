@@ -281,9 +281,10 @@ func TestFoundryToolsThatNeedWrite(t *testing.T) {
 		}
 	}
 	slices.Sort(needWrite)
-	want := []string{"create_project", "create_runtime", "create_workspace", "delete_runtime", "deploy_runtime",
-		"hibernate_runtime", "rollback_runtime", "start_runtime", "stop_runtime", "update_runtime", "upgrade_runtime",
-		"write_project_files"}
+	want := []string{"create_project", "create_runtime", "create_workspace", "delete_deployment", "delete_runtime",
+		"deploy_app", "deploy_model", "deploy_runtime", "hibernate_runtime", "release_update", "rollback_deployment",
+		"rollback_runtime", "share_deployment", "start_runtime", "stop_runtime", "test_model", "update_runtime",
+		"upgrade_runtime", "write_project_files"}
 	if !slices.Equal(needWrite, want) {
 		t.Fatalf("tools that need write = %v, want %v", needWrite, want)
 	}
