@@ -372,6 +372,77 @@ def test_whole_stream_trimmed_away_is_reported(hub):
     assert event_delivery.group_status(hub, STREAM, GROUP)["expired"]["unread"] == 4
 
 
+def _publish_aged(hub, days, stream=STREAM):
+    """An entry as it would be had it been published ``days`` ago."""
+    ms = int((time.time() - days * 86_400) * 1000)
+    fields = EventEnvelope(
+        event_type="x.y", source="test", subject=Subject(type="t", identifier="i"),
+        data={}, metadata=EventMetadata(module="serving")).to_stream_dict()
+    return _raw(hub).xadd(stream, fields, id=f"{ms}-*")
+
+
+def _trim(hub):
+    """The background trimmer's pass, with the age flag off as by default."""
+    with patch("config.settings.is_feature_enabled", return_value=False):
+        return hub.trim_streams()
+
+
+def _stream_ids(hub, stream=STREAM):
+    return [i for i, _ in _raw(hub).xrange(stream)]
+
+
+@pytest.mark.parametrize("stream", ["events:serving", "events:compute"])
+def test_quiet_foundry_stream_keeps_nothing_older_than_its_limit(hub, stream):
+    """Few entries, all in one node: an approximate trim would keep them all."""
+    for days in (43, 20, 14.1):
+        _publish_aged(hub, days, stream)
+    kept = [_publish_aged(hub, days, stream) for days in (13.9, 1)]
+    others = {}
+    for other in ("events:catalog", "events:auth", "events:ingestion", "events:all"):
+        others[other] = [_publish_aged(hub, days, other) for days in (400, 43, 1)]
+
+    assert _trim(hub) == {stream: 3}
+    assert _stream_ids(hub, stream) == kept
+    assert {s: _stream_ids(hub, s) for s in others} == others
+    assert _trim(hub) == {}
+
+
+def test_entries_that_age_out_unread_are_counted_and_the_group_goes_on(hub):
+    hub.create_tracked_consumer_group(STREAM, GROUP)
+    for days in (43, 20, 15):
+        _publish_aged(hub, days)
+    kept = _publish_aged(hub, 2)
+    _trim(hub)
+    result = _read(hub)
+    assert _ids(result) == [kept] and result["expired"]["unread"] == 3
+    assert event_delivery.group_status(hub, STREAM, GROUP)["undelivered"] == 0
+
+
+def test_losses_are_counted_in_full_while_the_group_does_not_move(hub):
+    """A few entries expire at every pass. A subscriber that is away stays at
+    one position, and each status call sees a larger loss from it."""
+    hub.create_tracked_consumer_group(STREAM, GROUP)
+    for _ in range(10):
+        _publish(hub)
+    for left, lost in ((8, 2), (8, 2), (5, 5), (0, 10)):
+        _raw(hub).xtrim(STREAM, maxlen=left, approximate=False)
+        assert event_delivery.group_status(hub, STREAM, GROUP)["expired"]["unread"] == lost
+    entry = _publish(hub)
+    result = _read(hub)
+    assert _ids(result) == [entry] and result["expired"]["unread"] == 10
+
+
+def test_unacknowledged_entry_that_ages_out_is_counted(hub):
+    hub.create_tracked_consumer_group(STREAM, GROUP)
+    old = _publish_aged(hub, 14.1)
+    assert _ids(_read(hub)) == [old]
+    _trim(hub)
+    _wait()
+    result = _read(hub)
+    assert result["events"] == [] and result["expired"]["pending"] == 1
+    assert _pending(hub) == []
+
+
 def test_pending_entry_trimmed_before_redelivery_is_reported_not_lost_silently(hub):
     hub.create_tracked_consumer_group(STREAM, GROUP)
     entry = _publish(hub)

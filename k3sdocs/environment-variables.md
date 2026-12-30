@@ -116,4 +116,5 @@ and MCP server run in-process).
 
 Related feature flags (app DB): `event_hub_enabled`, `event_log_enabled`,
 `event_hub_age_trim_enabled` (requires the drain's backfill marker before
-MINID trims run), `mcp_enabled`.
+MINID trims run; `events:serving` and `events:compute` are trimmed by age without
+it), `mcp_enabled`.

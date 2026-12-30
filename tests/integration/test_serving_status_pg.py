@@ -313,3 +313,21 @@ def test_one_bad_row_does_not_stop_the_rest(world, monkeypatch):
     monkeypatch.setattr(world.repo, "transition",
                         lambda row, **kw: 1 / 0 if row["id"] == a["id"] else real(row, **kw))
     assert world.check() == 1 and world.now(b)["status"] == "stopped"
+
+
+@pytest.mark.parametrize("ready", [True, False])
+@pytest.mark.parametrize("previous", [True, False])
+def test_a_deployment_made_private_during_a_deploy_ends_it_privately(
+        world, monkeypatch, ready, previous):
+    """The event carries the access of the moment it is published (CAT-396)."""
+    sent = []
+    monkeypatch.setattr(orch, "publish_serving_event",
+                        lambda kind, *a, **kw: sent.append((kind, kw["deployment"]["access"])))
+    old_id, new_id = world.container("ready"), world.container("ready")
+    _, v1, d = world.deployment("healthy", old_id if previous else None)
+    assert d["access"] == "workspace"
+    o = Orchestrator(world, new_id, ready=ready,
+                     before_ready=lambda: world.repo.set_access(str(d["id"]), "private"))
+    _promote(world, d, v1, o)
+    assert sent == [("serving.deployment.deployed" if ready else "serving.deployment.failed",
+                     "private")]

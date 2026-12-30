@@ -45,6 +45,12 @@ VISIBILITY_WORKSPACE = "workspace"
 VISIBILITY_PRIVATE = "private"
 _VISIBILITIES = frozenset({VISIBILITY_WORKSPACE, VISIBILITY_PRIVATE})
 
+# Runtimes whose access tier says who may know about them. A model's container
+# is not one: its tier is the column's default, and whether the deployment is
+# shared is known to the serving service only.
+_TIERED_RUNTIME_TYPES = frozenset({"application", "development", "agent"})
+_SHARED_TIERS = frozenset({"workspace", "authenticated", "public"})
+
 # How long one person's Workspace list is reused. This bounds how long someone
 # removed from a Workspace keeps receiving its events.
 SCOPE_CACHE_SECONDS = 30.0
@@ -106,21 +112,30 @@ def event_scope(workspace: Any, owner_id: Any, private: bool) -> dict[str, str]:
     }
 
 
+def _text(value: Any) -> str:
+    return str(getattr(value, "value", value) or "")
+
+
 def runtime_scope(runtime: Any) -> dict[str, str]:
     """Scope of a compute Runtime row (application, development, model, agent).
 
     The Workspace is the row's attribution (``workspace_ref``, else the org of
-    ``project_ref``: the rule of ``services/compute/runtime_rows``). Access
-    tier ``private`` keeps the events with the owner.
+    ``project_ref``: the rule of ``services/compute/runtime_rows``).
+
+    The events stay with the owner unless the row is known to be shared: a
+    Runtime type whose access tier counts, with a tier that opens it. The
+    container of a model deployment is therefore always private here. Members
+    learn about a shared model from ``events:serving``, where the publisher
+    knows the deployment's access.
     """
     if runtime is None:
         return {}
     ref = (getattr(runtime, "workspace_ref", None) or "").strip()
     if not ref:
         ref = (getattr(runtime, "project_ref", None) or "").split("/", 1)[0].strip()
-    tier = getattr(runtime, "access_tier", None)
-    tier = str(getattr(tier, "value", tier) or "")
-    return event_scope(ref, getattr(runtime, "owner_id", None), tier == VISIBILITY_PRIVATE)
+    shared = (_text(getattr(runtime, "type", None)) in _TIERED_RUNTIME_TYPES
+              and _text(getattr(runtime, "access_tier", None)) in _SHARED_TIERS)
+    return event_scope(ref, getattr(runtime, "owner_id", None), private=not shared)
 
 
 def deployment_scope(workspace: Any, deployment: Optional[Mapping[str, Any]]) -> dict[str, str]:

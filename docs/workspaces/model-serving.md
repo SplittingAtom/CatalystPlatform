@@ -143,6 +143,8 @@ afterwards changes nothing.
 - A `failed` registration with `failed_step: validating` carries the
   validation message (signature, flavor, offending packages) or names the
   file that was not found at the commit.
+- A registration that was to deploy and ends `failed` publishes
+  `serving.deployment.failed`, also when it failed in the validation.
 - One registration per model can be in flight; a second gets `409` with the
   id of the first.
 - `healthy` is the outcome of this deploy. What the deployment does later is

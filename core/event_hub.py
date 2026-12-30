@@ -32,18 +32,25 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class StreamRetention:
-    """Retention policy for a single stream."""
+    """Retention policy for a single stream.
+
+    ``always_trim_age``: the age limit holds without the feature flag and the
+    backfill marker (see :meth:`EventHub.trim_streams`), and to the entry. Only
+    for a stream that is never written to the lake: the marker protects history
+    the drain has yet to save, and for such a stream there is none.
+    """
 
     max_length: int
     max_age_days: int
+    always_trim_age: bool = False
 
 
 # Unified firehose: every publish to a domain stream is mirrored here.
 FIREHOSE_STREAM = "events:all"
 
 # Valkey key written by the event-log drain after its one-time backfill
-# pass. Age-based trimming (XTRIM MINID) is mechanically impossible until
-# this marker exists — the first MINID trim is destructive, and running
+# pass. Age-based trimming (XTRIM MINID) of a stream the drain saves is
+# mechanically impossible until this marker exists — the first MINID trim is destructive, and running
 # it before the drain has persisted pre-existing history would silently
 # discard months of events.
 BACKFILL_COMPLETE_KEY = "event_log:backfill_complete"
@@ -68,8 +75,8 @@ STREAM_RETENTION: dict[str, StreamRetention] = {
     # belongs to one Workspace; core/event_scope.py decides who receives it.
     # Sized like events:ingestion, the other "something was deployed or
     # failed" stream, so a subscriber that is down for days loses nothing.
-    "events:serving": StreamRetention(max_length=25_000, max_age_days=14),
-    "events:compute": StreamRetention(max_length=25_000, max_age_days=14),
+    "events:serving": StreamRetention(max_length=25_000, max_age_days=14, always_trim_age=True),
+    "events:compute": StreamRetention(max_length=25_000, max_age_days=14, always_trim_age=True),
     # Agent coordination streams (spec §4.2). Logical topics ride these
     # via subject.identifier — see docs/event-hub-agent-development.md.
     "agents:tasks": StreamRetention(max_length=25_000, max_age_days=7),
@@ -104,6 +111,17 @@ if redis.call('EXISTS', KEYS[1]) == 1 then
   end
 end
 return redis.call('XGROUP', 'CREATE', KEYS[1], ARGV[1], '$', 'MKSTREAM', 'ENTRIESREAD', added)
+"""
+
+# Add what is newly lost to expired_unread. ARGV: the hash field that remembers
+# what was counted from this position, the loss seen from it now, the time. In a
+# script, so that two readers do not count the same entries twice.
+_COUNT_LOST = """
+local new = tonumber(ARGV[2]) - tonumber(redis.call('HGET', KEYS[1], ARGV[1]) or '0')
+if new <= 0 then return 0 end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2], 'last_expired_at', ARGV[3])
+redis.call('HINCRBY', KEYS[1], 'expired_unread', new)
+return new
 """
 
 
@@ -755,8 +773,9 @@ class EventHub:
         keeps ``entries-added``; when the group's position has fallen behind
         the first entry still in the stream, the difference between the two,
         less what is still there, is what was lost. The next read moves
-        ``entries-read`` past the gap, so the loss is only visible now; it is
-        added to the group's counter once per position.
+        ``entries-read`` past the gap, so the loss is only visible now. What
+        was already counted from the same position is not counted again: age
+        trimming can take more from a group that has not moved since.
 
         Returns the entries lost since the last call, or None when the group
         has no usable ``entries-read`` (created before CAT-397 and not yet
@@ -786,14 +805,12 @@ class EventHub:
                 lost = 0
             if lost <= 0:
                 return 0
-            key = self.group_stats_key(stream, group)
-            if not client.hsetnx(key, f"gap:{position}", lost):
-                return 0  # already counted from this position by another reader
             from datetime import datetime, timezone
-            pipe = client.pipeline(transaction=True)
-            pipe.hincrby(key, "expired_unread", lost)
-            pipe.hset(key, "last_expired_at", datetime.now(timezone.utc).isoformat())
-            pipe.execute()
+            lost = int(client.eval(
+                _COUNT_LOST, 1, self.group_stats_key(stream, group), f"gap:{position}",
+                lost, datetime.now(timezone.utc).isoformat()))
+            if lost == 0:
+                return 0  # already counted from this position
             logger.warning(
                 "Event Hub: %d entries of %s expired before group %s read them",
                 lost, stream, group,
@@ -895,8 +912,14 @@ class EventHub:
     def trim_streams(self) -> dict[str, int]:
         """Trim all known streams per retention config.
 
-        Always enforces MAXLEN. Age-based trimming (XTRIM MINID against
-        each stream's ``max_age_days``) additionally requires BOTH:
+        Always enforces MAXLEN, and the age limit of the streams marked
+        ``always_trim_age``. Those are trimmed exactly: an approximate trim
+        only drops whole nodes (about 100 entries or 4 KB), so on a stream
+        with few events the oldest would stay for as long as they share a
+        node with a recent one.
+
+        Age-based trimming of every other stream (XTRIM MINID against its
+        ``max_age_days``) additionally requires BOTH:
 
         1. the ``event_hub_age_trim_enabled`` feature flag (default off) —
            the operator saying "I want age-trim", and
@@ -923,10 +946,10 @@ class EventHub:
                 trimmed = client.xtrim(
                     stream, maxlen=retention.max_length, approximate=True
                 )
-                if age_trim and retention.max_age_days > 0:
+                if retention.max_age_days > 0 and (age_trim or retention.always_trim_age):
                     min_id = now_ms - retention.max_age_days * 86_400_000
                     trimmed += client.xtrim(
-                        stream, minid=min_id, approximate=True
+                        stream, minid=min_id, approximate=not retention.always_trim_age
                     )
                 if trimmed > 0:
                     results[stream] = trimmed

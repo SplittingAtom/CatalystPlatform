@@ -152,7 +152,8 @@ def test_the_stated_audience_is_the_one_the_workspace_rule_gives(entry):
 
 
 _RUNTIME = SimpleNamespace(id=uuid4(), name="App", slug="app", project_ref="acme/p",
-                           workspace_ref="acme", owner_id=uuid4(), access_tier="workspace")
+                           workspace_ref="acme", owner_id=uuid4(), type="application",
+                           access_tier="workspace")
 _PUBLISHERS = [
     lambda: pub.publish_query_event(et.QUERY_EXECUTED, "SELECT 1", duration_ms=1.234, row_count=1),
     lambda: pub.publish_query_event(et.QUERY_FAILED, "SELECT x", error="no"),
