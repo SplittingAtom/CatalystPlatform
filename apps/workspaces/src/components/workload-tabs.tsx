@@ -14,7 +14,7 @@ export interface TabCounts {
 export function countByType(workloads: Workload[]): Record<WorkloadType, TabCounts> {
   const empty = (): TabCounts => ({ total: 0, running: 0, byState: {} });
   const out: Record<WorkloadType, TabCounts> = {
-    development: empty(), application: empty(), agent: empty(), model: empty(),
+    development: empty(), application: empty(), model: empty(),
   };
   for (const w of workloads) {
     const c = out[w.type] ?? out.development;
@@ -35,14 +35,14 @@ function breakdown(c: TabCounts): string {
 }
 
 /**
- * Development / Application / Agent / Models tabs (spec e9523fa8 D7–D8).
+ * Development / Application / Models tabs (spec e9523fa8 D7–D8).
  *
  * All tabs always render. A type with zero Workloads keeps its tab and shows
  * its pitch instead — discovering that the other Workload kinds exist is part
  * of the product story, so hiding an empty tab would cost more than the row
  * it saves.
  *
- * The first three counts are grouped client-side from the list the section
+ * The first two counts are grouped client-side from the list the section
  * already fetched. The Models tab is different: Deployed Models are NOT
  * runtimes and never appear in `/runtimes`, so its count comes from the
  * serving list, passed in as `modelCount` (null while loading).

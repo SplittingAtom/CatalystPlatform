@@ -3,14 +3,14 @@
 import { useEffect, useState } from "react";
 import { X, Cpu, MemoryStick, Network, HardDrive, Activity, Timer, AlertTriangle } from "lucide-react";
 import { DialogClose, DialogTitle, Modal, Sparkline } from "@catalyst/ui";
-import { getRuntimeSeries, type AgentMetricQuery, type AppMetricQuery, type MetricQuery, type MetricWindow } from "@/lib/api";
+import { getRuntimeSeries, type AppMetricQuery, type MetricQuery, type MetricWindow } from "@/lib/api";
 import { toWorkloads, type Workload } from "@/lib/workload";
 import { streamMetric } from "@/lib/metrics-stream";
 
 const WINDOWS: MetricWindow[] = ["1h", "24h", "7d"];
 const BUF = 120;
 
-type MetricDef = { q: MetricQuery | AppMetricQuery | AgentMetricQuery; label: string; icon: typeof Cpu; fmt: (v: number) => string };
+type MetricDef = { q: MetricQuery | AppMetricQuery; label: string; icon: typeof Cpu; fmt: (v: number) => string };
 
 const RUNTIME_METRICS: MetricDef[] = [
   { q: "runtime_cpu", label: "CPU", icon: Cpu, fmt: (v) => `${v.toFixed(2)} cores` },
@@ -23,11 +23,6 @@ const APP_METRICS: MetricDef[] = [
   { q: "app_latency", label: "p95 latency", icon: Timer, fmt: (v) => `${(v * 1000).toFixed(0)} ms` },
   { q: "app_error_rate", label: "Error rate", icon: AlertTriangle, fmt: (v) => `${(v * 100).toFixed(1)} %` },
 ];
-const AGENT_METRICS: MetricDef[] = [
-  { q: "agent_invocations", label: "Invocations", icon: Activity, fmt: (v) => `${v.toFixed(3)} /s` },
-  { q: "agent_run_duration", label: "p95 run", icon: Timer, fmt: (v) => `${(v * 1000).toFixed(0)} ms` },
-  { q: "agent_queue_depth", label: "In-flight", icon: AlertTriangle, fmt: (v) => `${v.toFixed(0)}` },
-];
 
 /** Live per-Workload metrics: CPU / memory / network / volume sparklines over a
  * selectable window, seeded from history and appended live via the proxy SSE.
@@ -39,12 +34,10 @@ export function RuntimeMetricsModal({ workload, onClose }:
   // last element — so one state + one setState per SSE frame (was two of each).
   const [data, setData] = useState<Record<string, number[]>>({});
 
-  // Apps/agents get their extra charts in addition to the resource sparklines.
+  // Apps get their extra charts in addition to the resource sparklines.
   const METRICS = workload.type === "application"
     ? [...RUNTIME_METRICS, ...APP_METRICS]
-    : workload.type === "agent"
-      ? [...RUNTIME_METRICS, ...AGENT_METRICS]
-      : RUNTIME_METRICS;
+    : RUNTIME_METRICS;
 
   // Seed history when the window changes.
   useEffect(() => {

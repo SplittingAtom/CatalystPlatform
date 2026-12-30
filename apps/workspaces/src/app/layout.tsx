@@ -10,7 +10,7 @@ const jetbrainsMono = JetBrains_Mono({ variable: "--font-jetbrains-mono", subset
 
 export const metadata: Metadata = {
   title: "Catalyst Foundry",
-  description: "Notebooks, agents, and applications on the Catalyst platform",
+  description: "Notebooks, models, and applications on the Catalyst platform",
   icons: {
     icon: "/favicon.svg",
   },

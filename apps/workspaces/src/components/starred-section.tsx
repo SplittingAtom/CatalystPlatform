@@ -48,9 +48,10 @@ export function StarredSection() {
         <Star className="h-4 w-4 text-status-warning fill-status-warning" /> Starred
       </h2>
       <div className="grid gap-3 grid-cols-1 min-[900px]:grid-cols-2 xl:grid-cols-3">
-        {workloads.map((w) => (
-          <StarredWorkloadCard key={w.id} dto={w} onAct={act} />
-        ))}
+        {workloads.map((dto) => {
+          const w = toWorkload(dto);
+          return w && <StarredWorkloadCard key={dto.id} dto={dto} w={w} onAct={act} />;
+        })}
         {projects.map((p) => (
           <StarredProjectCard key={p.ref} project={p} />
         ))}
@@ -59,9 +60,8 @@ export function StarredSection() {
   );
 }
 
-function StarredWorkloadCard({ dto, onAct }:
-  { dto: FavoriteWorkload; onAct: (fn: Promise<unknown>) => void }) {
-  const w: Workload = toWorkload(dto);
+function StarredWorkloadCard({ dto, w, onAct }:
+  { dto: FavoriteWorkload; w: Workload; onAct: (fn: Promise<unknown>) => void }) {
   const style = WORKLOAD_STATE_STYLE[w.state];
   const project = dto.project_ref ?? null;
 

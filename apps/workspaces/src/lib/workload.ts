@@ -13,20 +13,21 @@
 import type { RuntimeDTO, RuntimeType } from "./api";
 import type { StatusDotStatus } from "@catalyst/ui";
 
-export type WorkloadType = RuntimeType;
+/** The Runtime types the portal shows. The compute service still knows the
+ * retired "agent" type until its code is removed, so the DTO keeps it; the
+ * portal drops those rows in `toWorkload`. */
+export type WorkloadType = Exclude<RuntimeType, "agent">;
 
-/** The four type cards. The first three provision runtimes; "model" hands off
+/** The three type cards. The first two provision runtimes; "model" hands off
  * to the Deploy Model wizard (Deployed Models live in the serving registry,
  * not in `/runtimes`). */
 export const WORKLOAD_TYPES: {
   id: WorkloadType; label: string; available: boolean; blurb: string;
 }[] = [
   { id: "development", label: "Development", available: true,
-    blurb: "Interactive dev environments — notebooks, editors, agents." },
+    blurb: "Interactive dev environments — notebooks and editors." },
   { id: "application", label: "Application", available: true,
     blurb: "Deploy a repo (or third-party app) served at its own subdomain." },
-  { id: "agent", label: "Agent", available: true,
-    blurb: "Headless invokable services — call them via the platform." },
   { id: "model", label: "Model", available: true,
     blurb: "Deploy a trained ML model as a versioned REST endpoint — keys, promote, rollback." },
 ];
@@ -138,12 +139,15 @@ export interface Workload {
   sshNodeport: number | null;
 }
 
-export function toWorkload(dto: RuntimeDTO): Workload {
+/** Null for a Runtime of the retired "agent" type: the portal no longer shows those. */
+export function toWorkload(dto: RuntimeDTO): Workload | null {
+  const type = dto.type ?? "development";
+  if (type === "agent") return null;
   return {
     id: dto.id,
     slug: dto.slug,
     name: dto.name,
-    type: dto.type ?? "development",
+    type,
     state: workloadState(dto.status, dto.status_message),
     status: dto.status,
     statusMessage: dto.status_message ?? null,
@@ -168,7 +172,8 @@ export function toWorkload(dto: RuntimeDTO): Workload {
   };
 }
 
-export const toWorkloads = (rows: RuntimeDTO[]): Workload[] => rows.map(toWorkload);
+export const toWorkloads = (rows: RuntimeDTO[]): Workload[] =>
+  rows.flatMap((dto) => { const w = toWorkload(dto); return w ? [w] : []; });
 
 /** Split a "{workspace}/{project}" ref into its parts, or nulls if absent. */
 export function splitProjectRef(ref: string | null | undefined):

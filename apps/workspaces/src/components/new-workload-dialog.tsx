@@ -82,8 +82,6 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   const [storageGb, setStorageGb] = useState(5);
   const [subdomain, setSubdomain] = useState(prefill?.subdomain ?? "");
   const [accessTier, setAccessTier] = useState<AccessTier>("workspace");
-  const [alwaysOn, setAlwaysOn] = useState(false);
-  const [tokenQuota, setTokenQuota] = useState("");
 
   // Run-from-repo application source (vs deploying a Container image).
   const [appSource, setAppSource] = useState<"image" | "repo">("image");
@@ -114,7 +112,6 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
   );
 
   const isApp = type === "application";
-  const isAgent = type === "agent";
   const isRepoApp = isApp && appSource === "repo";
 
   // Run-from-repo picks its Container by preset, not from the list.
@@ -173,10 +170,6 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
           app_command: appCommand.trim(), app_port: appPort,
           ...(appHealthPath.trim() ? { app_health_path: appHealthPath.trim() } : {}),
         } : {}),
-        ...(isAgent ? {
-          always_on: alwaysOn,
-          ...(tokenQuota.trim() ? { token_quota_monthly: Number(tokenQuota) } : {}),
-        } : {}),
       });
       setCreatedId(created.id);
       onProvisioned();
@@ -201,7 +194,7 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
 
   // Only what the user typed: picks and defaults are quick to redo.
   const dirty = !createdId && (label !== suggested || subdomain !== (prefill?.subdomain ?? "") ||
-    tokenQuota !== "" || appCommandDirty);
+    appCommandDirty);
 
   const title = createdId ? `Provisioning ${label}` : "New Workload";
 
@@ -275,9 +268,7 @@ export function NewWorkloadDialog({ owner, repo, prefill, existingNames, onClose
                   packages={packages} packageId={packageId} setPackageId={setPackageId}
                   storageGb={storageGb} setStorageGb={setStorageGb}
                   subdomain={subdomain} setSubdomain={setSubdomain}
-                  accessTier={accessTier} setAccessTier={setAccessTier}
-                  alwaysOn={alwaysOn} setAlwaysOn={setAlwaysOn}
-                  tokenQuota={tokenQuota} setTokenQuota={setTokenQuota} />
+                  accessTier={accessTier} setAccessTier={setAccessTier} />
               </div>
             )}
           </div>
@@ -445,8 +436,6 @@ function ConfigureStep(p: {
   storageGb: number; setStorageGb: (v: number) => void;
   subdomain: string; setSubdomain: (v: string) => void;
   accessTier: AccessTier; setAccessTier: (v: AccessTier) => void;
-  alwaysOn: boolean; setAlwaysOn: (v: boolean) => void;
-  tokenQuota: string; setTokenQuota: (v: string) => void;
 }) {
   return (
     <div className="flex flex-wrap items-end gap-3">
@@ -501,22 +490,6 @@ function ConfigureStep(p: {
               <option value="authenticated">Authenticated</option>
               <option value="public">Public</option>
             </select>
-          </label>
-        </>
-      )}
-
-      {p.type === "agent" && (
-        <>
-          <label className="text-sm">
-            <span className="block text-muted-foreground mb-1">Token quota / mo</span>
-            <input type="number" min={0} value={p.tokenQuota} placeholder="off"
-              onChange={(e) => p.setTokenQuota(e.target.value)}
-              className="rounded-md border bg-background px-3 py-1.5 text-sm w-28" />
-          </label>
-          <label className="text-sm flex items-center gap-1.5 mt-5">
-            <input type="checkbox" checked={p.alwaysOn}
-              onChange={(e) => p.setAlwaysOn(e.target.checked)} />
-            <span className="text-muted-foreground">Always-on</span>
           </label>
         </>
       )}
