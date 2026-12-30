@@ -218,8 +218,8 @@ applications **you** own. Nobody else can call it.
 5. Keep `requirements.txt` small and pinned. The application does not need
    xgboost, pandas or mlflow: the model runs in Foundry, not in the
    application. A first start has five minutes for install and start together.
-6. **Start it where you are before you push.** A first start that fails in
-   Foundry is slow to recover from (see the limits below).
+6. **Start it where you are before you push.** You see a mistake in seconds
+   here; in Foundry each attempt takes minutes.
 
    ```bash
    python -m venv /workspace/.venv-app
@@ -251,8 +251,9 @@ the comment in `webapp/settings.py` first.
    `private`. Read the last lines with `get_runtime_logs` (`workspace_ref`,
    `runtime_id` from `get_deployment`, `tail` up to 500) and check that they
    show the server listening and no errors.
-4. If it failed, `operation.reason` and `operation.log_tail` say why. See the
-   limits below before you try again.
+4. If it failed, `operation.reason` and `operation.log_tail` say why. Fix it,
+   push, and call `deploy_app` again with the same name, also when the
+   application has never started. It keeps its URL, owner and access.
 
 ## Step 6: hand it over
 
@@ -318,19 +319,17 @@ today.
   `release_update` with `action=rollback` for a shared application) or push a
   fix and deploy again. A failure at `fetch`, `install` or `checkout` leaves
   the previous version serving.
-- **A first start that fails cannot be fixed by pushing alone.** The
-  application keeps the commit it was created from, and a deploy needs a
-  running application. Push the fix, call `deploy_app` once and follow it; if
-  it is refused or fails because the application is not running, the way out
-  is to ask the person to approve `delete_deployment` for the failed
-  application and then call `deploy_app` again. Starting it again with
-  `start_runtime` runs the same failing commit. This is why Step 4 starts the
-  application locally first.
+- **A first start that fails is fixed by a deploy, not by a start.** Push the
+  fix and call `deploy_app`. `start_runtime` runs the same failing commit
+  again.
+- **A deploy does not start a stopped application.** Call `start_runtime`
+  first, then deploy once `state` is `running` or `failed`.
 - **Command, port and health path are fixed when the application is created.**
   A later edit of them in `foundry.yaml` is not applied by `deploy_app`. Change
-  them with `update_runtime` (`runtime_id` from `get_deployment`), or delete
-  and create again. A changed `lake_tables` list applies when the application
-  is next stopped and started (`stop_runtime`, `start_runtime`), not on deploy.
+  them with `update_runtime` (`runtime_id` from `get_deployment`); if `state`
+  is `failed` or `stopped`, then call `start_runtime`. A changed `lake_tables`
+  list applies when the application is next stopped and started
+  (`stop_runtime`, `start_runtime`), not on deploy.
 - **Only the owner can update, roll back, share or delete an application**
   (or a platform super-admin). A workspace admin who does not own it cannot.
 - **A private model answers only its owner's applications.** If someone else

@@ -17,12 +17,19 @@ Steps, in order:
 A failure in fetch or install leaves the working copy and the running pod as
 they were, so the previous version keeps serving and still serves after a
 later restart. The pod is restarted only once the install has succeeded.
+
+The first three steps run in the application's own container. An application
+whose container does not stay up (a first start that failed, a crash loop) has
+no container to run them in, so it is taken down and they run in a *deploy pod*
+that has its image and its volume (CAT-415, :func:`_place`). Nothing else about
+the application changes, and no credential is minted.
 """
 
 import asyncio
 import logging
 import re
 import shlex
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional
 
@@ -44,6 +51,13 @@ START_TIMEOUT_SECONDS = 300
 # restart: an app without a readiness probe is "ready" the moment it launches.
 START_SETTLE_SECONDS = 10
 START_POLL_SECONDS = 3
+# Taking a crashing application down (its pod gets 30 s to exit), and the deploy
+# pod's own start: attach the volume, perhaps pull the image on another node.
+TAKE_DOWN_TIMEOUT_SECONDS = 90
+DEPLOY_POD_TIMEOUT_SECONDS = 300
+# Kubernetes ends a deploy pod nobody came back for.
+DEPLOY_POD_TTL_SECONDS = (DEPLOY_POD_TIMEOUT_SECONDS + FETCH_TIMEOUT_SECONDS
+                          + INSTALL_TIMEOUT_SECONDS + CHECKOUT_TIMEOUT_SECONDS + 60)
 HEARTBEAT_SECONDS = 10
 # No heartbeat for this long means the compute pod running the deploy is gone.
 STALE_SECONDS = 120
@@ -252,10 +266,147 @@ def _advance(repo, deploy_id, **fields) -> None:
         raise _Superseded()
 
 
-async def _exec(k8s, ws, script: str, timeout: int, what: str) -> str:
+# ── Where the scripts run ───────────────────────────────────────────────────
+
+NOT_RUNNING = "the application is not running. Start it, then deploy again"
+
+
+async def _until(condition: Callable[[], Awaitable[Any]], timeout: int) -> bool:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not await condition():
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(START_POLL_SECONDS)
+    return True
+
+
+def _container(pod) -> Any:
+    statuses = getattr(getattr(pod, "status", None), "container_statuses", None) or []
+    return next((c for c in statuses if c.name == "workspace"), None)
+
+
+def _is_up(cs) -> bool:
+    """The container runs and has once listened on its port since it started."""
+    return bool(cs and cs.state and cs.state.running and (cs.started or cs.ready))
+
+
+def _has_run(cs) -> bool:
+    """The container was started at least once. Before that its volume is still
+    being filled by the first clone, which must not be interrupted."""
+    return bool(cs and (cs.restart_count or (cs.state and (cs.state.running or cs.state.terminated))
+                        or (cs.last_state and cs.last_state.terminated)))
+
+
+def _is_gone(pod) -> bool:
+    """No pod, or one that has ended (an evicted pod stays listed)."""
+    return pod is None or getattr(getattr(pod, "status", None), "phase", "") in (
+        "Failed", "Succeeded")
+
+
+class _InApp:
+    """The application's own container, which is up."""
+    up = True
+
+    def __init__(self, k8s, ws):
+        self._k8s, self._ws = k8s, ws
+
+    async def run(self, command: list) -> str:
+        return await self._k8s.exec_in_workspace(self._ws.namespace, self._ws.slug, command)
+
+    async def leave(self) -> None:
+        pass
+
+
+class _InDeployPod:
+    """A pod with the application's image and volume, while the application,
+    which does not stay up, is taken down."""
+    up = False
+
+    def __init__(self, k8s, ws):
+        self._k8s, self._at = k8s, (ws.namespace, ws.slug)
+
+    async def run(self, command: list) -> str:
+        return await self._k8s.exec_in_deploy_pod(*self._at, command)
+
+    async def _app_gone(self) -> bool:
+        return _is_gone(await self._k8s.read_workspace_pod(*self._at))
+
+    async def _gone(self) -> bool:
+        return await self._k8s.read_deploy_pod(*self._at) is None
+
+    async def _ready(self) -> bool:
+        cs = _container(await self._k8s.read_deploy_pod(*self._at))
+        return bool(cs and cs.ready)
+
+    async def enter(self, deployment, node: Optional[str]) -> None:
+        await self._k8s.scale_workspace_deployment(*self._at, 0)
+        await self._k8s.delete_deploy_pod(*self._at)       # of a deploy that was cut off
+        if not (await _until(self._app_gone, TAKE_DOWN_TIMEOUT_SECONDS)
+                and await _until(self._gone, TAKE_DOWN_TIMEOUT_SECONDS)):
+            raise DeployFailed("the failing container did not stop in time. Nothing was "
+                               "deployed; deploy again")
+        await self._k8s.create_deploy_pod(
+            *self._at, deployment, ttl_seconds=DEPLOY_POD_TTL_SECONDS, node=node)
+        if not await _until(self._ready, DEPLOY_POD_TIMEOUT_SECONDS):
+            raise DeployFailed("the application's files could not be opened for the deploy in "
+                               "time. Nothing was deployed; deploy again")
+
+    async def leave(self) -> None:
+        """Free the volume before the application's pod asks for it."""
+        await self._k8s.delete_deploy_pod(*self._at)
+        await _until(self._gone, TAKE_DOWN_TIMEOUT_SECONDS)
+
+    async def put_back(self) -> None:
+        for undo in (lambda: self._k8s.scale_workspace_deployment(*self._at, 1),
+                     lambda: self._k8s.delete_deploy_pod(*self._at)):
+            try:
+                await undo()
+            except Exception as e:  # stopped or deleted meanwhile
+                logger.warning("deploy of %s: could not put the application back: %s",
+                               self._at[1], type(e).__name__)
+
+
+@asynccontextmanager
+async def _place(repo, k8s, ws):
+    """Where this deploy's scripts run. The block ends with the restart.
+
+    Only an application that is not up is taken down. When the block fails it is
+    started again as it was, so one that had only crashed for a moment comes
+    back on the version it had."""
+    if getattr(k8s._settings, "dry_run", False):
+        yield _InApp(k8s, ws)
+        return
+    deployment = await k8s.read_workspace_deployment(ws.namespace, ws.slug)
+    if deployment is None:
+        raise DeployFailed(NOT_RUNNING, http_status=409)
+    pod = await k8s.read_workspace_pod(ws.namespace, ws.slug)
+    cs = _container(pod)
+    if _is_up(cs):
+        yield _InApp(k8s, ws)
+        return
+    # No replicas: an earlier deploy was cut off while it had the application down.
+    if deployment.spec.replicas != 0 and not _has_run(cs):
+        waiting = getattr(getattr(cs, "state", None), "waiting", None)
+        why = f" ({waiting.reason})" if waiting and waiting.reason else ""
+        raise DeployFailed(f"the application's container has not started yet{why}. Nothing was "
+                           "changed; deploy again once it is running or has failed",
+                           http_status=409)
+
+    logger.info("deploy of %s: its container is not up, using a deploy pod", ws.slug)
+    place = _InDeployPod(k8s, ws)
     try:
-        out = await asyncio.wait_for(
-            k8s.exec_in_workspace(ws.namespace, ws.slug, ["sh", "-c", script]), timeout)
+        await place.enter(deployment, getattr(getattr(pod, "spec", None), "node_name", None))
+        yield place
+    except BaseException as e:
+        # A newer deploy may have it now; then it is not this one's to touch.
+        if not (isinstance(e, _Superseded) and repo.latest_app_deploy(ws.id, active_only=True)):
+            await place.put_back()
+        raise
+
+
+async def _exec(run, script: str, timeout: int, what: str) -> str:
+    try:
+        out = await asyncio.wait_for(run(["sh", "-c", script]), timeout)
     except asyncio.TimeoutError:
         raise DeployFailed(f"{what} took longer than {timeout} seconds and was abandoned")
     except RuntimeError as e:
@@ -265,8 +416,10 @@ async def _exec(k8s, ws, script: str, timeout: int, what: str) -> str:
 
 
 async def _watch_start(k8s, health: Callable[[str, str], Awaitable[dict]], ws,
-                       stamp: str, sha: str) -> None:
+                       stamp: str, sha: str, was_up: bool = True) -> None:
     """Wait for the pod created by this deploy's restart to become ready."""
+    before = ("The previous version is no longer running" if was_up
+              else "It was not running before this deploy either")
     if getattr(getattr(k8s, "_settings", None), "dry_run", False):
         return
     loop = asyncio.get_running_loop()
@@ -284,8 +437,8 @@ async def _watch_start(k8s, health: Callable[[str, str], Awaitable[dict]], ws,
             if crashed:
                 raise DeployFailed(
                     f"{sha} was deployed but the application did not start: "
-                    f"{h.get('crash_reason') or 'the app process exited'}. The previous version "
-                    "is no longer running; fix the code and deploy again, or roll back.",
+                    f"{h.get('crash_reason') or 'the app process exited'}. {before}; "
+                    "fix the code and deploy again, or roll back.",
                     log_tail=await _start_logs(k8s, ws))
             if h.get("ready"):
                 ready_since = ready_since if ready_since is not None else loop.time()
@@ -360,60 +513,65 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
     try:
         _advance(repo, deploy_id, status="running", step=step)
         rollback = note == "rollback"
-        out = await _exec(k8s, ws, _fetch_script(ref, rollback), FETCH_TIMEOUT_SECONDS,
-                          "git fetch")
-        if "NOGIT" in out or "NOWORKDIR" in out:
-            raise DeployFailed("no git repo in this app", http_status=409)
-        target = _marker(out, "TARGET")
-        if "FETCH_FAIL" in out:
-            raise DeployFailed("git fetch failed; the project could not be reached from the "
-                               "application", log_tail=_tail(out))
-        if "NOREF" in out or not _SHA_RE.fullmatch(target):
-            raise DeployFailed(f"'{ref}' is not a branch, tag or commit in this project",
-                               log_tail=_tail(out))
-        fetch_out = out
-        _advance(repo, deploy_id, previous_sha=_marker(out, "PREV") or None)
+        async with _place(repo, k8s, ws) as place:
+            kept = ("the previous version is still running" if place.up else
+                    "the application, which was not running, is as it was before")
+            out = await _exec(place.run, _fetch_script(ref, rollback), FETCH_TIMEOUT_SECONDS,
+                              "git fetch")
+            if "NOGIT" in out or "NOWORKDIR" in out:
+                raise DeployFailed("no git repo in this app", http_status=409)
+            target = _marker(out, "TARGET")
+            if "FETCH_FAIL" in out:
+                raise DeployFailed("git fetch failed; the project could not be reached from the "
+                                   "application", log_tail=_tail(out))
+            if "NOREF" in out or not _SHA_RE.fullmatch(target):
+                raise DeployFailed(f"'{ref}' is not a branch, tag or commit in this project",
+                                   log_tail=_tail(out))
+            fetch_out = out
+            _advance(repo, deploy_id, previous_sha=_marker(out, "PREV") or None)
 
-        if _marker(out, "REQS") == "yes":
-            step = "install"
+            if _marker(out, "REQS") == "yes":
+                step = "install"
+                _advance(repo, deploy_id, step=step)
+                if not _ID_RE.fullmatch(str(deploy_id)):
+                    raise DeployFailed("internal error: bad deploy id")
+                out = await _exec(place.run, _install_script(target, str(deploy_id)),
+                                  INSTALL_TIMEOUT_SECONDS, "the dependency install")
+                if "INSTALL_OK" not in out:
+                    raise DeployFailed(
+                        "the dependency install failed (requirements.txt). Nothing was deployed "
+                        f"and {kept}.", log_tail=_tail(out))
+
+            step = "checkout"
             _advance(repo, deploy_id, step=step)
-            if not _ID_RE.fullmatch(str(deploy_id)):
-                raise DeployFailed("internal error: bad deploy id")
-            out = await _exec(k8s, ws, _install_script(target, str(deploy_id)),
-                              INSTALL_TIMEOUT_SECONDS, "the dependency install")
-            if "INSTALL_OK" not in out:
+            out = await _exec(place.run, _checkout_script(target if rollback else ref),
+                              CHECKOUT_TIMEOUT_SECONDS, "git checkout")
+            sha = _marker(out, "SHA")
+            if "CHECKOUT_FAIL" in out or not sha:
+                raise DeployFailed(f"git could not check out '{ref}'. Nothing was deployed and "
+                                   f"{kept}.", log_tail=_tail(out))
+            now = datetime.now(timezone.utc).isoformat()
+            _record_deploy_baseline(repo, ws, fetch_out, sha, now)
+            history = repo.append_deploy(ws.id, sha, ref, now, note)
+
+            step = "restart"
+            _advance(repo, deploy_id, step=step, commit_sha=sha)
+            try:
+                await place.leave()
+                await k8s.restart_workspace_deployment(ws.namespace, ws.slug, now)
+            except Exception as e:
+                logger.warning("deploy restart failed for %s: %s", ws.slug, e)
                 raise DeployFailed(
-                    "the dependency install failed (requirements.txt). Nothing was deployed "
-                    "and the previous version is still running.", log_tail=_tail(out))
-
-        step = "checkout"
-        _advance(repo, deploy_id, step=step)
-        out = await _exec(k8s, ws, _checkout_script(target if rollback else ref),
-                          CHECKOUT_TIMEOUT_SECONDS, "git checkout")
-        sha = _marker(out, "SHA")
-        if "CHECKOUT_FAIL" in out or not sha:
-            raise DeployFailed(f"git could not check out '{ref}'. Nothing was deployed and the "
-                               "previous version is still running.", log_tail=_tail(out))
-        now = datetime.now(timezone.utc).isoformat()
-        _record_deploy_baseline(repo, ws, fetch_out, sha, now)
-        history = repo.append_deploy(ws.id, sha, ref, now, note)
-
-        step = "restart"
-        _advance(repo, deploy_id, step=step, commit_sha=sha)
-        try:
-            await k8s.restart_workspace_deployment(ws.namespace, ws.slug, now)
-        except Exception as e:
-            logger.warning("deploy restart failed for %s: %s", ws.slug, e)
-            raise DeployFailed(
-                f"{sha} is checked out but the restart could not be requested "
-                f"({type(e).__name__}); the previous version is still running. Deploy again.",
-                http_status=502)
+                    f"{sha} is checked out but the restart could not be requested "
+                    f"({type(e).__name__}); {kept if place.up else 'the application is not running'}"
+                    ". Deploy again.",
+                    http_status=502)
         settle({"deployed": True, "ref": ref, "commit_sha": sha, "history": history,
                 "deploy_id": str(deploy_id)})
 
         step = "start"
         _advance(repo, deploy_id, step=step)
-        await _watch_start(k8s, health, ws, now, sha)
+        await _watch_start(k8s, health, ws, now, sha, place.up)
         repo.update_app_deploy(deploy_id, status="succeeded", step="done")
         _publish_outcome("deployed", ws, deploy_id, ref, note, actor_id, commit_sha=sha)
     except DeployFailed as f:

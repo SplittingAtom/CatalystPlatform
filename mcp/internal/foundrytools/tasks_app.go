@@ -436,7 +436,11 @@ func updateAppRuntime(ctx context.Context, req *mcp.CallToolRequest, d Deps, t t
 	out.State = stateDeploying
 	out.Operation = deployOperation(obj)
 	out.Operation.Action = action
-	out.Next = followNext(t, out.Operation.ID, "If the install fails, the version running now keeps serving.")
+	note := ""
+	if rt.Status == "ready" {
+		note = "If the install fails, the version running now keeps serving."
+	}
+	out.Next = followNext(t, out.Operation.ID, note)
 	return out, nil
 }
 
@@ -448,7 +452,7 @@ func updateAppAdvice(t target, rt Runtime, action string, status int) string {
 				"If the application is stopped, start it with start_runtime (runtime_id " + rt.ID + ")."
 		}
 		return "If a deploy is already in progress, follow it with get_deployment and deploy again when it is done. " +
-			"If the application is not running, start it with start_runtime (workspace_ref " + t.workspace + ", runtime_id " + rt.ID + ") and deploy once get_deployment says running."
+			"If the application is stopped, start it with start_runtime (workspace_ref " + t.workspace + ", runtime_id " + rt.ID + ") and deploy once get_deployment says running or failed."
 	case http.StatusBadRequest:
 		if action == "rollback" {
 			return "Pass sha with a commit among the last 5 deploys (list_deploys with runtime_id " + rt.ID + "), or leave it out."
@@ -555,14 +559,16 @@ func nextAfterStatus(out DeploymentOutput) string {
 		return "Fix what operation.reason describes, push the fix to the project, and call " + deploy + " again."
 	case !out.Exists:
 		return "Nothing is deployed under this name. Deploy it with " + deploy + "."
+	case out.Kind == kindApp && out.State == stateStopped:
+		return "It is stopped, and a deploy does not start it. Start it with start_runtime (runtime_id " + out.RuntimeID + ") and follow it here; then " + update + " deploys to it, whether it runs or failed to start."
 	case op != nil && op.Status == "failed":
 		return "Fix what operation.reason and operation.log_tail describe, push the fix to the project, and call " + update + " again."
+	case out.State == stateRunning && out.Shared:
+		return "It is serving, and others can use it (see access_meaning). Its owner updates it with release_update; ask the person first."
 	case out.State == stateRunning && out.Kind == kindModel:
 		return "It is serving. Try it with test_model. To let others use it, ask the person, then call share_deployment."
 	case out.State == stateRunning:
 		return "It is serving at url. To let others open it, ask the person, then call share_deployment."
-	case out.Kind == kindApp && out.State == stateStopped:
-		return "It is stopped. Start it with start_runtime (runtime_id " + out.RuntimeID + "), then follow it here."
 	case out.Kind == kindApp:
 		return "See why with get_runtime_logs (runtime_id " + out.RuntimeID + "), fix it, and call " + update + " again."
 	}

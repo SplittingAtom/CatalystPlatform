@@ -1140,6 +1140,9 @@ class K8sClient:
         ssh_name = names.workspace_ssh_service_name(slug)
         for fn in (
             lambda: self._apps().delete_namespaced_deployment(app_name, namespace),
+            # A deploy may be holding the volume (CAT-415).
+            lambda: self._core().delete_namespaced_pod(
+                names.workspace_deploy_pod_name(slug), namespace),
             lambda: self._core().delete_namespaced_service(app_name, namespace),
             lambda: self._core().delete_namespaced_service(ssh_name, namespace),
             lambda: self._net().delete_namespaced_ingress(app_name, namespace),
@@ -1389,14 +1392,110 @@ class K8sClient:
     async def restart_workspace_deployment(self, namespace: str, slug: str,
                                            stamp: str) -> None:
         """Rolling-restart the workspace Deployment (kubectl rollout restart
-        equivalent) so a redeployed working copy on the PV is picked up (D6)."""
+        equivalent) so a redeployed working copy on the PV is picked up (D6).
+        ``replicas`` is always 1 here; naming it also brings back an
+        application that a deploy had taken down (CAT-415)."""
         if self._settings.dry_run:
             return
         await self.load()
-        patch = {"spec": {"template": {"metadata": {"annotations": {
+        patch = {"spec": {"replicas": 1, "template": {"metadata": {"annotations": {
             "catalyst.io/restartedAt": stamp}}}}}
         await self._apps().patch_namespaced_deployment(
             name=names.workspace_app_name(slug), namespace=namespace, body=patch)
+
+    async def scale_workspace_deployment(self, namespace: str, slug: str,
+                                         replicas: int) -> None:
+        """Take the workspace pod down (0) or bring it back (1). The Deployment,
+        its pod template and with it the injected credentials stay as they are."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        await self._apps().patch_namespaced_deployment(
+            name=names.workspace_app_name(slug), namespace=namespace,
+            body={"spec": {"replicas": replicas}})
+
+    # ------------------------------------------------------------------
+    # Deploy pod: the application's volume without the application (CAT-415)
+    # ------------------------------------------------------------------
+
+    async def create_deploy_pod(self, namespace: str, slug: str, deployment: Any, *,
+                                ttl_seconds: int, node: Optional[str] = None) -> None:
+        """A bare pod with the application's image and volume that only sleeps,
+        so a deploy can run its scripts when the application's own container
+        cannot stay up. ``deployment`` is the application's live Deployment.
+
+        It carries the admin env vars (``envFrom``, for example a package
+        index) but not the explicit ``env``, which holds the owner's
+        credentials. Its label is not the application's: neither the
+        application's Service nor its Deployment may select it."""
+        template = deployment.spec.template.spec
+        app = next(c for c in template.containers if c.name == "workspace")
+        affinity = None
+        if node:
+            # The volume was attached there and the image is there already.
+            affinity = k8s.V1Affinity(node_affinity=k8s.V1NodeAffinity(
+                preferred_during_scheduling_ignored_during_execution=[
+                    k8s.V1PreferredSchedulingTerm(weight=100, preference=k8s.V1NodeSelectorTerm(
+                        match_expressions=[k8s.V1NodeSelectorRequirement(
+                            key="kubernetes.io/hostname", operator="In", values=[node])]))]))
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name=names.workspace_deploy_pod_name(slug), namespace=namespace,
+                labels={"catalyst.io/deploy-pod": slug,
+                        "app.kubernetes.io/managed-by": "catalyst-compute"}),
+            spec=k8s.V1PodSpec(
+                restart_policy="Never",
+                active_deadline_seconds=ttl_seconds,
+                automount_service_account_token=False,
+                image_pull_secrets=template.image_pull_secrets,
+                security_context=template.security_context,
+                affinity=affinity,
+                containers=[k8s.V1Container(
+                    name="workspace",
+                    image=app.image,
+                    image_pull_policy=app.image_pull_policy,
+                    command=["sh", "-c", "trap 'exit 0' TERM; sleep infinity & wait"],
+                    env_from=app.env_from,
+                    resources=app.resources,
+                    volume_mounts=[k8s.V1VolumeMount(
+                        name="workspace-data", mount_path="/home/workspace")],
+                )],
+                volumes=[v for v in template.volumes if v.name == "workspace-data"],
+            ),
+        )
+        await self.load()
+        await self._core().create_namespaced_pod(namespace=namespace, body=pod)
+
+    async def read_deploy_pod(self, namespace: str, slug: str) -> Optional[Any]:
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            return await self._core().read_namespaced_pod(
+                name=names.workspace_deploy_pod_name(slug), namespace=namespace)
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+
+    async def delete_deploy_pod(self, namespace: str, slug: str) -> None:
+        """Delete the deploy pod (idempotent). The volume is left untouched."""
+        if self._settings.dry_run:
+            return
+        await self.load()
+        try:
+            await self._core().delete_namespaced_pod(
+                name=names.workspace_deploy_pod_name(slug), namespace=namespace,
+                grace_period_seconds=5)
+        except ApiException as e:
+            if e.status != 404:
+                raise
+
+    async def exec_in_deploy_pod(self, namespace: str, slug: str, command: list[str]) -> str:
+        """:meth:`exec_in_workspace`, in the deploy pod."""
+        await self.load()
+        return await self._exec(
+            namespace, names.workspace_deploy_pod_name(slug), command, "workspace")
 
     async def set_workspace_image(self, namespace: str, slug: str, image: str) -> None:
         """Roll the workspace container to a new image (Container version bump,
@@ -1936,12 +2035,14 @@ class K8sClient:
         )
         if target is None:
             raise RuntimeError("Workspace pod is not running")
+        return await self._exec(namespace, target.metadata.name, command, container)
 
+    async def _exec(self, namespace: str, pod: str, command: list[str], container: str) -> str:
         ws_client = WsApiClient()
         try:
             core = k8s.CoreV1Api(ws_client)
             return await core.connect_get_namespaced_pod_exec(
-                name=target.metadata.name,
+                name=pod,
                 namespace=namespace,
                 command=command,
                 container=container,
