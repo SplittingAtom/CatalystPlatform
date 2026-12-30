@@ -29,6 +29,7 @@ from services.serving.artifacts import (ArtifactDeleteError,
                                         stage_upload)
 from services.serving.authz import (ForgePathError, check_forge_ref,
                                     check_forge_segment, check_project_access)
+from services.serving.deployment_access import NAME_NOT_AVAILABLE, visible
 from services.serving.events import publish_serving_event
 from services.serving.mlmodel import (BARE_BOOSTER_EXTENSIONS,
                                       INFER_SIGNATURE_FIX, ArtifactInspection,
@@ -74,6 +75,12 @@ def _model_or_404(request: Request, workspace: str, project: str, slug: str) -> 
     return model
 
 
+def _visible_deployment(deployment: Optional[dict], user: CurrentUser) -> Optional[dict]:
+    """None for a private deployment of someone else's (CAT-399): the model
+    then reads like one that is not deployed."""
+    return deployment if visible(deployment, user) else None
+
+
 def _public_model(model: dict, deployment: Optional[dict] = None) -> dict:
     out = {k: v for k, v in model.items()}
     if deployment is not None:
@@ -94,7 +101,7 @@ async def list_models(
                    for d in state.deployments.list_for_project(workspace, project)}
     return {
         "models": [
-            _public_model(m, deployments.get(m["id"]))
+            _public_model(m, _visible_deployment(deployments.get(m["id"]), user))
             for m in state.registry.list_models(workspace, project)
         ]
     }
@@ -139,7 +146,7 @@ async def get_model(
     await _require_access(request, user, workspace, project, write=False)
     model = _model_or_404(request, workspace, project, slug)
     state = _state(request)
-    deployment = state.deployments.get_by_model(model["id"])
+    deployment = _visible_deployment(state.deployments.get_by_model(model["id"]), user)
     versions = state.registry.list_versions(model["id"])
     return {**_public_model(model, deployment), "versions": versions}
 
@@ -160,6 +167,9 @@ async def delete_model(
         raise HTTPException(
             status_code=503,
             detail="artifact storage is unavailable; the model was not deleted")
+    deployment = state.deployments.get_by_model(str(model["id"]))
+    if deployment is not None and not visible(deployment, user):
+        raise HTTPException(status_code=409, detail=NAME_NOT_AVAILABLE)
     prefix = f"{workspace}/{project}/{slug}/"
     try:
         state.registry.delete_model(

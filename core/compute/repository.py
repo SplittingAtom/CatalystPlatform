@@ -25,6 +25,7 @@ from core.user_api_keys_repository import (
     LAKE_KEY_RENEW_EVERY_HOURS,
     LAKE_KEY_TTL_HOURS,
 )
+from core.compute.deployment_audit import find_active_person, insert_audit
 from models.compute import (
     ComputeBuild,
     ComputeBuildStatus,
@@ -79,6 +80,21 @@ _WORKSPACE_JOINS = """
     LEFT JOIN compute_packages p ON p.id = w.package_id
     LEFT JOIN public.users u ON u.id = w.owner_id
 """
+
+
+# A deployment only its owner and super-admins may know about (CAT-399): a
+# group grant does not reach it. An application is private unless its tier says
+# otherwise; a model's container never is anyone else's to see here, because
+# who may see a model deployment is the serving service's decision.
+_OWNER_ONLY = """(w.type::text = 'model' OR (w.type::text = 'application'
+    AND w.access_tier NOT IN ('workspace', 'authenticated', 'public')))"""
+
+
+# ``status_message`` of an application whose owner is being changed. The status
+# refresh leaves such a row alone for TRANSFER_WINDOW_SECONDS; after that it
+# corrects it, so a transfer cut off by a restart does not stay ``stopping``.
+TRANSFER_MESSAGE = "Changing owner"
+TRANSFER_WINDOW_SECONDS = 300
 
 
 class ComputeRepository(BaseRepository):
@@ -206,7 +222,8 @@ class ComputeRepository(BaseRepository):
         A user can see a workspace if any of:
           * they own it
           * they are a super admin
-          * the workspace has a per-workspace group grant for one of their groups
+          * the workspace has a per-workspace group grant for one of their
+            groups, unless it is a private application or a model's container
         """
         with self._get_cursor() as cursor:
             where = []
@@ -217,13 +234,13 @@ class ComputeRepository(BaseRepository):
                 pass
             else:
                 where.append(
-                    """
+                    f"""
                     (w.owner_id = %s
-                     OR EXISTS (
+                     OR (NOT {_OWNER_ONLY} AND EXISTS (
                          SELECT 1 FROM compute_workspace_access cwa
                          JOIN user_groups ug ON ug.group_id = cwa.group_id
                          WHERE cwa.workspace_id = w.id AND ug.user_id = %s
-                     ))
+                     )))
                     """
                 )
                 params.extend([str(user_id), str(user_id)])
@@ -912,11 +929,22 @@ class ComputeRepository(BaseRepository):
     def resolve_effective_access(
         self, workspace_id: UUID, user_id: UUID
     ) -> Optional[WorkspaceAccessLevel]:
-        """Return the caller's effective access level using the DB helper."""
+        """Return the caller's effective access level using the DB helper.
+
+        None for a private application or a model's container unless the
+        caller owns it or is a super-admin: no group grant opens those."""
         with self._get_cursor() as cursor:
             cursor.execute(
-                "SELECT resolve_workspace_access(%s, %s) AS access",
-                (str(user_id), str(workspace_id)),
+                f"""
+                SELECT CASE
+                    WHEN {_OWNER_ONLY} AND w.owner_id <> %s AND NOT EXISTS (
+                        SELECT 1 FROM public.users u JOIN public.roles r ON r.id = u.role_id
+                        WHERE u.id = %s AND r.name = 'super_admin')
+                    THEN NULL
+                    ELSE resolve_workspace_access(%s, w.id) END AS access
+                FROM compute_workspaces w WHERE w.id = %s
+                """,
+                (str(user_id), str(user_id), str(user_id), str(workspace_id)),
             )
             row = cursor.fetchone()
             if not row or row["access"] is None:
@@ -1063,7 +1091,8 @@ class ComputeRepository(BaseRepository):
                 """
                 INSERT INTO compute_audit_log
                     (workspace_id, runtime_id, action, actor_id, details)
-                VALUES (%s, %s, %s, %s, %s)
+                -- A service account has no users row; its action still counts.
+                VALUES (%s, %s, %s, (SELECT id FROM public.users WHERE id = %s), %s)
                 """,
                 (
                     str(workspace_id) if workspace_id else None,
@@ -1073,6 +1102,125 @@ class ComputeRepository(BaseRepository):
                     json.dumps(details or {}),
                 ),
             )
+
+    def log_deployment_audit(self, *, action: str, actor_id: Optional[UUID],
+                             details: dict[str, Any], workspace_id: Any = None) -> None:
+        """One ``deployment.<action>`` record (core/compute/deployment_audit.py)."""
+        with self._get_cursor() as cursor:
+            insert_audit(cursor, action=action, actor_id=actor_id, details=details,
+                         workspace_id=workspace_id)
+
+    def find_active_person(self, *, user_id: Any = None,
+                           email: Optional[str] = None) -> Optional[dict[str, Any]]:
+        with self._get_cursor() as cursor:
+            return find_active_person(cursor, user_id=user_id, email=email)
+
+    # =====================================================================
+    # Ownership (CAT-399). Every step is a compare-and-set on the row, so a
+    # start, a deploy or an access change that arrives meanwhile either loses
+    # or makes the transfer lose; the two never both happen.
+    # =====================================================================
+
+    def claim_workspace_start(self, workspace_id: UUID, owner_id: UUID) -> bool:
+        """stopped/error -> starting, only while ``owner_id`` still owns it:
+        the credentials a start mints are that person's."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE compute_workspaces
+                   SET status = 'starting', status_message = 'Recreating workload',
+                       last_started_at = NOW()
+                   WHERE id = %s AND owner_id = %s
+                     AND status::text IN ('stopped', 'error')""",
+                (str(workspace_id), str(owner_id)))
+            return cursor.rowcount == 1
+
+    def claim_transfer(self, workspace_id: UUID, owner_id: UUID, access_tier: str) -> bool:
+        """Take an application out of service for a change of owner. False when
+        it changed since the caller was authorized (owner, tier, lock, status)
+        or a deploy is running. It stays ``stopping`` until the transfer ends,
+        which no start accepts."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE compute_workspaces w
+                   SET status = 'stopping', status_message = %s
+                   WHERE w.id = %s AND w.owner_id = %s AND w.access_tier = %s
+                     AND w.type::text = 'application' AND NOT w.locked
+                     AND w.status::text IN ('ready', 'stopped', 'error')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM compute_app_deploys d
+                         WHERE d.workspace_id = w.id
+                           AND d.status IN ('queued', 'running'))""",
+                (TRANSFER_MESSAGE, str(workspace_id), str(owner_id), access_tier))
+            return cursor.rowcount == 1
+
+    def complete_transfer(self, workspace_id: UUID, old_owner_id: UUID,
+                          new_owner_id: UUID, access_token_enc: str) -> bool:
+        """Hand a claimed application over, in one transaction: new owner,
+        stopped, no credential of the former owner recorded, a new URL token,
+        and none of the group grants the former owner gave (an editor grant
+        could start it, and so spend the new owner's permissions)."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE compute_workspaces
+                   SET owner_id = %s, status = 'stopped', last_stopped_at = NOW(),
+                       status_message = 'Transferred to a new owner, who has to start it',
+                       lake_key_id = NULL, model_key_id = NULL, serving_token_id = NULL,
+                       access_token_enc = %s,
+                       annotations = COALESCE(annotations, '{}'::jsonb)
+                                     || '{"transferred": true}'::jsonb
+                   WHERE id = %s AND owner_id = %s AND status = 'stopping'""",
+                (str(new_owner_id), access_token_enc, str(workspace_id), str(old_owner_id)))
+            if cursor.rowcount != 1:
+                return False
+            cursor.execute("DELETE FROM compute_workspace_access WHERE workspace_id = %s",
+                           (str(workspace_id),))
+            return True
+
+    def abandon_transfer(self, workspace_id: UUID, owner_id: UUID, status: str,
+                         message: str) -> bool:
+        """End a claimed transfer that did not happen; the owner is unchanged."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE compute_workspaces SET status = %s, status_message = %s
+                   WHERE id = %s AND owner_id = %s AND status = 'stopping'""",
+                (WorkspaceStatus(status).value, message, str(workspace_id), str(owner_id)))
+            return cursor.rowcount == 1
+
+    def transferred_to(self, workspace_id: UUID) -> Optional[str]:
+        """The owner's email when the application has ever changed owner (the
+        clone on its volume was then made with someone else's Git credential),
+        else None."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT u.email FROM compute_workspaces w
+                   JOIN public.users u ON u.id = w.owner_id
+                   WHERE w.id = %s AND (w.annotations->>'transferred')::boolean""",
+                (str(workspace_id),))
+            row = cursor.fetchone()
+            return row["email"] if row else None
+
+    def set_model_runtime_owner(self, runtime_id: Any, owner_id: Any) -> bool:
+        """The container of a model deployment follows the deployment's owner.
+        Model containers only: they hold no credential of anyone's."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """UPDATE compute_workspaces SET owner_id = %s
+                   WHERE id = %s AND type::text = 'model'""",
+                (str(owner_id), str(runtime_id)))
+            return cursor.rowcount == 1
+
+    def model_deployment_access(self, workspace: str, project: str,
+                                model: str) -> Optional[dict[str, Any]]:
+        """Owner and access of a live model deployment, from serving's tables
+        (same database), or None when there is none."""
+        with self._get_cursor() as cursor:
+            cursor.execute(
+                """SELECT d.access, COALESCE(d.owner_id, d.created_by) AS owner_id
+                   FROM serving.deployments d JOIN serving.models m ON m.id = d.model_id
+                   WHERE m.workspace = %s AND m.project = %s AND m.slug = %s
+                     AND d.deleted_at IS NULL""", (workspace, project, model))
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
     # =====================================================================
     # Read-only accessors for provisioner composition

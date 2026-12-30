@@ -251,7 +251,7 @@ project and relays the records to the router as the test tool, stating who is
 testing. `records` holds 1 to 100 records. The status and body are the
 router's own, so a wrong column answers `400` and names it, a model that is
 not serving answers `503`, and a [private model](#private-models) answers only
-its owner (`403` for anyone else). The call is held for at most 30 seconds
+its owner (`404` for anyone else, as if it were not deployed). The call is held for at most 30 seconds
 (`504` after that) and is logged as `source: test`. AutoML Studio's deploy key
 cannot call it.
 
@@ -262,7 +262,7 @@ A deployment has an **access** setting that says who can call it:
 | Access | Who can call the model |
 |---|---|
 | `workspace` (default) | A key of this deployment, or the instance token of any Runtime in the Workspace. This is how every deployment behaved before the setting existed. |
-| `private` | Only the owner, who is the person that created the deployment. |
+| `private` | Only the owner: the person that created the deployment, or the one it was [transferred](overview.md#transferring-to-someone-else) to. |
 
 For a private model the router accepts three credentials and refuses every
 other with `403`:
@@ -301,9 +301,20 @@ Private and public exclude each other: a private model cannot be made
 public, and a public one must go back to API keys before it can be made
 private. Each request is refused with `409` and says which step comes first.
 
-The setting governs who can **call** the model. Project members with write
-access can still see a private deployment, and promote, roll back or delete
-it.
+The setting also governs who **knows of** the deployment and who manages it
+(CAT-399): see
+[Who sees and manages a deployment](overview.md#who-sees-and-manages-a-deployment).
+A private deployment does not exist for anyone but its owner and super-admins:
+the management routes answer `404`, and the model list shows the model as not
+deployed. The model's name and versions belong to the project and stay visible
+to its readers, and the router still answers `403` to a valid key it refuses.
+
+On a shared deployment, write access to the project is no longer enough to
+manage it. Promoting, settings, access, public mode and keys are the owner's;
+a Workspace admin can roll back (to a version it served before), transfer and
+delete it; a member may still revoke a key they minted. Making a deployment
+public therefore takes someone who is both its owner and a Workspace admin, or
+a super-admin.
 
 ---
 

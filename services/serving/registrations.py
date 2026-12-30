@@ -19,6 +19,7 @@ from core.compute.forgejo_authz import forgejo_username_for
 from services.serving import registry_api
 from services.serving.artifacts import ArtifactTooLargeError, stage_upload
 from services.serving.authz import ForgePathError
+from services.serving.deployment_access import require_may_deploy
 from services.serving.events import publish_serving_event
 from services.serving.orchestrator import QuotaExceededError
 from services.serving.repository import ACCESS_WORKSPACE
@@ -141,6 +142,11 @@ def _start_deploy(state, registration: dict, model: dict, version: dict, user,
     else:
         # Checked again here: the validation took a while, and the deployment
         # may have been created or opened since the request was accepted.
+        try:
+            require_may_deploy(state, model, existing, user)
+        except HTTPException as e:
+            raise _Failed(f"{label} is registered and valid, but was not deployed: "
+                          f"{e.detail}")
         mismatch = access_mismatch(existing, access)
         if mismatch:
             raise _Failed(f"{label} is registered and valid, but was not deployed: "

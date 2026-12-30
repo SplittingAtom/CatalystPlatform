@@ -30,6 +30,8 @@ from api.routes import workspaces as ws_routes
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from models.auth import CurrentUser
 from models.compute import WorkspaceAccessLevel, WorkspaceCreate, WorkspaceStatus
+from services.compute import deployment_access as da
+from services.compute.deployment_access import Action
 from services.compute.runtime_rows import (refresh_transitional_rows, serialize_runtime_row,
                                             visible_to_member)
 from services.compute.workspace_membership import get_forgejo, member_workspace_refs
@@ -68,7 +70,8 @@ async def _list_runtimes(all: bool, user: CurrentUser):
     widens beyond what the caller may see. A super-admin gets every row; anyone
     else gets only rows they own plus rows attributed to a Forgejo org they are
     a member of (``workspace_ref``, else the org of ``project_ref``,
-    case-insensitive). Unattributed rows are owner-only. Service accounts have
+    case-insensitive). Unattributed rows are owner-only, and so are private
+    applications and the containers of model deployments (CAT-399). Service accounts have
     no Forgejo identity (own rows only); a Forgejo error fails closed to own
     rows. Lifecycle routes still enforce per-Runtime ownership.
     """
@@ -90,12 +93,40 @@ async def _list_runtimes(all: bool, user: CurrentUser):
     return [serialize_runtime_row(w, user) for w in workspaces]
 
 
+async def owned_runtime(runtime_id: UUID, user: CurrentUser, action: Action):
+    """The Runtime, for a caller who may do ``action`` as its owner or a
+    super-admin. A deployed one answers a stranger 404 and a Workspace member
+    403 (``deployment_access.authorize``); any other keeps 403 for everyone."""
+    repo = get_repository()
+    ws = await run_in_threadpool(repo.get_workspace, runtime_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="runtime not found")
+    if da.is_deployed(ws):
+        access = await da.authorize(ws, user, action, repo)
+        if access.full:
+            return ws
+        # A group grant reads logs and files through the /workspaces rules; it
+        # never covered the routes that ask for the owner.
+        raise HTTPException(status_code=403, detail="not your runtime")
+    if not _owns_or_super(user, ws):
+        raise HTTPException(status_code=403, detail="not your runtime")
+    return ws
+
+
 async def _runtime_metrics(runtime_id: str, user: CurrentUser):
     """Instantaneous CPU (millicores) + memory (MiB) for one Runtime, from
-    metrics-server. The portal accumulates a rolling sparkline client-side."""
+    metrics-server. The portal accumulates a rolling sparkline client-side.
+
+    A deployment the caller may not see reads exactly like one that does not
+    exist."""
     from core.compute.k8s_client import get_k8s_client
 
     ws = await run_in_threadpool(get_repository().get_workspace, UUID(runtime_id))
+    if ws is not None and da.is_deployed(ws):
+        try:
+            await da.authorize(ws, user, Action.VIEW, get_repository())
+        except HTTPException:
+            ws = None
     if ws is None:
         return {"cpu_millicores": 0.0, "memory_mib": 0.0}
     metrics = await get_k8s_client().workspace_pod_metrics(ws.namespace)
@@ -191,11 +222,7 @@ async def _commit_runtime(runtime_id: str, body: dict, user: CurrentUser):
     from core.compute.k8s_client import get_k8s_client
     from services.compute import push_token
 
-    ws = await run_in_threadpool(get_repository().get_workspace, UUID(runtime_id))
-    if ws is None:
-        raise HTTPException(status_code=404, detail="runtime not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your runtime")
+    ws = await owned_runtime(UUID(runtime_id), user, Action.CHANGE)
     message = str(body.get("message") or "checkpoint from Catalyst Foundry")[:200]
     email = getattr(user, "email", "") or "workspaces@catalyst.local"
     cred = await push_token.mint_push_token(user)
@@ -216,11 +243,7 @@ async def _runtime_git_status(runtime_id: str, files: bool, user: CurrentUser):
     last commit) — plus the changed-file list when ``files=true``."""
     from core.compute.k8s_client import get_k8s_client
 
-    ws = await run_in_threadpool(get_repository().get_workspace, UUID(runtime_id))
-    if ws is None:
-        raise HTTPException(status_code=404, detail="runtime not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your runtime")
+    ws = await owned_runtime(UUID(runtime_id), user, Action.INSPECT)
     script = (
         "cd /home/workspace 2>/dev/null && "
         "git config --global --add safe.directory /home/workspace >/dev/null 2>&1; "
@@ -368,6 +391,7 @@ async def hibernate_runtime(runtime_id: UUID,
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
     if getattr(ws.type, "value", ws.type) == "application":
+        await da.authorize(ws, user, Action.VIEW, get_repository())
         raise HTTPException(
             status_code=409,
             detail="Application Runtimes cannot be hibernated.",
@@ -437,7 +461,7 @@ async def _pause_guard(runtime_id: UUID, user: CurrentUser):
         raise HTTPException(
             status_code=409,
             detail="Pause is not enabled on this platform (workloads.pause_enabled).")
-    ws = _owned_or_403(runtime_id, user)
+    ws = await owned_runtime(runtime_id, user, Action.CHANGE)
     rtype = getattr(ws.type, "value", ws.type)
     if rtype != "development":
         # Application: a liveness probe against a frozen process fails and the
@@ -594,7 +618,8 @@ async def runtime_logs_stream(runtime_id: UUID, request: Request,
     ws = await run_in_threadpool(get_repository().get_workspace, runtime_id)
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
-    ws_routes._require_workspace_access(user, ws, WorkspaceAccessLevel.READER)
+    await ws_routes._require_action(
+        user, ws, WorkspaceAccessLevel.READER, "inspect", get_repository())
     tail = max(0, min(tail, 5000))
 
     queue: asyncio.Queue = asyncio.Queue(maxsize=LOG_STREAM_QUEUE_MAX)
@@ -697,7 +722,8 @@ async def runtime_ssh_info(runtime_id: UUID,
     ws = await run_in_threadpool(get_repository().get_workspace, runtime_id)
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
-    ws_routes._require_workspace_access(user, ws, WorkspaceAccessLevel.EDITOR)
+    await ws_routes._require_action(
+        user, ws, WorkspaceAccessLevel.EDITOR, "start", get_repository())
     if str(getattr(ws.type, "value", ws.type)) != "development":
         raise HTTPException(
             status_code=409,
@@ -750,11 +776,7 @@ async def runtime_agent_output(runtime_id: UUID,
                                _: None = Depends(require_workspaces_enabled)):
     """The captured final output + terminal state of a headless agent run
     (retrievable after the Runtime terminates — feeds the Phase-2 result loop)."""
-    ws = await run_in_threadpool(get_repository().get_workspace, runtime_id)
-    if ws is None:
-        raise HTTPException(status_code=404, detail="runtime not found")
-    if not _owns_or_super(user, ws):
-        raise HTTPException(status_code=403, detail="not your runtime")
+    ws = await owned_runtime(runtime_id, user, Action.INSPECT)
     if ws.agent_state is None:
         raise HTTPException(status_code=409, detail="not a headless agent run")
     return {
@@ -776,11 +798,7 @@ async def runtime_agent_usage(runtime_id: UUID,
     (joined from the Model Gateway by this Runtime's agent-tier key)."""
     from services.compute.agent_usage import runtime_usage
 
-    ws = await run_in_threadpool(get_repository().get_workspace, runtime_id)
-    if ws is None:
-        raise HTTPException(status_code=404, detail="runtime not found")
-    if not _owns_or_super(user, ws):
-        raise HTTPException(status_code=403, detail="not your runtime")
+    ws = await owned_runtime(runtime_id, user, Action.INSPECT)
     return await run_in_threadpool(runtime_usage, ws)
 
 
@@ -833,14 +851,29 @@ def _without_markers(out: str) -> str:
 _DEPLOY_WAIT_SECONDS = 100
 
 
-def _deploy_target(runtime_id: UUID, user: CurrentUser):
-    """The Application Runtime a deploy call names, for its owner or a super-admin."""
-    ws = get_repository().get_workspace(runtime_id)
+async def _deploy_target(runtime_id: UUID, user: CurrentUser, action: Action):
+    """The application a deploy call names, and the caller's access to it."""
+    repo = get_repository()
+    ws = repo.get_workspace(runtime_id)
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your runtime")
-    return ws
+    if not da.is_deployed(ws):
+        if not _owns_or_super(user, ws):
+            raise HTTPException(status_code=403, detail="not your runtime")
+        return ws, da.Access("owner" if ws.owner_id == user.id else "super_admin")
+    return ws, await da.authorize(ws, user, action, repo)
+
+
+def _deploy_view(row: dict, access: da.Access) -> dict:
+    """A deploy attempt as this caller may see it. The log tail is the
+    application's own output, so it stays with who may read its logs."""
+    from services.compute import app_deploys
+
+    view = app_deploys.deploy_view(row)
+    if access.role in ("member", "workspace_admin") and view.get("log_tail"):
+        view["log_tail"] = None
+        view["log_withheld"] = True
+    return view
 
 
 async def _runtime_health(namespace: str, slug: str) -> dict:
@@ -863,26 +896,40 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
     from services.compute import app_deploys
 
     repo = get_repository()
-    ws = _deploy_target(runtime_id, user)
+    rollback = note == "rollback"
+    action = Action.ROLLBACK if rollback else Action.DEPLOY
+    ws, access = await _deploy_target(runtime_id, user, action)
     if getattr(ws.type, "value", ws.type) != "application":
         raise HTTPException(status_code=409, detail="deploys apply to Application Runtimes only")
     if not app_deploys.valid_ref(ref):
         raise HTTPException(status_code=400, detail="'ref' is not a valid branch, tag or sha")
     repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
-    row = repo.create_app_deploy(ws.id, "rollback" if note == "rollback" else "deploy",
-                                 ref, user.id)
-    if row is None:
-        active = repo.latest_app_deploy(ws.id, active_only=True) or {}
-        raise HTTPException(
-            status_code=409,
-            detail=f"a deploy of this application is already in progress (deploy "
-                   f"{active.get('id')}, step {active.get('step')}); wait for it to finish")
+    async with da.audited(repo, ws, user, access, action, ref=ref) as found:
+        row = repo.create_app_deploy(ws.id, action.value, ref, user.id)
+        if row is None:
+            active = repo.latest_app_deploy(ws.id, active_only=True) or {}
+            raise HTTPException(
+                status_code=409,
+                detail=f"a deploy of this application is already in progress (deploy "
+                       f"{active.get('id')}, step {active.get('step')}); wait for it to finish")
+        found.update(outcome="accepted", deploy_id=str(row["id"]))
     rolled = asyncio.get_running_loop().create_future() if wait else None
     if rolled is not None:
         # Retrieved here so a caller that stopped waiting leaves no warning.
         rolled.add_done_callback(lambda f: f.cancelled() or f.exception())
-    app_deploys.spawn(app_deploys.run_app_deploy(
-        repo, get_k8s_client(), _runtime_health, ws, row["id"], ref, note, rolled))
+
+    async def run_and_record() -> None:
+        try:
+            await app_deploys.run_app_deploy(
+                repo, get_k8s_client(), _runtime_health, ws, row["id"], ref, note, rolled)
+        finally:
+            ended = repo.get_app_deploy(row["id"]) or {}
+            da.record(repo, ws, user, access, action,
+                      "succeeded" if ended.get("status") == "succeeded" else "failed",
+                      ended.get("reason") or "", ref=ref, deploy_id=str(row["id"]),
+                      commit=ended.get("commit_sha"))
+
+    app_deploys.spawn(run_and_record())
     if rolled is not None:
         try:
             done = await asyncio.wait_for(asyncio.shield(rolled), _DEPLOY_WAIT_SECONDS)
@@ -891,10 +938,10 @@ async def _do_deploy(runtime_id: UUID, ref: str, user: CurrentUser, note: str = 
             row = repo.get_app_deploy(row["id"]) or row
         except app_deploys.DeployFailed as f:
             detail = f.reason if f.http_status == 409 else f"deploy failed: {f.reason}"
-            if f.log_tail:
+            if f.log_tail and access.role != "workspace_admin":
                 detail = f"{detail}\n{f.log_tail[-300:]}"
             raise HTTPException(status_code=f.http_status, detail=detail)
-    view = app_deploys.deploy_view(row)
+    view = _deploy_view(row, access)
     view["status_url"] = f"/runtimes/{runtime_id}/deploys/{view['deploy_id']}"
     return JSONResponse(status_code=202, content=view)
 
@@ -919,11 +966,11 @@ async def runtime_deploys(runtime_id: UUID,
     from services.compute import app_deploys
 
     repo = get_repository()
-    ws = _deploy_target(runtime_id, user)
+    ws, access = await _deploy_target(runtime_id, user, Action.VIEW)
     repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
     latest = repo.latest_app_deploy(ws.id)
     return {"deploys": repo.get_deploys(runtime_id),
-            "latest": app_deploys.deploy_view(latest) if latest else None}
+            "latest": _deploy_view(latest, access) if latest else None}
 
 
 @router.get("/{runtime_id}/deploys/{deploy_id}")
@@ -935,12 +982,12 @@ async def runtime_deploy_status(runtime_id: UUID, deploy_id: UUID,
     from services.compute import app_deploys
 
     repo = get_repository()
-    ws = _deploy_target(runtime_id, user)
+    ws, access = await _deploy_target(runtime_id, user, Action.VIEW)
     repo.fail_stale_app_deploys(ws.id, app_deploys.STALE_SECONDS, app_deploys.STALE_REASON)
     row = repo.get_app_deploy(deploy_id)
     if row is None or str(row.get("workspace_id")) != str(ws.id):
         raise HTTPException(status_code=404, detail="deploy not found")
-    return app_deploys.deploy_view(row)
+    return _deploy_view(row, access)
 
 
 @router.post("/{runtime_id}/rollback", status_code=202)
@@ -949,7 +996,7 @@ async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
                            _: None = Depends(require_workspaces_enabled)):
     """Roll back to a prior deployed SHA (any of the last 5). Defaults to the
     previous deploy when no sha is given (D6). Answers like a deploy."""
-    _deploy_target(runtime_id, user)
+    await _deploy_target(runtime_id, user, Action.ROLLBACK)
     history = get_repository().get_deploys(runtime_id)
     if len(history) < 2:
         raise HTTPException(status_code=409, detail="no previous deploy to roll back to")
@@ -958,15 +1005,6 @@ async def rollback_runtime(runtime_id: UUID, body: dict = Body(default={}),
         raise HTTPException(status_code=400, detail="sha not in the last 5 deploys")
     return await _do_deploy(runtime_id, target, user, note="rollback",
                             wait=body.get("wait") is True)
-
-
-def _owned_or_403(runtime_id: UUID, user: CurrentUser):
-    ws = get_repository().get_workspace(runtime_id)
-    if ws is None:
-        raise HTTPException(status_code=404, detail="runtime not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your runtime")
-    return ws
 
 
 @router.post("/{runtime_id}/upgrade")
@@ -981,7 +1019,7 @@ async def upgrade_runtime(runtime_id: UUID, body: dict = Body(default={}),
     from core.compute.k8s_client import get_k8s_client
 
     repo = get_repository()
-    ws = _owned_or_403(runtime_id, user)
+    ws = await owned_runtime(runtime_id, user, Action.CHANGE)
     runtime = repo.get_runtime(ws.runtime_id)
     if runtime is None:
         raise HTTPException(status_code=404, detail="container not found")
@@ -1025,7 +1063,7 @@ async def snapshot_runtime(runtime_id: UUID, body: dict = Body(default={}),
     """Take a Longhorn snapshot of the Runtime's PV (D11 backup)."""
     from core.compute.k8s_client import get_k8s_client
 
-    ws = _owned_or_403(runtime_id, user)
+    ws = await owned_runtime(runtime_id, user, Action.CHANGE)
     pv = await get_k8s_client().get_workspace_pv_name(ws.namespace, ws.slug)
     if not pv:
         raise HTTPException(status_code=409, detail="no persistent volume for this runtime")
@@ -1044,7 +1082,7 @@ async def snapshots_runtime(runtime_id: UUID,
     """List Longhorn snapshots of the Runtime's PV (D11)."""
     from core.compute.k8s_client import get_k8s_client
 
-    ws = _owned_or_403(runtime_id, user)
+    ws = await owned_runtime(runtime_id, user, Action.INSPECT)
     pv = await get_k8s_client().get_workspace_pv_name(ws.namespace, ws.slug)
     if not pv:
         return {"volume": None, "snapshots": []}
@@ -1067,7 +1105,7 @@ async def revert_snapshot(runtime_id: UUID, snapshot: str,
     restored state."""
     from core.compute.k8s_client import get_k8s_client
 
-    ws = _owned_or_403(runtime_id, user)
+    ws = await owned_runtime(runtime_id, user, Action.CHANGE)
     pv = await get_k8s_client().get_workspace_pv_name(ws.namespace, ws.slug)
     if not pv:
         raise HTTPException(status_code=409, detail="no persistent volume")
@@ -1090,18 +1128,15 @@ async def runtime_health(runtime_id: UUID,
                          user: CurrentUser = Depends(get_current_user),
                          _: None = Depends(require_workspaces_enabled)):
     """Runtime health (v1.3 D10): readiness, restart count, plain-language crash
-    reason, pre-crash logs, and the single-replica note. Owner/member only."""
+    reason and the single-replica note. The pre-crash logs are for who may
+    read the logs, so not for a Workspace member or admin."""
     from api.routes.workspaces import get_provisioner
     from core.compute.k8s_client import get_k8s_client
 
-    ws = get_repository().get_workspace(runtime_id)
-    if ws is None:
-        raise HTTPException(status_code=404, detail="runtime not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your runtime")
+    ws, access = await _deploy_target(runtime_id, user, Action.VIEW)
     health = await get_provisioner().runtime_health(ws.namespace, ws.slug)
     pre_crash_logs = ""
-    if health.get("crash_reason"):
+    if health.get("crash_reason") and access.role not in ("member", "workspace_admin"):
         try:
             pre_crash_logs = await get_k8s_client().read_workspace_logs(
                 ws.namespace, ws.slug, tail_lines=100, previous=True)

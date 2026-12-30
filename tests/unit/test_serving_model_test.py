@@ -112,7 +112,7 @@ def test_caller_without_access_to_the_project_is_refused_first(world):
 def test_unknown_model_and_undeployed_model_are_404(world):
     world.deployed = False
     resp = world.client.post(URL, json={"records": RECORDS})
-    assert resp.status_code == 404 and "not deployed" in resp.json()["detail"]
+    assert resp.status_code == 404 and "no deployment" in resp.json()["detail"]
     world.model = False
     assert world.client.post(URL, json={"records": RECORDS}).status_code == 404
     assert world.router.requests == []

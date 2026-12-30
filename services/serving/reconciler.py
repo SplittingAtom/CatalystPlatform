@@ -69,8 +69,8 @@ def _end_interrupted(deployments, row: dict[str, Any]) -> bool:
     """The new container came up: finish the deploy. Otherwise abort it, and
     fall back to whatever the previous container is doing.
 
-    The container that loses is not removed here, because that needs a user's
-    credential; the next promote or delete of this deployment removes it."""
+    The container that loses is not removed here; the next promote or delete of
+    this deployment removes it."""
     action, version = row["action"] or "deploy", row["version"]
     if row["new_runtime_status"] == "ready" and row["version_id"]:
         if not deployments.transition(

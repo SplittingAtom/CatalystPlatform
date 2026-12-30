@@ -99,7 +99,8 @@ async def test_rollback_works_right_after_the_first_deploy():
         result = body(await rollback_runtime(RUNTIME_ID, {"wait": True}, _user()))
         await settle()
     assert result["commit_sha"] == "abc1234"
-    assert "abc1234" in ctx.pod.script("checkout")
+    assert "--disambiguate=abc1234" in ctx.pod.script("fetch")
+    assert TARGET in ctx.pod.script("checkout")
     assert result["history"][0]["note"] == "rollback"
 
 

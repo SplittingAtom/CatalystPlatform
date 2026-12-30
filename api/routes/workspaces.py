@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import asynccontextmanager
 from typing import Optional
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -151,6 +152,32 @@ def _require_workspace_access(
             detail=f"Requires {level.value} access to workspace",
         )
     return effective
+
+
+async def _require_action(user: CurrentUser, workspace: Workspace,
+                          level: WorkspaceAccessLevel, action: str, repo=None):
+    """Authorize one action on a Runtime. A deployed one (an application, a
+    model's container) goes through the one decision function for deployments
+    (services/compute/deployment_access.py, CAT-399); any other Runtime needs
+    ``level`` through ownership or a group grant."""
+    from services.compute import deployment_access as da
+
+    if da.is_deployed(workspace):
+        return await da.authorize(workspace, user, da.Action(action), repo or get_repository())
+    _require_workspace_access(user, workspace, level)
+    return None
+
+
+@asynccontextmanager
+async def _audited(user: CurrentUser, workspace: Workspace, access, action: str):
+    """Audit a change to a deployed Runtime; others keep the provisioner's record."""
+    from services.compute import deployment_access as da
+
+    if access is None:
+        yield {}
+        return
+    async with da.audited(get_repository(), workspace, user, access, da.Action(action)) as found:
+        yield found
 
 
 def _hydrate_workspace_effective(user: CurrentUser, ws: Workspace) -> Workspace:
@@ -763,7 +790,8 @@ async def get_workspace(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.READER)
+    access = await _require_action(
+        user, workspace, WorkspaceAccessLevel.READER, "view")
 
     # Opportunistically reconcile status with cluster state on GET so the UI
     # sees ready transitions without needing a separate poll endpoint.
@@ -772,6 +800,9 @@ async def get_workspace(
     except Exception as e:
         logger.warning("refresh_workspace_runtime_status failed: %s", e)
 
+    if access is not None and access.role in ("member", "workspace_admin"):
+        from services.compute.deployment_access import member_view
+        return member_view(workspace)
     return _hydrate_workspace_effective(user, workspace)
 
 
@@ -787,7 +818,8 @@ async def get_workspace_logs(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.READER)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.READER, "inspect")
     tail = max(1, min(tail, 5000))
     try:
         logs = await get_k8s_client().read_workspace_logs(
@@ -816,7 +848,8 @@ async def get_workspace_injected_env(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.READER)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.READER, "inspect")
 
     k8s = get_k8s_client()
     try:
@@ -854,7 +887,8 @@ async def update_workspace(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.ADMIN)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.ADMIN, "describe")
 
     get_repository().update_workspace_metadata(
         workspace_id,
@@ -882,7 +916,8 @@ async def workspace_open_url(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.READER)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.READER, "inspect")
     if workspace.status != WorkspaceStatus.READY:
         raise HTTPException(
             status_code=409,
@@ -903,10 +938,12 @@ async def start_workspace(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.EDITOR)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.EDITOR, "start")
 
     try:
-        refreshed = await get_provisioner().start_workspace(workspace_id, user.id)
+        refreshed = await get_provisioner().start_workspace(
+            workspace_id, user.id, expected_owner_id=workspace.owner_id)
     except ValueError as e:
         record_action("start", success=False)
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -932,17 +969,19 @@ async def stop_workspace(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.EDITOR)
+    access = await _require_action(
+        user, workspace, WorkspaceAccessLevel.EDITOR, "stop")
 
-    try:
-        await get_provisioner().stop_workspace(workspace_id, user.id)
-    except ValueError as e:
-        record_action("stop", success=False)
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
-        record_action("stop", success=False)
-        logger.exception("stop_workspace failed")
-        raise HTTPException(status_code=500, detail=f"Stop failed: {e}") from e
+    async with _audited(user, workspace, access, "stop"):
+        try:
+            await get_provisioner().stop_workspace(workspace_id, user.id)
+        except ValueError as e:
+            record_action("stop", success=False)
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:
+            record_action("stop", success=False)
+            logger.exception("stop_workspace failed")
+            raise HTTPException(status_code=500, detail=f"Stop failed: {e}") from e
     record_action("stop", success=True)
     publish_runtime_event(
         "hibernated", workspace.slug, workspace.id,
@@ -951,6 +990,9 @@ async def stop_workspace(
     )
     refreshed = get_repository().get_workspace(workspace_id)
     assert refreshed is not None
+    if access is not None and access.role == "workspace_admin":
+        from services.compute.deployment_access import member_view
+        return member_view(refreshed)
     return _hydrate_workspace_effective(user, refreshed)
 
 
@@ -963,17 +1005,19 @@ async def delete_workspace(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.ADMIN)
+    access = await _require_action(
+        user, workspace, WorkspaceAccessLevel.ADMIN, "delete")
 
-    try:
-        await get_provisioner().delete_workspace(workspace_id, user.id)
-    except ValueError as e:
-        record_action("delete", success=False)
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    except Exception as e:
-        record_action("delete", success=False)
-        logger.exception("delete_workspace failed")
-        raise HTTPException(status_code=500, detail=f"Delete failed: {e}") from e
+    async with _audited(user, workspace, access, "delete"):
+        try:
+            await get_provisioner().delete_workspace(workspace_id, user.id)
+        except ValueError as e:
+            record_action("delete", success=False)
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except Exception as e:
+            record_action("delete", success=False)
+            logger.exception("delete_workspace failed")
+            raise HTTPException(status_code=500, detail=f"Delete failed: {e}") from e
     record_action("delete", success=True)
     publish_runtime_event(
         "deleted", workspace.slug, workspace.id,
@@ -1040,7 +1084,8 @@ async def list_workspace_files(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.READER)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.READER, "inspect")
     _require_workspace_running(workspace)
     resolved = _validate_pod_path(path)
 
@@ -1108,7 +1153,8 @@ async def read_workspace_file(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.READER)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.READER, "inspect")
     _require_workspace_running(workspace)
     resolved = _validate_pod_path(path)
 
@@ -1250,7 +1296,8 @@ async def list_workspace_access(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.ADMIN)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.ADMIN, "grants")
     return get_repository().list_workspace_access_grants(workspace_id)
 
 
@@ -1264,7 +1311,8 @@ async def replace_workspace_access(
     workspace = get_repository().get_workspace(workspace_id)
     if workspace is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    _require_workspace_access(user, workspace, WorkspaceAccessLevel.ADMIN)
+    await _require_action(
+        user, workspace, WorkspaceAccessLevel.ADMIN, "grants")
 
     get_repository().replace_workspace_access(
         workspace_id, payload.grants, granted_by=user.id,

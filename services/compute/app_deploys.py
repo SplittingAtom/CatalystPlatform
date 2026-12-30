@@ -123,7 +123,18 @@ def _record_deploy_baseline(repo, ws, out: str, new_sha: str, at: str) -> None:
 
 # ── The three scripts run in the application's pod ──────────────────────────
 
-def _fetch_script(ref: str) -> str:
+def _recorded_commit(sha: str) -> str:
+    """Shell that prints the one commit whose id starts with ``sha``. By object,
+    never by name: a branch or tag somebody pushed under that name would
+    otherwise turn a rollback into a deploy of its code (CAT-399). Nothing when
+    two commits match: the history keeps short ids, and one can be made to
+    collide."""
+    return (f"for o in $(git rev-parse --disambiguate={shlex.quote(sha)} 2>/dev/null); do "
+            '[ "$(git cat-file -t "$o" 2>/dev/null)" = commit ] && echo "$o"; done '
+            "| awk '{l=$0} END {if (NR==1) print l}'")
+
+
+def _fetch_script(ref: str, rollback: bool = False) -> str:
     remote = shlex.quote(f"refs/remotes/origin/{ref}^{{commit}}")
     local = shlex.quote(f"{ref}^{{commit}}")
     return (
@@ -138,8 +149,10 @@ def _fetch_script(ref: str) -> str:
         "git fetch --all --tags --quiet 2>&1 || { echo FETCH_FAIL; exit 5; }; "
         # A branch deploys its tip on the remote (what checkout + pull lands
         # on); a tag or sha deploys itself.
-        f"T=$(git rev-parse -q --verify {remote} 2>/dev/null "
-        f"|| git rev-parse -q --verify {local} 2>/dev/null); "
+        # A rollback goes back to a commit that was recorded here.
+        + (f"T=$({_recorded_commit(ref)}); " if rollback else
+           f"T=$(git rev-parse -q --verify {remote} 2>/dev/null "
+           f"|| git rev-parse -q --verify {local} 2>/dev/null); ") +
         'if [ -z "$T" ]; then echo NOREF; exit 6; fi; '
         "echo TARGET:$T; "
         'if git cat-file -e "$T:requirements.txt" 2>/dev/null; '
@@ -322,7 +335,9 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
 
     try:
         _advance(repo, deploy_id, status="running", step=step)
-        out = await _exec(k8s, ws, _fetch_script(ref), FETCH_TIMEOUT_SECONDS, "git fetch")
+        rollback = note == "rollback"
+        out = await _exec(k8s, ws, _fetch_script(ref, rollback), FETCH_TIMEOUT_SECONDS,
+                          "git fetch")
         if "NOGIT" in out or "NOWORKDIR" in out:
             raise DeployFailed("no git repo in this app", http_status=409)
         target = _marker(out, "TARGET")
@@ -349,7 +364,8 @@ async def run_app_deploy(repo, k8s, health: Callable[[str, str], Awaitable[dict]
 
         step = "checkout"
         _advance(repo, deploy_id, step=step)
-        out = await _exec(k8s, ws, _checkout_script(ref), CHECKOUT_TIMEOUT_SECONDS, "git checkout")
+        out = await _exec(k8s, ws, _checkout_script(target if rollback else ref),
+                          CHECKOUT_TIMEOUT_SECONDS, "git checkout")
         sha = _marker(out, "SHA")
         if "CHECKOUT_FAIL" in out or not sha:
             raise DeployFailed(f"git could not check out '{ref}'. Nothing was deployed and the "

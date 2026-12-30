@@ -38,6 +38,9 @@ RESOURCE_PROFILES = {
 
 _POLL_SECONDS = 3
 _MLSERVER_CONTAINER_SLUG = "catalyst-mlserver"
+# compute's answer for a container that is not there; any other 404 is a compute
+# without the route, which must not read as "removed".
+NO_SUCH_CONTAINER = "no such model container"
 
 
 class QuotaExceededError(Exception):
@@ -157,29 +160,45 @@ class DeployOrchestrator:
                         f"{runtime.get('status_message') or 'no detail'})")
                 await asyncio.sleep(_POLL_SECONDS)
 
-    async def _delete_runtime(self, runtime_id: str, jwt: str) -> None:
-        """Tear down a model pod AND its namespace tombstone. Model pods have
-        no PVC, so the 48h volume-tombstone grace that DELETE /runtimes leaves
-        behind protects nothing — purge the namespace right away."""
+    # Containers are removed and handed over with the service token, not with the
+    # caller's credential: compute lets only a container's owner remove it, and
+    # the decision about the deployment was already made here (CAT-399).
+
+    async def _compute_internal(self, method: str, path: str, **kwargs) -> httpx.Response:
+        async with httpx.AsyncClient(timeout=60) as client:
+            return await client.request(
+                method, f"{self._config.compute_url}/internal/serving/model-runtimes/{path}",
+                headers={"X-Internal-Token": self._config.internal_token}, **kwargs)
+
+    async def _delete_runtime(self, runtime_id: str, actor: str) -> bool:
+        """Remove a model's container with its namespace. True when it is gone,
+        or was already."""
         try:
-            async with httpx.AsyncClient(timeout=60) as client:
-                headers = self._compute_auth_headers(jwt)
-                namespace = None
-                got = await client.get(
-                    f"{self._config.compute_url}/runtimes/{runtime_id}",
-                    headers=headers)
-                if got.status_code == 200:
-                    namespace = got.json().get("namespace")
-                await client.delete(
-                    f"{self._config.compute_url}/runtimes/{runtime_id}",
-                    headers=headers)
-                if namespace:
-                    await client.delete(
-                        f"{self._config.compute_url}/volumes/{namespace}",
-                        headers=headers)
+            resp = await self._compute_internal(
+                "DELETE", runtime_id, params={"actor_id": actor})
         except Exception as e:
-            logger.error("model pod teardown failed (%s): %s — orphaned pod "
-                         "needs manual cleanup", runtime_id, e)
+            logger.error("model pod teardown failed (%s): %s", runtime_id, type(e).__name__)
+            return False
+        if resp.status_code == 204 or (
+                resp.status_code == 404 and _detail(resp) == NO_SUCH_CONTAINER):
+            return True
+        logger.error("model pod teardown of %s answered %s: %s", runtime_id,
+                     resp.status_code, _detail(resp))
+        return False
+
+    async def _assign_runtime(self, runtime_id: str, owner_id: str) -> bool:
+        """Make ``owner_id`` the owner of the container, so it counts for, and
+        is seen by, the owner of the deployment."""
+        try:
+            resp = await self._compute_internal(
+                "PUT", f"{runtime_id}/owner", json={"owner_id": owner_id})
+        except Exception as e:
+            logger.error("model pod %s not assigned: %s", runtime_id, type(e).__name__)
+            return False
+        if resp.status_code != 204:
+            logger.error("model pod %s not assigned (%s): %s", runtime_id,
+                         resp.status_code, _detail(resp))
+        return resp.status_code == 204
 
     @staticmethod
     def _runtime_url(runtime: dict) -> str:
@@ -232,7 +251,7 @@ class DeployOrchestrator:
             # Auto-abort: tear down the NEW pod; the old one (if any) never
             # stopped serving. A first deploy has nothing to fall back to.
             if runtime_id:
-                await self._delete_runtime(runtime_id, jwt)
+                await self._delete_runtime(runtime_id, actor)
             if previous_runtime_id:
                 # Back to what it was: the old pod may already have been down.
                 before = deployment.get("status")
@@ -255,13 +274,16 @@ class DeployOrchestrator:
         # Surge complete: the OLD pod stops only after the flip, and so does
         # any pod an interrupted deploy left behind (CAT-383). Outside the try:
         # a failure here must not tear down the pod that now serves.
+        owner = str(pointed.get("owner_id") or pointed.get("created_by") or "")
+        if owner and owner != actor:  # a Workspace admin's rollback
+            await self._assign_runtime(runtime_id, owner)
         old = {previous_runtime_id}
         try:
             old.update(self._deployments.leftover_runtime_ids(deployment_id))
         except Exception as e:
             logger.warning("leftover pods of %s not listed: %s", deployment_id, e)
         for old_id in filter(None, old - {runtime_id}):
-            await self._delete_runtime(old_id, jwt)
+            await self._delete_runtime(old_id, actor)
 
 
 def _detail(resp: httpx.Response) -> str:

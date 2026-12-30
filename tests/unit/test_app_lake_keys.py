@@ -273,7 +273,13 @@ def test_temporary_key_is_revoked_when_the_deployment_cannot_be_recorded(monkeyp
     monkeypatch.setattr(deploy, "_state", lambda request: state)
     getattr(state.deployments, step).side_effect = RuntimeError("database is down")
     if step == "set_status":
-        state.deployments.get_by_model.return_value = {"id": "d", "status": "healthy"}
+        found = deploy.da.Target({"id": "m", "slug": "m", "workspace": "acme", "project": "demo"},
+                                 {"id": "d", "status": "healthy"}, "owner")
+
+        async def authorized(*args):
+            return found
+
+        monkeypatch.setattr(deploy.da, "authorize", authorized)
         call = deploy._promote_impl(None, "acme", "demo", "m", 1, _user(), action="promote")
     else:
         state.deployments.get_by_model.return_value = None

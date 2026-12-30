@@ -26,6 +26,7 @@ from fastapi.responses import Response
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from models.auth import CurrentUser
+from services.compute.runtime_rows import hidden_from_members
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +50,8 @@ async def _owned_running_workspace(runtime_id: UUID, user: CurrentUser):
     if ws is None:
         raise HTTPException(status_code=404, detail="runtime not found")
     if ws.owner_id != user.id:
+        if hidden_from_members(ws) and not getattr(user, "is_super_admin", False):
+            raise HTTPException(status_code=404, detail="runtime not found")
         # Owner-ONLY by design (D7) — no admin bypass: this surface reads a
         # user's private working volume.
         raise HTTPException(status_code=403, detail="not your runtime")

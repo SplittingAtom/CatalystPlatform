@@ -118,6 +118,18 @@ async def list_packages(
     ]
 
 
+def _require_volume_owner(user: CurrentUser, ws) -> None:
+    """Owner or super-admin. The volume of a private deployment does not exist
+    for anyone else (CAT-399)."""
+    from services.compute.runtime_rows import hidden_from_members
+
+    if getattr(user, "is_super_admin", False) or ws.owner_id == user.id:
+        return
+    if hidden_from_members(ws):
+        raise HTTPException(status_code=404, detail="volume not found")
+    raise HTTPException(status_code=403, detail="not your volume")
+
+
 @router.get("/volumes")
 async def list_volumes(
     user: CurrentUser = Depends(get_current_user),
@@ -249,8 +261,7 @@ async def pin_volume(namespace: str, body: dict = Body(default={}),
     ws = next((w for w in all_ws if w.namespace == namespace), None)
     if ws is None:
         raise HTTPException(status_code=404, detail="volume not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your volume")
+    _require_volume_owner(user, ws)
     locked = bool(body.get("locked", True))
     repo.set_workspace_locked(ws.id, locked)
     logger.info("volume %s locked=%s by %s", namespace, locked, user.id)
@@ -286,8 +297,7 @@ def _resolve_volume_ws(user: CurrentUser, namespace: str):
         if w.namespace == namespace), None)
     if ws is None:
         raise HTTPException(status_code=404, detail="volume not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your volume")
+    _require_volume_owner(user, ws)
     return ws
 
 
@@ -424,8 +434,7 @@ async def delete_volume(namespace: str,
     ws = next((w for w in all_ws if w.namespace == namespace), None)
     if ws is None:
         raise HTTPException(status_code=404, detail="volume not found")
-    if not (getattr(user, "is_super_admin", False) or ws.owner_id == user.id):
-        raise HTTPException(status_code=403, detail="not your volume")
+    _require_volume_owner(user, ws)
     if _status_str(ws.status) not in ("terminated", "error"):
         raise HTTPException(status_code=409,
                             detail="volume is attached to a live instance")

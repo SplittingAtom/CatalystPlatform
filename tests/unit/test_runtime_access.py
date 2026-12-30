@@ -43,12 +43,19 @@ def _ws(owner, *, status=WorkspaceStatus.READY, rtype=RuntimeType.APPLICATION,
 class FakeRepo:
     def __init__(self, ws, container_status="ready"):
         self.ws, self.updates, self.container_status = ws, [], container_status
+        self.audits = []
 
     def get_runtime(self, _id):
         return SimpleNamespace(id=_id, status=SimpleNamespace(value=self.container_status))
 
     def get_workspace(self, _id):
         return self.ws
+
+    def resolve_effective_access(self, _id, _user_id):
+        return None
+
+    def log_deployment_audit(self, *, action, actor_id, details, workspace_id=None):
+        self.audits.append((action, details["outcome"]))
 
     def update_workspace_access_tier(self, workspace_id, tier):
         self.updates.append((workspace_id, tier))
@@ -137,7 +144,8 @@ def test_same_tier_is_a_no_op(make):
 @pytest.mark.parametrize("target", ["private", "workspace", "public"])
 def test_someone_else_cannot_change_the_tier(make, target):
     h = make({"tier": "authenticated"}, caller=_user())
-    assert _patch(h, target).status_code == 403
+    assert _patch(h, target).status_code == 404
+    assert h.repo.audits == [("access", "refused")]
     assert h.repo.updates == [] and h.prov.rerolled == []
 
 

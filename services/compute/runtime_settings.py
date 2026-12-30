@@ -25,7 +25,8 @@ from api.routes import workspaces as ws_routes
 from api.routes.workspaces import require_workspaces_enabled
 from models.auth import CurrentUser
 from models.compute import WorkspaceStatus
-from services.compute.runtimes import _owned_or_403
+from services.compute.deployment_access import Action
+from services.compute.runtimes import owned_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +154,7 @@ async def update_runtime_settings(runtime_id: UUID, body: RuntimeSettingsUpdate,
     Returns the Runtime (as ``GET /runtimes/{id}``) plus ``rolled``.
     """
     ws_routes._require_module_edit(user)
-    ws = _owned_or_403(runtime_id, user)
+    ws = await owned_runtime(runtime_id, user, Action.CHANGE)
     _guard(ws, body)
     changes = body.changes()
     repo = ws_routes.get_repository()

@@ -79,8 +79,82 @@ Browser ── foundry.atom.splittingatom.io
   key minted per instance), `CATALYST_ICEBERG_URI`. Applications instead get a key
   limited to the tables their `foundry.yaml` declares, or none
   ([details](developer-guide.md#lake-access-for-applications)).
-- Shared visibility: `/instances?all=true` returns every user's instances
-  with `owner_name`/`mine`; lifecycle mutations stay owner-only server-side.
+- Shared visibility: `/instances?all=true` returns the instances of every
+  member of the caller's Workspaces with `owner_name`/`mine`, except other
+  people's private applications and the containers behind model deployments.
+  Changes stay with the owner, apart from what a Workspace admin may do to a
+  shared application ([below](#who-sees-and-manages-a-deployment)).
+
+## Who sees and manages a deployment
+
+One rule for applications and model deployments (CAT-399). *Shared* is an
+application whose access tier is `workspace`, `authenticated` or `public`, or
+a model deployment whose access is `workspace`. Everything else is private.
+
+| | Shared | Private |
+|---|---|---|
+| Owner, super-admin | everything | everything |
+| Workspace admin (an owner of the Forgejo organization) | see, stop, roll back, transfer, delete | does not exist (404) |
+| Workspace member | see | does not exist (404) |
+| Anyone else | does not exist (404; 403 on the project for a model) | does not exist (404) |
+
+- **See** is the record, health, usage and deploy history. Logs, environment,
+  files and the terminal of an application hold what it did with its owner's
+  data permissions, so they stay with the owner, and so do deploying, starting,
+  settings and sharing. An admin rolls back only to what was deployed before.
+- For a model, everyone who can read the project counts as a member here.
+- A model deployment has no separate stop: deleting it stops it.
+- Group grants the owner gave (`PUT /workspaces/{id}/access`) keep working on
+  a shared application and give nothing on a private one.
+- A locked application refuses stop, transfer and delete to everyone until its
+  owner or a super-admin unlocks it.
+- A deactivated owner changes nothing here: an admin can still stop, transfer
+  or delete what they shared. Private ones need a super-admin.
+
+The rule is decided in one function per kind:
+`services/compute/deployment_access.py` and
+`services/serving/deployment_access.py`.
+
+### Transferring to someone else
+
+```
+POST /runtimes/{id}/transfer        {"new_owner_email": "mo@example.com"}   # or new_owner_id
+POST /workspaces/{ws}/projects/{project}/models/{slug}/deployment/transfer   # same body, Model Serving
+```
+
+The new owner must be an active member of the Workspace, and for a model also
+have write access to the project.
+
+**An application is stopped by the transfer and stays stopped.** It works with
+its owner's data permissions, so: its container is removed; its lake key,
+Model Gateway key and serving token are revoked; and only when all of that is
+confirmed does the owner change. The new owner has to start it. That start is
+their consent, and it makes new credentials that are theirs, including the
+Git credential of the clone on the volume. The URL token is replaced and the
+former owner's group grants are removed. When a step fails the former owner
+stays the owner, nothing runs with a half-changed identity, and the transfer
+can be repeated.
+
+**A model keeps serving.** Its container is a frozen artifact without anyone's
+credentials. Deployment keys stay valid, the former owner's too, because other
+systems call the model with them; the answer counts them in
+`former_owner_keys`, so rotate them if that person should lose access.
+
+### The audit log
+
+Each stop, rollback, transfer, delete, access change and deploy (for a model:
+promote) of a deployment is written to `compute.compute_audit_log`, for both kinds:
+
+```sql
+SELECT created_at, action, details->>'outcome' AS outcome, details->>'actor_email' AS who,
+       details->>'actor_role' AS role, details->>'kind' AS kind, details->>'name' AS name,
+       details->>'workspace' AS workspace, details->>'owner_id' AS owner, details->>'reason' AS reason
+FROM compute.compute_audit_log WHERE action LIKE 'deployment.%' ORDER BY id DESC;
+```
+
+`outcome` is `refused`, or `started` followed by `succeeded` or `failed`
+(`accepted` in between for work that continues in the background). `started` is
+written first, and when it cannot be written the action is not done (503).
 
 ## Runtime types
 

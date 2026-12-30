@@ -36,7 +36,7 @@ def _user() -> CurrentUser:
 class FakeRepo:
     def get_workspace(self, _id):
         return SimpleNamespace(id=UUID(RUNTIME_ID), slug="ws-abc", namespace="catalyst-ws-abc",
-                               owner_id=OWNER_ID, type="application", status="ready")
+                               owner_id=OWNER_ID, type="development", status="ready")
 
 
 class _Ctx:
