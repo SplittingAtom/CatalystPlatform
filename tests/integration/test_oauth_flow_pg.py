@@ -858,6 +858,26 @@ def test_a_web_resource_named_for_an_mcp_token_does_not_get_past_the_mcp_switch(
     oauth_error(f.refresh(body["refresh_token"], resource=DESK), "temporarily_unavailable", 503)
 
 
+def test_isotope_signs_people_in_at_its_registered_address_and_no_other(flow, world, http, person):
+    """The guide's registration (CAT-352): the console asks to read, an agent may ask to write."""
+    world.settings = replace(world.settings, web_enabled=True)
+    admin = person(super_admin=True)["headers"]
+    address, callback = "https://isotope.example.test", "https://isotope.example.test/auth/callback"
+    assert http.put("/oauth/admin/resources/isotope", headers=admin, json={
+        "resource": address, "display_name": "Isotope", "scopes": ["read", "write"], "kind": "web"}).status_code == 200
+    made = http.post("/oauth/admin/clients", headers=admin,
+                     json={"client_name": "Isotope", "redirect_uris": [callback]})
+    assert made.status_code == 201
+    client_id = made.json()["client_id"]
+    console = flow(client_id=client_id, redirect_uri=callback, resource=address, scope="read")
+    assert console.connect()["scope"] == "read"
+    for elsewhere in ("https://isotope.evil.test/auth/callback", callback + "/more", callback + "?next=/",
+                      "http://isotope.example.test/auth/callback"):
+        refused(flow(client_id=client_id, redirect_uri=elsewhere, resource=address, scope="read").authorize(),
+                "invalid_redirect_uri")
+    assert "write" in flow(resource=address, scope="read write").connect()["scope"]
+
+
 def test_every_endpoint_is_rate_limited(flow, world, http, monkeypatch):
     monkeypatch.setattr(common, "LIMITS", {name: 2 for name in common.LIMITS})
     f = flow()
