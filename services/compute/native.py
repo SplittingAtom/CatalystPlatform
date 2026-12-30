@@ -21,6 +21,7 @@ from api.middleware.auth import get_current_user
 from api.routes.workspaces import get_repository, require_workspaces_enabled
 from core.compute.retained import is_deleted
 from models.auth import CurrentUser
+from services.compute.deployments import note_opened
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,7 @@ async def app_access(subdomain: str,
     ws = get_repository().get_workspace_by_subdomain(subdomain)
     if ws is None:
         raise HTTPException(status_code=404, detail="app not found")
+    await note_opened(get_repository(), ws, user)
     org = (ws.project_ref or "").split("/", 1)[0] if ws.project_ref else None
     return {
         "subdomain": ws.subdomain,

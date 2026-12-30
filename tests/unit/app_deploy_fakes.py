@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
+from core.compute.deploy_origin import bounded
 from models.auth import CurrentUser, PermissionMatrix
 from services.compute import app_deploys
 
@@ -66,14 +67,15 @@ class FakeRepo:
         self.history = [{"sha": sha, "ref": ref, "at": at, "note": note}] + self.history[:4]
         return list(self.history)
 
-    def create_app_deploy(self, workspace_id, kind, ref, requested_by):
+    def create_app_deploy(self, workspace_id, kind, ref, requested_by, origin=None):
         if any(r["status"] in ("queued", "running") for r in self.rows.values()):
             return None
         now = datetime.now(timezone.utc)
         row = {"id": uuid4(), "workspace_id": workspace_id, "kind": kind, "ref": ref,
                "status": "queued", "step": "queued", "commit_sha": None, "previous_sha": None,
                "reason": None, "log_tail": None, "requested_by": requested_by,
-               "created_at": now, "updated_at": now, "finished_at": None}
+               "created_at": now, "updated_at": now, "finished_at": None,
+               **bounded(origin)}
         self.rows[str(row["id"])] = row
         return dict(row)
 
@@ -97,6 +99,12 @@ class FakeRepo:
         if fields.get("status") in ("succeeded", "failed"):
             row["finished_at"] = row["updated_at"]
         return True
+
+    def list_app_deploys(self, workspace_id, limit=20):
+        return [dict(r, requested_by_name="Dev") for r in reversed(self.rows.values())][:limit]
+
+    def creation_of(self, workspace_id):
+        return None
 
     def fail_stale_app_deploys(self, workspace_id, stale_seconds, reason):
         return 0

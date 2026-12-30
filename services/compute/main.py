@@ -38,6 +38,7 @@ from services.compute.runtimes import alias_router as instances_alias_router
 from services.compute.runtimes import router as runtimes_router
 from services.compute.model_runtimes_internal import router as model_runtimes_internal_router
 from services.compute.runtime_access import router as runtime_access_router
+from services.compute.deployments import router as deployments_router
 from services.compute.runtime_transfer import router as runtime_transfer_router
 from services.compute.runtime_settings import router as runtime_settings_router
 
@@ -79,6 +80,7 @@ app.include_router(runtimes_router)
 app.include_router(runtime_settings_router)
 app.include_router(runtime_access_router)
 app.include_router(runtime_transfer_router)
+app.include_router(deployments_router)
 app.include_router(model_runtimes_internal_router)
 app.include_router(instances_alias_router)
 
@@ -140,6 +142,11 @@ async def startup():
             logger.info("Compute reconciler started (owned by catalyst-compute)")
     except Exception as e:
         logger.warning(f"Failed to start compute reconciler: {e}")
+
+    # Uses of private applications are recorded from now on (CAT-400).
+    if is_feature_enabled("workspaces_enabled"):
+        from services.compute.deployments import start_use_tracking
+        start_use_tracking()
 
     # Build reconciler: resolves in-flight Container builds server-side.
     # Without it, builds only reconcile when a client polls — a Job that

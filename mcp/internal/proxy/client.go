@@ -64,6 +64,8 @@ type Request struct {
 	Route string
 	Query url.Values
 	JSON  any // marshalled as the request body when non-nil
+
+	origin http.Header // set by Call and CallRaw, see originOf
 }
 
 // Response is the upstream status and raw body.
@@ -186,6 +188,9 @@ func (c *Client) build(ctx context.Context, cred auth.Credential, req Request) (
 	httpReq.Header.Set("User-Agent", c.userAgent)
 	if body != nil {
 		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	for name, values := range req.origin {
+		httpReq.Header[name] = values
 	}
 	cred.Apply(httpReq.Header)
 	observe.InjectTrace(ctx, httpReq.Header) // W3C trace context continues upstream (spec M15)

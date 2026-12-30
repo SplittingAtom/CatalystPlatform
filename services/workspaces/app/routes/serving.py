@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 
 from ..http_client import get_client
+from ..origin import origin_headers
 
 router = APIRouter(prefix="/serving")
 
@@ -42,6 +43,9 @@ async def proxy(request: Request, path: str) -> Response:
         k: v for k, v in request.headers.items()
         if k.lower() not in _SKIP_REQUEST_HEADERS
     }
+
+    for name, value in origin_headers(request).items():
+        headers.setdefault(name.lower(), value)
 
     try:
         upstream = await get_client().request(
