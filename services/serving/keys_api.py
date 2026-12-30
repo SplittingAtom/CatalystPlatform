@@ -43,6 +43,10 @@ class AuthModeChange(BaseModel):
     confirm_public: bool = False
 
 
+_PRIVATE_NOT_PUBLIC = ("This model is private. Change who can use it "
+                       "(PUT .../deployment/access) before making it public.")
+
+
 def _state(request: Request):
     return request.app.state
 
@@ -162,6 +166,8 @@ async def change_auth_mode(
 
     confirmed_by: Optional[str] = None
     if body.auth_mode == "public":
+        if deployment.get("access", "workspace") != "workspace":
+            raise HTTPException(status_code=409, detail=_PRIVATE_NOT_PUBLIC)
         if not state.config.allow_public:
             raise HTTPException(
                 status_code=403,
@@ -184,6 +190,10 @@ async def change_auth_mode(
     updated = state.deployments.update_settings(
         str(deployment["id"]), auth_mode=body.auth_mode,
         public_confirmed_by=confirmed_by)
+    if updated is None:
+        # Made private between the check above and the write: the statement
+        # itself refuses to make a private deployment public.
+        raise HTTPException(status_code=409, detail=_PRIVATE_NOT_PUBLIC)
     publish_serving_event(
         "serving.deployment.auth_mode_changed", str(deployment["id"]),
         {"workspace": workspace, "project": project, "model": slug,

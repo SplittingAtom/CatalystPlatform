@@ -18,6 +18,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from api.middleware.auth import AuthMiddleware
 from api.middleware.timeout import TimeoutMiddleware
+from services.serving.access_api import router as access_router
 from services.serving.authz import ServingAuthz
 from services.serving.config import ServingConfig, config_from_env
 from services.serving.deployments_api import router as deployments_router
@@ -160,6 +161,7 @@ def create_app(config: "ServingConfig | None" = None) -> FastAPI:
     app.include_router(registrations_router)
     app.include_router(deployments_router)
     app.include_router(keys_router)
+    app.include_router(access_router)
     app.include_router(internal_router)
     return app
 
