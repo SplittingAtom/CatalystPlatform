@@ -6,6 +6,8 @@ The user picker resolves Catalyst users (identity source); adding a member
 provisions their shadow forge user on first grant (sync.ensure_user).
 """
 
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -36,8 +38,31 @@ async def _team_id(request: Request, org: str, name: str) -> int | None:
     return None
 
 
+# As services/compute/workspace_membership.py, in either case: anything else
+# would change the path of the admin-token request it is put into.
+_WORKSPACE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+_NO_WORKSPACE = "workspace not found"
+
+
+async def _require_may_see(request: Request, org: str, user: CatalystUser) -> None:
+    """Members and super-admins only (CAT-418). Everybody else gets the answer
+    for a Workspace that does not exist."""
+    missing = HTTPException(status_code=404, detail=_NO_WORKSPACE)
+    if not _WORKSPACE_REF.fullmatch(org):
+        raise missing
+    fj = request.app.state.forgejo
+    if (await fj.is_org_member(org, user.forgejo_username)
+            and await fj.is_account_of(user.forgejo_username, user.email)):
+        return
+    record = await request.app.state.identity.get_user_by_email(user.email)
+    if (record is None or not (record.is_active and record.is_super_admin)
+            or not await fj.org_exists(org)):
+        raise missing
+
+
 @router.get("/workspaces/{org}/members")
 async def list_members(org: str, request: Request, user: CatalystUser = Depends(require_user)):
+    await _require_may_see(request, org, user)
     fj = request.app.state.forgejo
     owners_id = await _team_id(request, org, "Owners")
     owner_logins = {m.get("login") for m in (await fj.team_members(owners_id) if owners_id else [])}
@@ -65,9 +90,15 @@ async def add_member(org: str, payload: MemberAdd, request: Request,
     if record is None:
         raise HTTPException(status_code=404, detail="no such Catalyst user")
     username = await request.app.state.sync.ensure_user(record.email, record.display_name, True)
-    team = await _team_id(request, org, "Owners" if payload.role == "Owner" else "members")
+    name = "Owners" if payload.role == "Owner" else "members"
+    team = await _team_id(request, org, name)
+    if team is None and name == "members":
+        # An organization that was not made through Foundry has none (CAT-418).
+        await request.app.state.sync.create_members_team(org, user.forgejo_username)
+        team = await _team_id(request, org, name)
     if team is None:
-        raise HTTPException(status_code=500, detail="workspace team not found")
+        raise HTTPException(status_code=502, detail=(
+            f"the {name} team of this workspace could not be read or created"))
     resp = await fj.add_team_member(team, username)
     if resp.status_code not in (204, 200):
         raise HTTPException(status_code=502, detail=f"add member failed ({resp.status_code})")

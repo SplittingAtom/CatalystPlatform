@@ -86,14 +86,20 @@ class ForgeSync:
         if created.status_code != 201:
             raise HTTPException(status_code=502,
                                 detail=f"org create failed ({created.status_code})")
-        team = await self._forgejo.sudo("POST", f"/orgs/{org}/teams", creator_username, json={
+        await self.create_members_team(org, creator_username)
+        return {"org": org, "owner": creator_username, "teams": ["Owners", "members"]}
+
+    async def create_members_team(self, org: str, owner_username: str) -> None:
+        """The base ``members`` team, made as an Owner of ``org``. A failure is
+        logged; the caller looks the team up when it needs it (a 422 is also
+        the answer when somebody else has just made it)."""
+        team = await self._forgejo.sudo("POST", f"/orgs/{org}/teams", owner_username, json={
             "name": "members",
             "permission": "write",
             "units": ["repo.code", "repo.releases", "repo.pulls", "repo.actions"],
         })
         if team.status_code != 201:
             logger.warning("members team create for %s -> %s", org, team.status_code)
-        return {"org": org, "owner": creator_username, "teams": ["Owners", "members"]}
 
     # ── credentials ─────────────────────────────────────────────────────
 

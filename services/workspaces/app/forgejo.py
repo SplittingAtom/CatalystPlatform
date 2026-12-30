@@ -106,6 +106,31 @@ class ForgejoClient:
         resp = await self.admin("GET", f"/orgs/{org}/teams")
         return resp.body if resp.status_code == 200 else []
 
+    async def _admin_says_yes(self, path: str, yes: int) -> bool:
+        """``yes`` or 404 to an admin-token read; anything else is no answer."""
+        resp = await self.admin("GET", path)
+        if resp.status_code not in (yes, 404):
+            raise HTTPException(status_code=502, detail=f"forge error {resp.status_code}")
+        return resp.status_code == yes
+
+    async def org_exists(self, org: str) -> bool:
+        return await self._admin_says_yes(f"/orgs/{org}", 200)
+
+    async def is_org_member(self, org: str, username: str) -> bool:
+        """Owners included."""
+        return await self._admin_says_yes(f"/orgs/{org}/members/{username}", 204)
+
+    async def is_account_of(self, username: str, email: str) -> bool:
+        """Is this the active git account of ``email``? Usernames come from the
+        part before the ``@``, so two people can derive the same one.
+        PAIRED with core/compute/forgejo_authz.py ``is_same_person``."""
+        resp = await self.admin("GET", f"/users/{username}")
+        if resp.status_code not in (200, 404):
+            raise HTTPException(status_code=502, detail=f"forge error {resp.status_code}")
+        account = resp.body if resp.status_code == 200 else {}
+        return (str(account.get("email") or "").strip().lower() == email.strip().lower()
+                and bool(account.get("active", True)) and not account.get("prohibit_login"))
+
     async def org_members(self, org: str) -> Any:
         resp = await self.admin("GET", f"/orgs/{org}/members")
         return resp.body if resp.status_code == 200 else []

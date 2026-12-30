@@ -19,10 +19,10 @@ from core.compute.forgejo_authz import forgejo_username_for
 from services.serving import registry_api
 from services.serving.artifacts import ArtifactTooLargeError, stage_upload
 from services.serving.authz import ForgePathError
-from services.serving.deployment_access import require_may_deploy
+from services.serving.deployment_access import manages_all, owner_of, require_may_deploy
 from services.serving.events import publish_serving_event
 from services.serving.orchestrator import QuotaExceededError
-from services.serving.repository import ACCESS_WORKSPACE
+from services.serving.repository import ACCESS_PRIVATE, ACCESS_WORKSPACE
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +167,48 @@ def _start_deploy(state, registration: dict, model: dict, version: dict, user,
     return deployment, history, action, previous
 
 
+def _publish_not_deployed(state, registration: dict, model: Optional[dict], error: str, *,
+                          access: Optional[str], user=None) -> None:
+    """Publish ``serving.deployment.failed`` for a registration that was to
+    deploy and ended before a deploy started (CAT-396). From there on
+    ``run_deploy`` and the deployment status check publish the outcome.
+
+    Visible like the deployment it was for. Without one yet, like the one it
+    would have made: ``access``, where None means not known and so private.
+    When the model's deployment is not the requester's, only the requester is
+    told, and not which deployment it is. Never raises."""
+    requester = str(registration.get("created_by") or "")
+    try:
+        if not registration["deploy"] or model is None:
+            return
+        try:
+            deployment = state.deployments.get_by_model(str(model["id"]))
+        except Exception as e:
+            logger.warning("registration %s: deployment not looked up: %s",
+                           registration["id"], type(e).__name__)
+            deployment, access = None, None
+        if deployment is None:
+            theirs, seen_as = False, {"access": access or ACCESS_PRIVATE, "owner_id": requester}
+        else:
+            theirs = (manages_all(deployment, user) if user is not None
+                      else owner_of(deployment) == requester)
+            seen_as = deployment if theirs else {"access": ACCESS_PRIVATE, "owner_id": requester}
+        data = {"workspace": model["workspace"], "project": model["project"],
+                "model": model["slug"], "registration_id": str(registration["id"]),
+                "action": "promote" if theirs else "deploy", "error": error}
+        if theirs:
+            data["deployment_id"] = str(deployment["id"])
+        if registration.get("version"):
+            data["version"] = registration["version"]
+        publish_serving_event(
+            "serving.deployment.failed", data.get("deployment_id") or str(model["id"]), data,
+            actor_id=requester or "system",
+            actor_name=registration.get("created_by_email") or "", deployment=seen_as)
+    except Exception as e:
+        logger.warning("registration %s: failure not published: %s",
+                       registration.get("id"), type(e).__name__)
+
+
 async def run(state, *, registration: dict, model: dict, user,
               signature: Optional[str], credential: str,
               access: Optional[str] = None, origin: Optional[dict] = None) -> None:
@@ -176,11 +218,21 @@ async def run(state, *, registration: dict, model: dict, user,
 
     def fail(step: str, message: str) -> None:
         try:
-            registrations.finish(registration_id, expect=step, status="failed",
-                                 message=message)
+            if not registrations.finish(registration_id, expect=step, status="failed",
+                                        message=message):
+                return  # refresh() ended it, and published that
         except Exception as e:  # refresh() ends it once the heartbeat is silent
             logger.error("registration %s: could not record failure: %s",
                          registration_id, type(e).__name__)
+            return
+        ended = registration
+        try:  # with the version it got meanwhile
+            ended = registrations.get(registration_id) or registration
+        except Exception as e:
+            logger.warning("registration %s: not read again: %s",
+                           registration_id, type(e).__name__)
+        _publish_not_deployed(state, ended, model, message,
+                              access=access or ACCESS_WORKSPACE, user=user)
 
     beat = asyncio.create_task(_heartbeat(registrations, registration_id))
     try:
@@ -251,6 +303,9 @@ def refresh(state, registration: Optional[dict[str, Any]]) -> Optional[dict[str,
         _reject_interrupted_version(state, registration.get("version_id"))
         logger.warning("registration %s: ended, validation was interrupted",
                        registration_id)
+        # The access asked for was known to the lost process only.
+        _publish_not_deployed(
+            state, registration, _model_of(state, registration), INTERRUPTED, access=None)
     elif registration["status"] == "deploying":
         history_id = registration.get("history_id")
         outcome = registrations.deploy_outcome(str(history_id)) if history_id else None
@@ -269,6 +324,15 @@ def refresh(state, registration: Optional[dict[str, Any]]) -> Optional[dict[str,
     else:
         return registration
     return registrations.get(registration_id)
+
+
+def _model_of(state, registration: dict) -> Optional[dict]:
+    try:
+        return state.registry.get_model_by_id(str(registration["model_id"]))
+    except Exception as e:
+        logger.warning("registration %s: model not looked up: %s",
+                       registration["id"], type(e).__name__)
+        return None
 
 
 def _reject_interrupted_version(state, version_id) -> None:

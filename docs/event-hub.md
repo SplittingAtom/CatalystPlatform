@@ -157,9 +157,14 @@ The Event Hub defines 10 streams, each with its own retention policy.
 
 The table lists the streams this page describes. `STREAM_RETENTION` in `core/event_hub.py` is the full list.
 
-Retention is enforced in two ways:
+Retention is enforced in three ways:
 1. **On publish** -- `XADD` with approximate `MAXLEN` trims the stream when adding new entries.
-2. **Background trimmer** -- A daemon thread runs `XTRIM` on all streams at a configurable interval (default: every 5 minutes).
+2. **Background trimmer, length** -- A daemon thread runs `XTRIM MAXLEN` on all streams at a configurable interval (default: every 5 minutes).
+3. **Background trimmer, age** -- The same thread runs `XTRIM MINID`:
+   - On `events:serving` and `events:compute` always, and to the entry: nothing older than 14 days is left after a pass.
+   - On every other stream only when the feature flag `event_hub_age_trim_enabled` is on **and** the lake drain has finished its first pass (the key `event_log:backfill_complete`). Until then their Max Age is not enforced. The gate keeps history the drain has yet to save. The two Foundry streams are never written to the lake, so it protects nothing there. This trim is approximate: it drops whole nodes of about 100 entries.
+
+The copies of Foundry events in `events:all` are trimmed with `events:all`, not after 14 days.
 
 ---
 
@@ -191,6 +196,8 @@ An event whose Workspace cannot be determined is delivered to super admins only.
 
 **Publishing.** Nobody but the platform and super admins can publish to these streams (they are absent from `STREAM_PUBLISH_ACCESS`), because the Workspace an event claims is what the rule trusts.
 
+**The container of a model.** `compute.runtime.*` events of a model's container always reach its owner and super admins only, also when the deployment is shared: the container's own access tier says nothing about the model, and the compute service does not know the deployment's access. The same holds for a Runtime of an unknown type or tier. Members follow a shared model by its `serving.deployment.*` events.
+
 **The stamp is taken when the event is published.** Making a deployment private later does not hide the events it published while it was shared, and opening it does not reveal the ones it published while private.
 
 #### Model and application events
@@ -199,12 +206,14 @@ An event whose Workspace cannot be determined is delivered to super admins only.
 |-------|--------|------|
 | `serving.deployment.deployed` | `events:serving` | A model deploy or promote finished and serves |
 | `serving.deployment.rolled_back` | `events:serving` | A rollback finished |
-| `serving.deployment.failed` | `events:serving` | A deploy, promote or rollback did not finish (`data.error`, at most 500 characters) |
+| `serving.deployment.failed` | `events:serving` | A deploy, promote or rollback did not finish, or a registration that was to deploy failed before the deploy started: the validation, a missing file, the quota (`data.error`, at most 500 characters) |
 | `serving.deployment.unhealthy` | `events:serving` | A model that was healthy no longer is: its container stopped, failed or is gone (`data.status`, `data.message`). New in CAT-396 |
 | `serving.deployment.status_changed` | `events:serving` | Every status change, the recovery included |
 | `compute.application.deployed` | `events:compute` | A deploy or rollback of an application finished (`data.kind` is `deploy` or `rollback`, with `ref`, `commit_sha`, `deploy_id`), or a new application became ready (`kind` is `provision`). New in CAT-396 |
 | `compute.application.failed` | `events:compute` | A deploy or rollback failed (`data.step`, `data.reason`), or an application never became ready. New in CAT-396 |
 | `compute.application.unhealthy` | `events:compute` | An application that was serving crashed, or restarted three times in 15 minutes (`data.reason`). New in CAT-396 |
+
+A registration that fails before its deploy carries `registration_id`, and `deployment_id` only when the model already has a deployment. It is visible like that deployment, or like the one the request would have made. It reaches only the requester when the deployment is somebody else's, or when the requested access is not known because the service restarted during the validation. A registration with `deploy: false` publishes no failure.
 
 `data` on the model events has `workspace`, `project`, `model` and `deployment_id`; on the application events `runtime_id`, `name`, `project_ref` and `workspace_ref`. Reasons are capped at 500 characters. No event carries log output, environment values, key material or tokens; a key event carries the key's prefix and name only.
 
@@ -368,7 +377,7 @@ A consumer group is the delivery method for a subscriber that must not lose even
 
 The counts are of the stream before any filter. On a Workspace-scoped stream `undelivered` includes other Workspaces' entries, which the group will read and discard.
 
-How `expired.unread` is found: the server keeps, per group, how many entries the group has been given the chance to read (`entries-read`) and, per stream, how many were ever added (`entries-added`). When the group's position has fallen behind the first entry still in the stream, the difference, less what is still there, is what was trimmed unread. The server forgets this at the group's next read, so the Event Hub records it before each read and each status call. Valkey's own `lag` field is used for `undelivered` when it is present. Both fields exist since Redis 7.0; the behaviour was checked on Valkey 7.2 (the version in the cluster) and 8.1. A group is created with `ENTRIESREAD` so that these numbers are valid from its first entry.
+How `expired.unread` is found: the server keeps, per group, how many entries the group has been given the chance to read (`entries-read`) and, per stream, how many were ever added (`entries-added`). When the group's position has fallen behind the first entry still in the stream, the difference, less what is still there, is what was trimmed unread. The server forgets this at the group's next read, so the Event Hub records it before each read and each status call. It remembers what it counted from the group's position, so a loss that grows while the group is away is counted in full and only once. Valkey's own `lag` field is used for `undelivered` when it is present. Both fields exist since Redis 7.0; the behaviour was checked on Valkey 7.2 (the version in the cluster) and 8.1. A group is created with `ENTRIESREAD` so that these numbers are valid from its first entry.
 
 **Keys.** Besides the streams, the Event Hub database holds `eventhub:dlq:{stream}:{group}` (a stream: the dead letters) and `eventhub:groupstats:{stream}:{group}` (a hash: the counters). Both are removed with the subscription.
 
