@@ -1,6 +1,6 @@
 apiVersion: kobe.dev/skill/v1
 name: deploy-to-foundry
-version: 1.0.0
+version: 1.0.1
 summary: "Take a model and a Flask or Django application to a working URL on Foundry: git for files, the Foundry connector's tools for deploying, testing, sharing and rolling back."
 tags:
   - foundry
@@ -20,4 +20,4 @@ capabilities:
       - Flask==3.1.3
       - Django==5.2.20
       - gunicorn==27.0.1
-changelog: First version (CAT-394).
+changelog: A failed first start is fixed by deploying again, without deleting the application (CAT-415).

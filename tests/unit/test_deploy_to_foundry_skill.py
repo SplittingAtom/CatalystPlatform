@@ -148,6 +148,15 @@ def test_every_tool_the_skill_names_exists_in_the_foundry_mcp_server():
             assert task_tools <= named, f"{doc} does not cover {sorted(task_tools - named)}"
 
 
+def test_the_skill_does_not_delete_an_application_to_fix_it():
+    """A failed first start takes a deploy like any other (CAT-415)."""
+    for doc in ("SKILL.md", "references/troubleshooting.md"):
+        text = " ".join((SKILL / doc).read_text(encoding="utf-8").split())
+        assert not re.search(r"delete and create|`delete_deployment` for the failed|create(?:d)? (?:it )?again", text), doc
+    assert "also when the application has never started" in " ".join(
+        (SKILL / "SKILL.md").read_text(encoding="utf-8").split())
+
+
 def go_tool_arguments() -> dict[str, set[str]]:
     """The arguments of each task tool, from the Go structs the server decodes them into."""
     source = "".join((ROOT / "mcp" / "internal" / "foundrytools" / name).read_text(encoding="utf-8")

@@ -38,6 +38,11 @@ def workspace_app_name(slug: str) -> str:
     return f"ws-{slug}"
 
 
+def workspace_deploy_pod_name(slug: str) -> str:
+    """The pod that runs a deploy when the application's own cannot (CAT-415)."""
+    return f"deploy-{slug}"
+
+
 def workspace_ssh_service_name(slug: str) -> str:
     return f"ws-{slug}-ssh"
 

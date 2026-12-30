@@ -1,6 +1,6 @@
 # Application deploys
 
-Deploying a git ref to a running **Application Runtime**, and rolling it back.
+Deploying a git ref to an **Application Runtime**, and rolling it back.
 A deploy runs in the background: the call that starts it returns at once with
 an id, and the status of that id says which step it is on and, when it fails,
 why (CAT-390; spec "Foundry for Kaiju Agents", MCP-1, MCP-4 and MCP-7).
@@ -119,6 +119,34 @@ Limits to know:
   starts.
 - A failed start is reported, not undone. Roll back to restore the previous
   version.
+
+## An application that does not stay up
+
+The first three steps run inside the application's own container. When that
+container does not stay up (a first start that failed, a crash loop, a version
+that never listens on its port) there is nowhere to run them, so compute takes
+the application down (its Deployment goes to 0 replicas) and runs them in a
+*deploy pod*, `deploy-<slug>`, that has the application's image and volume and
+only sleeps (CAT-415). The deploy pod is then deleted and the application
+started as in any deploy. A rollback works the same way.
+
+- The application stays the same Runtime: address, owner, access, volume and
+  the credentials it already holds do not change, and none is minted. The
+  deploy pod gets the admin environment variables (for example a package
+  index), not the owner's credentials, and receives no traffic.
+- If a step fails, the application is started again as it was.
+- "Up" means the container runs and has listened on its port since it started.
+  An application that is up is never taken down for `fetch`, `install` or
+  `checkout`. One that is still starting is.
+- Not possible, and refused with the reason: a stopped application (start it
+  first; a start mints the owner's credentials, a deploy does not), and one
+  whose container has never run, because the project is still being cloned or
+  the image cannot be pulled.
+- If compute is killed while the application is down, it stays down. Deploy
+  again, or stop and start it.
+- `command`, `port` and `health_path` are read from `foundry.yaml` only when
+  the application is created. If one of those is wrong, change it with
+  `PATCH /runtimes/{id}/settings` and start the application.
 
 ## When the compute service restarts mid-deploy
 
