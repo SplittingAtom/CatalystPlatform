@@ -15,7 +15,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from config.settings import get_app_db_uri, is_feature_enabled
-from models.event_subscriptions import GroupAckRequest, PublishRequest, SubscriptionCreate
+from models.event_subscriptions import (
+    FilterTrialRequest, GroupAckRequest, PublishRequest, SubscriptionCreate, TestEventRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +115,86 @@ def event_hub_streams() -> dict[str, Any]:
         streams[stream_key] = entry
 
     return {"streams": streams}
+
+
+# ============================================================================
+# Event catalog and filter trial (CAT-398)
+# ============================================================================
+
+
+@router.get("/catalog")
+def event_catalog(
+    request: Request,
+    stream: Optional[str] = Query(None, description="Only the types of this stream"),
+    event_type: Optional[str] = Query(None, description="One type, with its schema and a sample"),
+    detail: bool = Query(False, description="Schema and sample for every type listed"),
+) -> dict[str, Any]:
+    """Every event type the platform publishes, with a description; with
+    ``event_type`` or ``detail`` also the JSON schema of ``data`` and a sample.
+
+    Documentation, the same for every signed-in caller and never a real event.
+    ``can_read`` says whether the caller may subscribe to the type's stream.
+    """
+    _require_event_hub_enabled()
+
+    from core.event_catalog import EVENT_CATALOG
+    from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
+
+    entries = [e for e in EVENT_CATALOG.values()
+               if stream in (None, e.stream) and event_type in (None, e.event_type)]
+    if event_type and not entries:
+        raise HTTPException(status_code=404, detail="Event type not in the catalog")
+
+    readable = set(filter_accessible_streams(
+        sorted({e.stream for e in entries}), _get_user(request), STREAM_READ_ACCESS))
+    full = detail or event_type is not None
+    return {
+        "event_types": [{**(e.detail() if full else e.summary()), "can_read": e.stream in readable}
+                        for e in entries],
+        "total": len(entries),
+    }
+
+
+# Trials one person may run per minute. Each may read whole streams.
+FILTER_TRIALS_PER_MINUTE = 30
+
+
+@router.post("/filter-trial")
+def filter_trial(body: FilterTrialRequest, request: Request) -> dict[str, Any]:
+    """Which recent events a subscription with these streams, types and
+    filters would have received. Consumes and changes nothing.
+
+    Access is that of a subscription: every stream must be readable, and on a
+    Workspace-scoped stream the answer covers only events the caller may
+    receive, counts included.
+    """
+    _require_event_hub_enabled()
+
+    from core import event_test_delivery
+    from core.event_hub import get_event_hub
+    from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
+
+    user = _get_user(request)
+    denied = set(body.streams) - set(
+        filter_accessible_streams(body.streams, user, STREAM_READ_ACCESS))
+    if denied:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Insufficient permissions for streams: {', '.join(sorted(denied))}",
+        )
+    scope = _reader_scope(request, user, body.streams)
+
+    hub = get_event_hub()
+    if hub is None:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+    if hub.rate_incr(f"eventhub:trialrate:{user.id}", 60) > FILTER_TRIALS_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="Too many trials. Try again in a minute.")
+    try:
+        return event_test_delivery.try_filter(
+            hub, body.streams, body.event_types, body.filters,
+            scope=scope, hours=body.hours, limit=body.limit)
+    except event_test_delivery.HubUnavailable:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
 
 
 # ============================================================================
@@ -396,6 +478,87 @@ def list_subscriptions(request: Request) -> dict[str, Any]:
     }
 
 
+# Test events one person may send per minute. Each may cause one webhook call.
+TEST_EVENTS_PER_MINUTE = 20
+
+
+@router.post("/subscriptions/{subscription_id}/test")
+def test_subscription(
+    subscription_id: UUID, body: TestEventRequest, request: Request,
+) -> dict[str, Any]:
+    """Send the catalog's sample of ``event_type`` to one subscription (CAT-398).
+
+    Only the subscription's owner may, a super admin included: the event
+    starts whatever the owner connected to it. The event has
+    ``metadata.test`` set and is never published to a stream, so nothing else
+    receives it. The subscription's filters are not applied; the answer says
+    whether the sample would have passed them.
+    """
+    _require_event_hub_enabled()
+
+    from core import event_test_delivery
+    from core.event_catalog import EVENT_CATALOG
+    from core.event_filters import matches_subject_filters
+    from core.event_hub import get_event_hub
+    from core.event_publisher import _owner_access_checker
+    from core.event_stream_access import STREAM_READ_ACCESS, filter_accessible_streams
+
+    user = _get_user(request)
+    repo = _get_subscription_repo()
+    sub = repo.get_subscription(subscription_id)
+    if sub is None or sub.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Subscription not found")
+    if not sub.is_active:
+        raise HTTPException(status_code=409, detail="The subscription is not active")
+    if sub.delivery.value == "sse":
+        raise HTTPException(
+            status_code=400,
+            detail="An SSE subscription has no delivery of its own to test. "
+                   "Use a consumer_group or webhook subscription.",
+        )
+
+    entry = EVENT_CATALOG.get(body.event_type)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Event type not in the catalog")
+    stream = event_test_delivery.stream_for(entry, sub)
+    if stream is None or (sub.event_types and entry.event_type not in sub.event_types):
+        raise HTTPException(
+            status_code=400, detail=f"The subscription does not receive {entry.event_type}")
+
+    # The checks of a real delivery, now: stream access, Workspace membership
+    # (503 when it cannot be established) and, for a webhook, the dispatch rule.
+    if not filter_accessible_streams([stream], user, STREAM_READ_ACCESS):
+        raise HTTPException(status_code=403, detail="Insufficient permissions for this stream")
+    _reader_scope(request, user, [stream])
+    if entry.audience == "super_admins" and not user.is_super_admin:
+        raise HTTPException(
+            status_code=400, detail=f"Only super admins receive {entry.event_type}")
+    if sub.delivery.value == "webhook" and not _owner_access_checker(entry.stream)(sub.user_id):
+        raise HTTPException(
+            status_code=403, detail="This webhook does not receive events of this stream")
+
+    hub = get_event_hub()
+    if hub is None:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+    if hub.rate_incr(f"eventhub:testrate:{user.id}", 60) > TEST_EVENTS_PER_MINUTE:
+        raise HTTPException(status_code=429, detail="Too many test events. Try again in a minute.")
+
+    event = event_test_delivery.build_test_event(
+        entry, str(user.id), getattr(user, "email", "") or "")
+    try:
+        entry_id = event_test_delivery.send_test_event(hub, repo, sub, stream, event)
+    except event_test_delivery.HubUnavailable:
+        raise HTTPException(status_code=503, detail="Event Hub unavailable")
+    return {
+        "entry_id": entry_id,
+        "subscription_id": str(sub.id),
+        "delivery": sub.delivery.value,
+        "stream": stream,
+        "passes_filters": matches_subject_filters(sub.filters, event.subject.model_dump()),
+        "event": event.model_dump(mode="json"),
+    }
+
+
 # ============================================================================
 # Consumer Groups
 # ============================================================================
@@ -609,6 +772,7 @@ def ack_group(
     """Acknowledge processed entries in a consumer group (XACK)."""
     _require_event_hub_enabled()
 
+    from core import event_delivery
     from core.event_hub import get_event_hub
 
     _resolve_owned_group(stream_name, group, request)
@@ -617,7 +781,7 @@ def ack_group(
     if hub is None:
         raise HTTPException(status_code=503, detail="Event Hub unavailable")
 
-    acknowledged = hub.ack(stream_name, group, *body.entry_ids)
+    acknowledged = event_delivery.ack(hub, stream_name, group, body.entry_ids)
     return {
         "acknowledged": acknowledged,
         "stream": stream_name,

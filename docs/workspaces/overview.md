@@ -315,6 +315,15 @@ optionally delete instances hibernated beyond M days (off by default).
 Reaped instances are stamped `Auto-hibernated (idle)`. Admin UI on the
 **Instances** page: rules editor, dry-run preview, bulk actions.
 
+A deleted instance keeps its volume for `orphan_retention_hours` (48 by
+default) so that it can be recovered on the Storage page; pinning it there
+keeps it longer. After that the reconciler purges the row, the namespace and
+the volume. Only a deleted instance is purged, one whose deletion failed
+half-way included (`terminated_at` is set when the deletion is requested). An
+instance that is only in `error` keeps its volume until somebody deletes it
+(CAT-416). Starting or stopping an instance after a failed deletion, or its
+coming up again, voids that deletion.
+
 ## Deploy
 
 Sync source to compute5, the build host (`~/catalyst-src`), build and push

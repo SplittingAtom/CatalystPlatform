@@ -19,6 +19,11 @@ Every entry, new or redelivered or dead, passes the same checks before it is
 handed out: the Workspace rule of ``core.event_scope`` with the owner's
 current scope, then the subscription's own filters. What fails them is
 acknowledged on the owner's behalf, so it is neither delivered nor pending.
+
+A test event (CAT-398, ``core/event_test_delivery.py``) comes from a queue of
+the group's own, with an ``entry_id`` that starts with ``test:`` and
+``metadata.test`` set. It is redelivered like any other until acknowledged,
+but is discarded, not dead-lettered, after the last delivery.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ MAX_REDELIVER_AFTER_SECONDS = 86_400
 SCAN_LIMIT = 1000
 _MAX_BATCHES = 25
 _UNDELIVERED_COUNT_CAP = 1000
+TEST_ID_PREFIX = "test:"
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:
@@ -101,6 +107,39 @@ def _deliverable(
     return payload
 
 
+def _read_test_events(
+    hub: Any, stream: str, group: str, consumer: str, *,
+    count: int, idle_ms: int, limit: int,
+) -> list[dict[str, Any]]:
+    """Test events waiting for this group: unacknowledged ones, then new ones.
+
+    The Workspace rule and the filters do not apply. The owner sent these to
+    themselves, and they hold catalog samples, nobody's data.
+    """
+    if not hub.has_test_events(stream, group):
+        return []
+    key = hub.test_event_key(stream, group)
+    deliveries = {row["message_id"]: int(row.get("times_delivered") or 1)
+                  for row in hub.pending_idle(key, group, idle_ms, 100)}
+    hub.remove_test_events(stream, group, [i for i, n in deliveries.items() if n >= limit])
+    again = [i for i, n in deliveries.items() if n < limit][:count]
+    entries = [(i, fields, deliveries[i] + 1)
+               for i, fields in hub.claim(key, group, consumer, idle_ms, again)]
+    if len(entries) < count:
+        entries += [(i, fields, 1) for i, fields in
+                    hub.subscribe(key, group, consumer, count=count - len(entries))]
+    return [{**event_payload(TEST_ID_PREFIX + i, fields),
+             "delivery_count": n, "redelivered": n > 1} for i, fields, n in entries]
+
+
+def ack(hub: Any, stream: str, group: str, entry_ids: list[str]) -> int:
+    """Acknowledge entries, test events among them. Returns how many were pending."""
+    tests = [i.removeprefix(TEST_ID_PREFIX) for i in entry_ids if i.startswith(TEST_ID_PREFIX)]
+    real = [i for i in entry_ids if not i.startswith(TEST_ID_PREFIX)]
+    done = hub.remove_test_events(stream, group, tests) if tests else 0
+    return done + (hub.ack(stream, group, *real) if real else 0)
+
+
 def read_group(
     hub: Any, stream: str, group: str, consumer: str, *,
     count: int, scope: Optional[ReaderScope], subscription: Any,
@@ -115,7 +154,8 @@ def read_group(
     idle_ms = idle_seconds * 1000
     limit = max_deliveries()
 
-    events: list[dict[str, Any]] = []
+    events = _read_test_events(hub, stream, group, consumer,
+                               count=count, idle_ms=idle_ms, limit=limit)
     filtered: list[str] = []
     dead_lettered = 0
     expired = 0
@@ -128,7 +168,7 @@ def read_group(
     pending = hub.pending_idle(stream, group, idle_ms, count + 100)
     deliveries = {row["message_id"]: int(row.get("times_delivered") or 1) for row in pending}
     worn_out = [i for i, n in deliveries.items() if n >= limit]
-    again = [i for i, n in deliveries.items() if n < limit][:count]
+    again = [i for i, n in deliveries.items() if n < limit][:count - len(events)]
 
     if worn_out:
         # Claim first (without raising the counter): of two concurrent
@@ -166,7 +206,7 @@ def read_group(
             payload["redelivered"] = True
             events.append(payload)
 
-    redelivered = len(events)
+    redelivered = sum(1 for e in events if e["redelivered"])
     if expired:
         hub.note_expired_pending(stream, group, expired)
 

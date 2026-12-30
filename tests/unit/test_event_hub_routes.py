@@ -451,6 +451,7 @@ class TestGroupRead:
     def _mock_hub_with_entries(self, entries):
         mock_hub = MagicMock()
         mock_hub.subscribe.return_value = entries
+        mock_hub.has_test_events.return_value = False
         return mock_hub
 
     @patch("core.event_hub.get_event_hub")
