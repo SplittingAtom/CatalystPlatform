@@ -10,7 +10,11 @@ bucket (D12) map to a table by prefix. Two halves:
 
 The ledger is keyed on the object key and etag, so MinIO's at-least-once delivery
 is absorbed. The job lists the prefix rather than trusting the event, so an event
-is only a hint to look now and a lost one costs latency, not data.
+is only a hint to look now.
+
+``landing/`` is a queue (D13): each file then moves to ``processed/`` or ``failed/``
+with its outcome in the object's metadata. ``sweep`` queues whatever is still in
+``landing/``, so a lost event costs latency, not data.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import re
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
 from urllib.parse import unquote_plus
 
@@ -32,8 +37,15 @@ logger = logging.getLogger(__name__)
 FEATURE_FLAG = "dropzone_enabled"
 SOURCE_TYPE = "dropzone"
 LANDING = "landing"
-# The standing job also runs on its own, which picks up missed notifications.
-JOB_CRON = "0 * * * *"
+PROCESSED = "processed"
+FAILED = "failed"
+# The sweep finds missed files. A scheduled job needs a cron, so once a day.
+JOB_CRON = "0 4 * * *"
+SWEEP_MINUTES = 15
+# Younger files are left to their notification.
+SWEEP_GRACE_SECONDS = 60
+# Runs a file may start without finishing (a file can get the worker killed).
+MAX_STARTS = 3
 # Stop starting new files well before the job's timeout: a timed-out run's thread
 # cannot be killed, and it would race the next run.
 MAX_RUN_SECONDS = 1800
@@ -225,6 +237,12 @@ class DropzoneRepository(BaseRepository):
             return bool(cur.fetchone()["waiting"])
 
 
+    def run_is_active(self, job_id: str) -> bool:
+        from core.scheduler_repository import SchedulerRepository
+
+        return SchedulerRepository(self._connection_string).has_active_execution(job_id)
+
+
 def get_dropzone_repository() -> DropzoneRepository:
     from config.settings import get_app_db_uri
 
@@ -252,6 +270,7 @@ def _publish_failure(
 class CreatedObject:
     key: str
     etag: str
+    announce: bool = True  # publish a failed event if the key maps to nothing
 
 
 def parse_notification(payload: Any, bucket: str) -> list[CreatedObject]:
@@ -287,10 +306,15 @@ def parse_notification(payload: Any, bucket: str) -> list[CreatedObject]:
 def plan_notification(
     objects: list[CreatedObject],
     *,
+    absorb: bool = True,
     repo: Optional[DropzoneRepository] = None,
     catalog: Any = None,
 ) -> dict[str, Any]:
-    """Map each object and enqueue one run per table that has something new."""
+    """Map each object and enqueue one run per table that has something new.
+
+    ``absorb=False`` (the sweep) also queues files whose content is already
+    loaded: they are still in landing/ and have to be moved out.
+    """
     from core.scheduler.tasks import queue_job
 
     result: dict[str, Any] = {
@@ -315,17 +339,21 @@ def plan_notification(
                 raise UnknownPrefixError(checked[target])
         except UnknownPrefixError as exc:
             reason = str(exc)
-            logger.warning("Drop-zone object %r left in place: %s", obj.key, reason)
-            _publish_failure(
-                ".".join(obj.key.split("/")[1:4])[:255] or "unknown", obj.key, reason
-            )
+            if obj.announce:
+                logger.warning("Drop-zone object %r left in place: %s", obj.key, reason)
+                _publish_failure(
+                    ".".join(obj.key.split("/")[1:4])[:255] or "unknown", obj.key, reason
+                )
             result["rejected"].append({"key": obj.key, "reason": reason})
             continue
 
         repo = repo or get_dropzone_repository()
         job = fresh.get(target) or repo.ensure_job(target)
         entry = job.ledger.get(obj.key)
-        if entry and entry["status"] == "processed" and entry["etag"] == obj.etag:
+        if (
+            absorb and entry
+            and entry["status"] == "processed" and entry["etag"] == obj.etag
+        ):
             result["duplicates"] += 1
         else:
             fresh[target] = job
@@ -333,7 +361,7 @@ def plan_notification(
     for target, job in fresh.items():
         if job.status != "enabled":
             result["paused"].append(target.identifier)
-        elif repo.run_is_waiting(job.id):
+        elif repo.run_is_waiting(job.id) or (not absorb and repo.run_is_active(job.id)):
             result["waiting"].append(target.identifier)
         else:
             queue_job(job.id, trigger_type="api")
@@ -399,8 +427,14 @@ class DropzoneStore:
         return cls(client, bucket)
 
     def list(self, target: Target) -> Iterator[LandingObject]:
+        return self._list(Prefix=target.prefix, Delimiter="/")
+
+    def list_landing(self) -> Iterator[LandingObject]:
+        return self._list(Prefix=f"{LANDING}/")
+
+    def _list(self, **where: str) -> Iterator[LandingObject]:
         pages = self.client.get_paginator("list_objects_v2").paginate(
-            Bucket=self.bucket, Prefix=target.prefix, Delimiter="/"
+            Bucket=self.bucket, **where
         )
         for page in pages:
             for item in page.get("Contents", []):
@@ -449,6 +483,50 @@ class DropzoneStore:
         finally:
             body.close()
 
+    def finish(self, obj: LandingObject, entry: dict) -> None:
+        """Move the object out of landing/, with its outcome in its metadata."""
+        from boto3.s3.transfer import TransferConfig
+        from botocore.exceptions import ClientError
+
+        folder = PROCESSED if entry["status"] == "processed" else FAILED
+        source = {"Bucket": self.bucket, "Key": obj.key}
+        try:
+            head = self.client.head_object(**source, IfMatch=obj.etag)
+            metadata = {
+                k: v for k, v in head.get("Metadata", {}).items()
+                if not k.lower().startswith("catalyst-")
+            }
+            for name in ("rows", "snapshot", "reason"):
+                if entry.get(name) is not None:
+                    metadata[f"catalyst-{name}"] = _header_text(entry[name])
+            # Copies inside the server. Files over 5 GB, which can only be here to
+            # be refused, need a multipart copy; copy() does that by itself.
+            self.client.copy(
+                source,
+                self.bucket,
+                folder + obj.key.removeprefix(LANDING),
+                ExtraArgs={
+                    "MetadataDirective": "REPLACE",
+                    "Metadata": metadata,
+                    "ContentType": head.get("ContentType") or "binary/octet-stream",
+                    "CopySourceIfMatch": obj.etag,
+                },
+                Config=TransferConfig(multipart_threshold=4 * 1024**3),
+            )
+            # Do not delete a new file that took the name during the copy.
+            self.client.head_object(**source, IfMatch=obj.etag)
+        except ClientError as exc:
+            if exc.response["ResponseMetadata"]["HTTPStatusCode"] in (404, 412):
+                raise ObjectGoneError(obj.key) from exc
+            raise
+        self.client.delete_object(**source)
+
+
+def _header_text(value: Any) -> str:
+    """Object metadata travels in HTTP headers: one line of ASCII, 2 KB in all."""
+    text = " ".join(str(value).split())
+    return text.encode("ascii", "replace").decode()[:500]
+
 
 # --------------------------------------------------------------------------
 # The standing job (worker side)
@@ -463,10 +541,21 @@ def is_settled(entry: Optional[dict], obj: LandingObject) -> bool:
     """
     if not entry or entry.get("etag") != obj.etag:
         return False
-    return (
-        entry.get("status") == "processed"
-        or entry.get("last_modified") == obj.last_modified
+    return entry.get("status") == "processed" or (
+        entry.get("status") == "failed"
+        and entry.get("last_modified") == obj.last_modified
     )
+
+
+def _starts(entry: Optional[dict], obj: LandingObject) -> int:
+    """How many runs in a row started this object and never came back."""
+    same = (
+        entry
+        and entry.get("status") == "loading"
+        and entry.get("etag") == obj.etag
+        and entry.get("last_modified") == obj.last_modified
+    )
+    return entry.get("starts", 0) if same else 0
 
 
 def _decode(spool: Any, filename: str, rule: Rule, collector: Any) -> pa.Table:
@@ -544,7 +633,7 @@ def _ingest_object(
 
 def _record_outcome(
     conn_string: str, job_id: str, obj: LandingObject, outcome: dict, present: set[str]
-) -> None:
+) -> dict:
     """Write one object's outcome to the ledger, straight after its commit."""
     from core.scheduler.incremental import cas_update_job_state, read_job_state
 
@@ -568,7 +657,7 @@ def _record_outcome(
         if cas_update_job_state(
             conn_string, job_id, {**state, "processed": ledger}, version
         ):
-            return
+            return entry
     raise RuntimeError(f"Could not record the outcome of {obj.key} in the ledger")
 
 
@@ -581,8 +670,8 @@ def run_dropzone_job(
 ) -> dict[str, Any]:
     """Commit every unseen object under the job's prefix, oldest first.
 
-    One bad file does not stop the others. A file that can never load is recorded
-    as failed; any other error leaves the file for the retry and fails the run.
+    One bad file does not stop the others. A file that can never load goes to
+    failed/; any other error leaves the file for the retry and fails the run.
     """
     from config.settings import get_app_db_uri, is_feature_enabled
     from core.scheduler.incremental import read_job_state
@@ -618,10 +707,7 @@ def run_dropzone_job(
     while True:
         listed = list(store.list(target))
         ledger = read_job_state(conn_string, job_id)[0].get("processed", {})
-        todo = [
-            o for o in listed
-            if o not in attempted and not is_settled(ledger.get(o.key), o)
-        ]
+        todo = [o for o in listed if o not in attempted]
         if not todo:
             break
         present = {o.key for o in listed}
@@ -631,7 +717,21 @@ def run_dropzone_job(
                 output["continues"] = True
                 break
             attempted.add(obj)
+            entry = ledger.get(obj.key)
+            if is_settled(entry, obj):
+                # Loaded or refused before, but not moved: the worker stopped in
+                # between, or the same content was dropped again.
+                _finish(store, obj, entry, errors)
+                continue
+            starts = _starts(entry, obj) + 1
             try:
+                if starts > MAX_STARTS:
+                    raise ObjectRejectedError(
+                        f"The worker stopped {MAX_STARTS} times while loading this file"
+                    )
+                _record_outcome(
+                    conn_string, job_id, obj, {"status": "loading", "starts": starts}, present
+                )
                 written = _ingest_object(store, catalog, target, obj, rule, job_id)
             except ObjectGoneError:
                 continue
@@ -644,6 +744,9 @@ def run_dropzone_job(
                 if not isinstance(exc, ObjectRejectedError):
                     logger.exception("Drop-zone object %r: will retry", obj.key)
                     errors.append(f"{obj.key}: {reason}")
+                    _record_outcome(
+                        conn_string, job_id, obj, {"status": "retry"}, present
+                    )
                     continue
                 logger.warning("Drop-zone object %r refused: %s", obj.key, reason)
                 output["failed_files"].append({"path": obj.key, "reason": reason})
@@ -651,8 +754,11 @@ def run_dropzone_job(
             else:
                 output["files"].append({"path": obj.key, "rows": written.rows})
                 output["rows_ingested"] += written.rows
-                outcome = {"status": "processed", "rows": written.rows}
-            _record_outcome(conn_string, job_id, obj, outcome, present)
+                outcome = {
+                    "status": "processed", "rows": written.rows, "snapshot": written.snapshot_id
+                }
+            entry = _record_outcome(conn_string, job_id, obj, outcome, present)
+            _finish(store, obj, entry, errors)
         if output.get("continues"):
             break
 
@@ -660,6 +766,56 @@ def run_dropzone_job(
         from core.scheduler.executors import JobExecutionError
 
         raise JobExecutionError(
-            f"{len(errors)} file(s) not loaded, will retry: " + "; ".join(errors[:5])
+            f"{len(errors)} file(s) not finished, will retry: " + "; ".join(errors[:5])
         )
     return output
+
+
+def _finish(store: DropzoneStore, obj: LandingObject, entry: dict, errors: list[str]) -> None:
+    """Move a settled object; a failed move is retried without loading again."""
+    try:
+        store.finish(obj, entry)
+    except ObjectGoneError:
+        pass
+    except Exception as exc:
+        logger.exception("Drop-zone object %r could not be moved", obj.key)
+        errors.append(f"{obj.key}: not moved out of {LANDING}/: {str(exc)[:300]}")
+
+
+# --------------------------------------------------------------------------
+# Sweep
+# --------------------------------------------------------------------------
+
+
+def sweep(
+    *,
+    store: Optional[DropzoneStore] = None,
+    catalog: Any = None,
+    repo: Optional[DropzoneRepository] = None,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """Queue every table that still has files in landing/ (runs in the worker).
+
+    Files that map to nothing stay there. Each is announced by the one sweep that
+    first sees it, not every 15 minutes for as long as it lies there.
+    """
+    from config.settings import is_feature_enabled
+
+    if not is_feature_enabled(FEATURE_FLAG):
+        return {"skipped": True}
+    store = store or DropzoneStore.from_settings()
+    now = now or datetime.now(timezone.utc)
+    missed = []
+    for obj in store.list_landing():
+        age = (now - datetime.fromisoformat(obj.last_modified)).total_seconds()
+        if age >= SWEEP_GRACE_SECONDS:
+            first_seen = age < SWEEP_GRACE_SECONDS + SWEEP_MINUTES * 60
+            missed.append(CreatedObject(obj.key, obj.etag, announce=first_seen))
+    if not missed:
+        return {}
+    result = plan_notification(missed, absorb=False, repo=repo, catalog=catalog)
+    logger.info(
+        "Drop-zone sweep: %d file(s) in %s/, queued %s, %d without a table",
+        len(missed), LANDING, result["queued"], len(result["rejected"]),
+    )
+    return result

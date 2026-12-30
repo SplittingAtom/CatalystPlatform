@@ -88,7 +88,7 @@ def event(key=KEY, etag="e1", bucket="catalyst-landing", name="s3:ObjectCreated:
 class FakeRepo:
     def __init__(self, ledger=None, status="enabled", waiting=False):
         self.job = dz.StandingJob(JOB, status, ledger or {})
-        self.waiting = waiting
+        self.waiting, self.active = waiting, False
         self.ensured = []
 
     def ensure_job(self, target):
@@ -98,8 +98,8 @@ class FakeRepo:
     def run_is_waiting(self, job_id):
         return self.waiting
 
-    def get_rule(self, target):
-        return dz.Rule()
+    def run_is_active(self, job_id):
+        return self.active
 
 
 @pytest.fixture
@@ -232,7 +232,8 @@ class FakeS3:
 
     def __init__(self, **objects):
         self.objects = objects
-        self.on_get = lambda key: None
+        self.on_get = self.on_copy = lambda key: None
+        self.receipts = {}
 
     def put(self, name, body, etag=None, modified=1):
         self.objects[TARGET.prefix + name] = (body, etag or f"{hash(body)}", modified)
@@ -240,7 +241,7 @@ class FakeS3:
     def get_paginator(self, _):
         import datetime as dt
 
-        def paginate(Bucket, Prefix, Delimiter):
+        def paginate(Bucket, Prefix, Delimiter=None):
             yield {"Contents": [
                 {"Key": k, "ETag": f'"{e}"', "Size": len(b), "LastModified": dt.datetime(2027, 1, 1, 0, 0, m)}
                 for k, (b, e, m) in self.objects.items() if k.startswith(Prefix)]}
@@ -249,11 +250,31 @@ class FakeS3:
 
     def get_object(self, Bucket, Key, IfMatch):
         self.on_get(Key)
-        body, etag, _ = self.objects.get(Key, (b"", None, 0))
-        if etag != IfMatch:
-            raise ClientError({"Error": {}, "ResponseMetadata": {"HTTPStatusCode": 412 if etag else 404}}, "Get")
-        raw = io.BytesIO(body)
+        raw = io.BytesIO(self._match(Key, IfMatch))
         return {"Body": SimpleNamespace(iter_chunks=lambda n: iter(lambda: raw.read(n), b""), close=raw.close)}
+
+
+    def _match(self, key, etag):
+        body, current, _ = self.objects.get(key, (b"", None, 0))
+        if current != etag:
+            raise ClientError({"Error": {}, "ResponseMetadata": {"HTTPStatusCode": 412 if current else 404}}, "Get")
+        return body
+
+    def head_object(self, Bucket, Key, IfMatch):
+        self._match(Key, IfMatch)
+        return {"ContentType": "text/csv", "Metadata": {"source": "till-4", "catalyst-reason": "old"}}
+
+    def copy(self, source, bucket, key, ExtraArgs, Config):
+        self.on_copy(key)
+        assert ExtraArgs["MetadataDirective"] == "REPLACE" and ExtraArgs["ContentType"] == "text/csv"
+        self.objects[key] = (self._match(source["Key"], ExtraArgs["CopySourceIfMatch"]), "copy", 50)
+        self.receipts[key] = ExtraArgs["Metadata"]
+
+    def delete_object(self, Bucket, Key):
+        del self.objects[Key]
+
+    def names(self, folder):
+        return sorted(k.rsplit("/", 1)[1] for k in self.objects if k.startswith(folder + "/"))
 
 
 @pytest.fixture
@@ -264,7 +285,7 @@ def run(monkeypatch, failures, queued):
         if run.write_error:
             raise run.write_error
         writes.append((table, mode, df.to_pydict()))
-        return ingestion.WriteResult(rows=df.num_rows, mode=mode)
+        return ingestion.WriteResult(rows=df.num_rows, mode=mode, snapshot_id=77)
 
     def cas(_, __, new, version):
         if version != state["version"]:
@@ -285,7 +306,7 @@ def run(monkeypatch, failures, queued):
                                    catalog=live_catalog(), repo=repo)
 
     run.flag, run.write_error, run.job = True, None, job
-    run.s3, run.writes, run.rule = s3, writes, rule
+    run.s3, run.writes, run.rule, run.state = s3, writes, rule, state
     run.ledger = lambda: state["state"].get("processed", {})
     return run
 
@@ -380,7 +401,10 @@ def test_other_errors_fail_the_run_and_retry(run, failures):
     run.write_error = OSError("storage is away")
     with pytest.raises(JobExecutionError, match="storage is away"):
         run()
-    assert run.ledger() == {} and len(failures) == 1
+    assert len(failures) == 1 and run.s3.names("landing") == ["a.csv"]
+    for _ in range(dz.MAX_STARTS + 1):  # an outage is not the file's fault
+        with pytest.raises(JobExecutionError):
+            run()
     run.write_error = None
     assert run()["rows_ingested"] == 1
 
@@ -405,10 +429,153 @@ def test_ledger_keeps_everything_present_and_bounds_the_rest(run, monkeypatch):
         run.s3.put(f"{n}.csv", f"x\n{ord(n)}\n".encode())
     run()
     assert len(run.ledger()) == 3
-    run.s3.objects.clear()
     run.s3.put("d.csv", b"x\n9\n")
     run()
-    assert sorted(run.ledger()) == [TARGET.prefix + "c.csv", TARGET.prefix + "d.csv"]
+    assert TARGET.prefix + "d.csv" in run.ledger() and len(run.ledger()) == 2
+
+
+# ---- moves and receipts -----------------------------------------------------
+
+
+def test_landing_empties_into_processed_and_failed_with_receipts(run):
+    run.s3.put("good.csv", b"x\n1\n2\n")
+    run.s3.put("bad.parquet", b"PAR1 n\xc3\xb6")
+    run()
+    assert run.s3.names("landing") == []
+    good, bad = "processed/sales/raw/orders/good.csv", "failed/sales/raw/orders/bad.parquet"
+    # the sender's own metadata stays, an old receipt does not
+    assert run.s3.receipts[good] == {"source": "till-4", "catalyst-rows": "2", "catalyst-snapshot": "77"}
+    assert run.s3.receipts[bad]["catalyst-reason"].startswith("Cannot read the file")
+    assert all(v.isascii() and "\n" not in v for v in run.s3.receipts[bad].values())
+
+
+def test_retry_by_moving_back_from_failed(run):
+    run.write_error = ingestion.SchemaDriftError("drift", [], [], [])
+    run.s3.put("a.csv", b"x\n1\n", etag="e")
+    run()
+    assert run.s3.names("failed") == ["a.csv"]
+    run.write_error = None
+    run.s3.put("a.csv", b"x\n1\n", etag="e", modified=40)
+    assert run()["rows_ingested"] == 1
+    assert run.s3.names("processed") == ["a.csv"]
+
+
+def test_failed_move_is_retried_without_loading_again(run):
+    run.s3.put("a.csv", b"x\n1\n")
+
+    def down(key):
+        raise OSError("storage is away")
+
+    run.s3.on_copy = down
+    with pytest.raises(JobExecutionError, match="not moved"):
+        run()
+    run.s3.on_copy = lambda key: None
+    run()
+    assert len(run.writes) == 1 and run.s3.names("processed") == ["a.csv"]
+    assert run.s3.receipts["processed/sales/raw/orders/a.csv"]["catalyst-rows"] == "1"
+
+
+@pytest.mark.parametrize("when", ["before the copy", "after the copy"])
+def test_new_file_under_the_same_name_is_not_deleted(run, when):
+    run.s3.put("a.csv", b"x\n1\n", etag="e1")
+
+    def replace(key):
+        run.s3.on_copy = lambda key: None
+        run.s3.put("a.csv", b"x\n2\n", etag="e2", modified=9)
+
+    if when == "after the copy":
+        real = run.s3.copy
+
+        def copy(*args, **kwargs):
+            run.s3.copy = real
+            real(*args, **kwargs)
+            run.s3.put("a.csv", b"x\n2\n", etag="e2", modified=9)
+        run.s3.copy = copy
+    else:
+        run.s3.on_copy = replace
+    run()
+    assert [w[2]["x"] for w in run.writes] == [[1], [2]]
+    assert run.s3.names("landing") == []
+
+
+def test_file_that_kills_the_worker_is_given_up_on(run, monkeypatch):
+    class Killed(BaseException):
+        pass
+
+    def die(*args, **kwargs):
+        raise Killed
+
+    run.s3.put("huge.csv", b"x\n1\n", modified=1)
+    run.s3.put("next.csv", b"x\n2\n", modified=2)
+    with monkeypatch.context() as m:
+        m.setattr(ingestion, "write_dataframe", die)
+        for _ in range(dz.MAX_STARTS):
+            with pytest.raises(Killed):
+                run()
+    output = run()
+    assert "stopped 3 times" in output["failed_files"][0]["reason"]
+    assert run.s3.names("failed") == ["huge.csv"] and run.s3.names("processed") == ["next.csv"]
+
+
+# ---- sweep ------------------------------------------------------------------
+
+
+def _sweep(run, repo, minutes):
+    import datetime as dt
+
+    now = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(minutes=minutes)
+    return dz.sweep(store=dz.DropzoneStore(run.s3, "b"), catalog=live_catalog(), repo=repo, now=now)
+
+
+@pytest.fixture
+def aware(monkeypatch):
+    """The fake listing uses naive times; real S3 ones carry a timezone."""
+    real = dz.DropzoneStore._list
+
+    def listed(self, **where):
+        for o in real(self, **where):
+            yield dz.LandingObject(o.key, o.etag, o.size, o.last_modified + "+00:00")
+    monkeypatch.setattr(dz.DropzoneStore, "_list", listed)
+
+
+def test_sweep_queues_missed_files_even_with_loaded_content(run, aware, queued):
+    run.s3.put("a.csv", b"x\n1\n", etag="e1")
+    repo = FakeRepo({KEY: {"etag": "e1", "status": "processed"}})
+    assert _sweep(run, repo, 0.5) == {}  # the notification gets a chance first
+    assert _sweep(run, repo, 5)["queued"] == ["sales.raw.orders"]
+    assert queued == [JOB]
+    repo.active = True
+    assert _sweep(run, repo, 5)["queued"] == []
+
+
+def test_sweep_announces_a_stray_file_once(run, aware, failures, queued):
+    run.s3.objects["landing/stray.csv"] = (b"x", "e", 0)
+    for minutes in (5, 5 + dz.SWEEP_MINUTES, 5 + 2 * dz.SWEEP_MINUTES):
+        assert _sweep(run, FakeRepo(), minutes)["rejected"]
+    assert len(failures) == 1 and queued == []
+    assert "landing/stray.csv" in run.s3.objects
+
+
+def test_sweep_does_nothing_with_the_flag_off(run):
+    run.flag = False
+    assert dz.sweep(store=None) == {"skipped": True}
+
+
+def test_cron_scheduler_sweeps_and_survives_a_failure(monkeypatch):
+    import core.scheduler.cron_scheduler as cron
+
+    calls = MagicMock(side_effect=[None, RuntimeError("no bucket")])
+    monkeypatch.setattr(dz, "sweep", calls)
+    monkeypatch.setattr(cron, "get_app_db_uri", lambda: "postgresql://x")
+    scheduler = cron.CronScheduler(check_interval=300)
+    scheduler.start()
+    try:
+        assert scheduler._scheduler.get_job(scheduler.DROPZONE_SWEEP_JOB_ID)
+    finally:
+        scheduler.stop()
+    scheduler._sweep_dropzone()
+    scheduler._sweep_dropzone()
+    assert calls.call_count == 2
 
 
 def test_flag_off_skips_the_run(run):

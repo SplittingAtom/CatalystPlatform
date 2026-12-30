@@ -29,6 +29,7 @@ class CronScheduler:
     CLEANUP_JOB_ID = "cleanup_old_messages"
     STALE_WORKER_JOB_ID = "cleanup_stale_workers"
     RECOVER_STUCK_JOB_ID = "recover_stuck"
+    DROPZONE_SWEEP_JOB_ID = "dropzone_sweep"
 
     def __init__(self, check_interval: int = 60):
         """Initialize the cron scheduler.
@@ -82,6 +83,17 @@ class CronScheduler:
                 IntervalTrigger(minutes=15),
                 id=self.RECOVER_STUCK_JOB_ID,
                 name="Recover stuck executions and messages",
+                replace_existing=True,
+            )
+
+            # Queue drop-zone files whose notification was lost
+            from core.ingestion_dropzone import SWEEP_MINUTES
+
+            self._scheduler.add_job(
+                self._sweep_dropzone,
+                IntervalTrigger(minutes=SWEEP_MINUTES),
+                id=self.DROPZONE_SWEEP_JOB_ID,
+                name="Sweep the S3 drop-zone",
                 replace_existing=True,
             )
 
@@ -231,6 +243,16 @@ class CronScheduler:
                 logger.info(f"Marked {count} stale workers as unhealthy")
         except Exception as e:
             logger.warning(f"Error cleaning up stale workers: {e}")
+
+    def _sweep_dropzone(self) -> None:
+        """Queue files still in landing/ (no-op while dropzone_enabled is off)."""
+        try:
+            from core.ingestion_dropzone import sweep
+
+            if get_app_db_uri():
+                sweep()
+        except Exception as e:
+            logger.warning(f"Error sweeping the drop-zone: {e}")
 
     def _recover_stuck(self) -> None:
         """Recover stuck executions and queue messages."""

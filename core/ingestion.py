@@ -92,6 +92,7 @@ class WriteResult:
     rows_inserted: Optional[int] = None
     rejected_rows: Optional[int] = None
     rejects_persist_failed: bool = False
+    snapshot_id: Optional[int] = None
 
 
 def normalize_column_name(name: str) -> str:
@@ -715,7 +716,18 @@ def write_dataframe(
         rows_inserted=rows_inserted,
         rejected_rows=rejected_count,
         rejects_persist_failed=rejects_persist_failed,
+        snapshot_id=_current_snapshot_id(table),
     )
+
+
+def _current_snapshot_id(table: Any) -> Optional[int]:
+    """The table's snapshot after this write; never fails a committed write."""
+    try:
+        snapshot = table.current_snapshot()
+        return snapshot.snapshot_id if snapshot else None
+    except Exception as exc:
+        logger.warning("Could not read the snapshot id: %s", exc)
+        return None
 
 
 def replace_dataframe(
