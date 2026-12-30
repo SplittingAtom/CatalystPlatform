@@ -232,7 +232,8 @@ class TestRoutesSeam:
                            effective_permissions=PermissionMatrix({}), is_service_account=False)
         payload = ChangePasswordRequest(current_password="old-password-123",
                                         new_password="new-password-4567")
-        assert (await auth_routes.change_own_password(payload, user)) == {"success": True}
+        assert (await auth_routes.change_own_password(payload, _request({}), user)) == {
+            "success": True, "keys_revoked": 0}
         assert fake.accounts[account.external_id].password == "new-password-4567"
 
     async def test_change_password_wrong_current_is_401(self, fake, routes_env):
@@ -245,7 +246,7 @@ class TestRoutesSeam:
         payload = ChangePasswordRequest(current_password="wrong-password-12",
                                         new_password="new-password-4567")
         with pytest.raises(HTTPException) as exc:
-            await auth_routes.change_own_password(payload, user)
+            await auth_routes.change_own_password(payload, _request({}), user)
         assert exc.value.status_code == 401
 
     async def test_health_and_status_use_provider(self, fake, routes_env):

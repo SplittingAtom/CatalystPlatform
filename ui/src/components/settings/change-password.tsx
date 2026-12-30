@@ -55,7 +55,7 @@ export function ChangePasswordCard() {
       setError(result.error);
       return;
     }
-    setSuccess("Password updated. You can continue using your current session.");
+    setSuccess("Password updated. Your API keys were revoked and connected applications disconnected. You can continue using your current session.");
     reset();
   };
 
@@ -68,7 +68,8 @@ export function ChangePasswordCard() {
         </CardTitle>
         <CardDescription>
           Change your account password. You&apos;ll need to enter your current
-          password to confirm.
+          password to confirm. This revokes your API keys and disconnects
+          connected applications.
         </CardDescription>
       </CardHeader>
       <CardContent>

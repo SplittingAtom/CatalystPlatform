@@ -730,6 +730,7 @@ async def logout(
 @router.post("/change-password")
 async def change_own_password(
     payload: ChangePasswordRequest,
+    request: Request,
     user: CurrentUser = Depends(get_current_user),
 ):
     """Change the caller's own password.
@@ -737,6 +738,9 @@ async def change_own_password(
     Requires the current password to be submitted alongside the new one —
     the provider's admin API doesn't re-verify, so we do it here by
     checking the supplied current password before delegating the update.
+
+    Revokes the caller's API keys (application keys excepted) and ends their
+    connected applications.
     """
     if not user.supabase_id:
         raise HTTPException(
@@ -763,27 +767,50 @@ async def change_own_password(
         raise HTTPException(
             status_code=502, detail=f"Identity provider rejected password: {result.error}"
         )
-    await _end_mcp_connections(user.id, actor_id=user.id)
+    keys_revoked = await end_access_after_password_change(user.id, actor_id=user.id, request=request)
 
-    return {"success": True}
+    return {"success": True, "keys_revoked": keys_revoked}
 
 
-async def _end_mcp_connections(user_id, *, actor_id=None) -> int:
-    """A password change ends the person's MCP connections (MCP sign-in spec
-    4.5). The password is already changed when this runs, so a failure is
-    reported as such instead of being swallowed."""
+async def end_access_after_password_change(user_id, *, actor_id=None, request: Optional[Request] = None) -> int:
+    """Revoke the person's API keys (CAT-364) and end their MCP connections (MCP
+    sign-in spec 4.5) after a password change or reset; returns how many keys.
+
+    The password is already changed when this runs, so a failure is reported
+    instead of being swallowed, and one failing does not skip the other."""
     import asyncio
 
     from core.oauth.hooks import end_connections_after_password_change
 
+    def revoke_keys() -> int:
+        conn_string = get_app_db_uri()
+        if not conn_string:
+            return 0   # no application database: no key can exist
+        from core.user_api_keys_repository import UserApiKeysRepository
+
+        return UserApiKeysRepository(conn_string).revoke_all_user_keys(
+            user_id=user_id, reason="password_change",
+            ip_address=request.client.host if request and request.client else None,
+            user_agent=request.headers.get("User-Agent") if request else None,
+            changed_by=actor_id if actor_id and actor_id != user_id else None)
+
+    keys_revoked, failed = 0, []
     try:
-        return await asyncio.to_thread(end_connections_after_password_change, user_id, actor_id=actor_id)
+        keys_revoked = await asyncio.to_thread(revoke_keys)
+    except Exception as exc:
+        logger.error("password changed, but API keys could not be revoked: %s", type(exc).__name__)
+        failed.append(("keys_not_revoked", "API keys could not be revoked. Revoke them under Settings, API keys."))
+    try:
+        await asyncio.to_thread(end_connections_after_password_change, user_id, actor_id=actor_id)
     except Exception as exc:
         logger.error("password changed, but MCP connections could not be ended: %s", type(exc).__name__)
+        failed.append(("connections_not_ended", "Connected applications could not be disconnected. "
+                                                "Disconnect them under Settings, Connected applications."))
+    if failed:
         raise HTTPException(status_code=500, detail={
-            "code": "connections_not_ended",
-            "message": "The password was changed, but connected applications could not be disconnected. "
-                       "Disconnect them under Settings, Connected applications."})
+            "code": failed[0][0],
+            "message": "The password was changed, but: " + " ".join(message for _, message in failed)})
+    return keys_revoked
 
 
 class PasswordChangedWebhookRequest(BaseModel):

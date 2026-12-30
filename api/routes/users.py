@@ -4,7 +4,7 @@ import logging
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from api.middleware.permissions import require_auth, require_contributor
 from config.settings import get_app_db_uri
@@ -238,14 +238,14 @@ def _deactivation_failed(user_id: UUID, exc: Exception) -> HTTPException:
 async def admin_set_user_password(
     user_id: UUID,
     payload: SetPasswordRequest,
+    request: Request,
     current_user: CurrentUser = Depends(require_contributor("user_management")),
 ):
     """Reset a user's password (admin).
 
     Proxies to the Supabase GoTrue admin API so the user can immediately
-    log in with the new password. Triggers the existing
-    ``auth/webhook/password-changed`` flow in GoTrue which revokes the
-    user's API keys.
+    log in with the new password. Revokes the user's API keys (application
+    keys excepted) and ends their connected applications.
     """
     from core.supabase_client import get_supabase_client
 
@@ -328,18 +328,20 @@ async def admin_set_user_password(
         if not ok:
             raise HTTPException(status_code=502, detail=f"Supabase rejected password: {err}")
 
-    # A reset ends the person's MCP connections (MCP sign-in spec 4.5).
-    from api.routes.auth import _end_mcp_connections
-
-    await _end_mcp_connections(target.id, actor_id=current_user.id)
-
     # Audit the reset; core.auth_events publishes user.password_reset from it.
     try:
         auth_repo.log_password_reset(target.id, target.email, actor_id=current_user.id)
     except Exception as e:
         logger.warning("Failed to audit password reset for %s: %s", target.id, type(e).__name__)
 
-    return {"success": True, "created_auth_user": created_auth_user}
+    # A reset ends what was allowed under the old password: the person's API
+    # keys and MCP connections. Last, because it raises when it cannot.
+    from api.routes.auth import end_access_after_password_change
+
+    keys_revoked = await end_access_after_password_change(
+        target.id, actor_id=current_user.id, request=request)
+
+    return {"success": True, "created_auth_user": created_auth_user, "keys_revoked": keys_revoked}
 
 
 @router.delete("/{user_id}")

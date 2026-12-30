@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 import api.routes.auth as auth_routes
@@ -26,6 +26,7 @@ from core.sso import bootstrap
 from models.auth import ChangePasswordRequest, CurrentUser, PermissionMatrix, User
 
 NOW = datetime.now(timezone.utc)
+REQUEST = Request({"type": "http", "headers": [(b"user-agent", b"a-browser")], "client": ("192.0.2.7", 1)})
 
 
 class Grants:
@@ -56,6 +57,16 @@ def grants(monkeypatch):
 
 
 @pytest.fixture
+def keys(monkeypatch):
+    """Stands in for the API key repository, in both password routes."""
+    fake = MagicMock()
+    fake.revoke_all_user_keys.return_value = 3
+    monkeypatch.setattr(auth_routes, "get_app_db_uri", lambda: "postgresql://unused")
+    monkeypatch.setattr("core.user_api_keys_repository.UserApiKeysRepository", lambda uri: fake)
+    return fake
+
+
+@pytest.fixture
 def provider():
     fake = FakeIdentityProvider()
     set_identity_provider(fake)
@@ -70,29 +81,33 @@ def _person(account) -> CurrentUser:
 
 
 @pytest.fixture
-def own(monkeypatch, provider):
+def own(monkeypatch, provider, keys):
     monkeypatch.setattr(auth_routes, "is_auth_enabled", lambda: True)
-    monkeypatch.setattr(auth_routes, "get_app_db_uri", lambda: None)
+    monkeypatch.setattr(auth_routes, "_refuse_sso_only", AsyncMock())
     account = provider.add_account("cp@example.test", "old-password-123")
     return provider, account, _person(account)
 
 
-async def test_changing_your_own_password_ends_your_connections(own, grants):
+async def test_changing_your_own_password_revokes_your_keys_and_ends_your_connections(own, grants, keys):
     provider, account, user = own
     payload = ChangePasswordRequest(current_password="old-password-123",
                                                 new_password="new-password-4567")
-    assert await auth_routes.change_own_password(payload, user) == {"success": True}
+    assert await auth_routes.change_own_password(payload, REQUEST, user) == {
+        "success": True, "keys_revoked": 3}
     assert grants.calls == [(str(user.id), "password_changed", str(user.id))]
+    keys.revoke_all_user_keys.assert_called_once_with(
+        user_id=user.id, reason="password_change", ip_address="192.0.2.7", user_agent="a-browser", changed_by=None)
 
 
 @pytest.mark.parametrize("current,new,status", [("wrong-password-1", "new-password-4567", 401),
                                                 ("old-password-123", "old-password-123", 400)])
-async def test_a_password_change_that_did_not_happen_ends_nothing(own, grants, current, new, status):
+async def test_a_password_change_that_did_not_happen_ends_nothing(own, grants, keys, current, new, status):
     provider, account, user = own
     with pytest.raises(HTTPException) as refused:
         await auth_routes.change_own_password(
-            ChangePasswordRequest(current_password=current, new_password=new), user)
+            ChangePasswordRequest(current_password=current, new_password=new), REQUEST, user)
     assert refused.value.status_code == status
+    keys.revoke_all_user_keys.assert_not_called()
     assert grants.calls == [] and provider.accounts[account.external_id].password == "old-password-123"
 
 
@@ -101,12 +116,23 @@ async def test_a_failure_to_end_connections_is_reported_not_swallowed(own, grant
     grants.fail = True
     with pytest.raises(HTTPException) as failed:
         await auth_routes.change_own_password(ChangePasswordRequest(
-            current_password="old-password-123", new_password="new-password-4567"), user)
+            current_password="old-password-123", new_password="new-password-4567"), REQUEST, user)
     assert failed.value.status_code == 500 and failed.value.detail["code"] == "connections_not_ended"
     assert "new-password-4567" not in caplog.text and "old-password-123" not in caplog.text
 
 
-def test_an_administrators_password_reset_ends_the_persons_connections(monkeypatch, grants):
+async def test_keys_that_could_not_be_revoked_are_reported_and_connections_still_end(own, grants, keys, caplog):
+    provider, account, user = own
+    keys.revoke_all_user_keys.side_effect = RuntimeError("database went away")
+    with pytest.raises(HTTPException) as failed:
+        await auth_routes.change_own_password(ChangePasswordRequest(
+            current_password="old-password-123", new_password="new-password-4567"), REQUEST, user)
+    assert failed.value.status_code == 500 and failed.value.detail["code"] == "keys_not_revoked"
+    assert len(grants.calls) == 1
+    assert "new-password-4567" not in caplog.text and "old-password-123" not in caplog.text
+
+
+def test_an_administrators_password_reset_revokes_keys_and_ends_connections(monkeypatch, grants, keys):
     monkeypatch.setattr("api.middleware.permissions.is_auth_enabled", lambda: False)
     target = User(id=uuid4(), email="a@example.test", is_active=True, is_super_admin=False, created_at=NOW,
                   updated_at=NOW, supabase_id=uuid4())
@@ -124,11 +150,17 @@ def test_an_administrators_password_reset_ends_the_persons_connections(monkeypat
     assert response.status_code == 200, response.text
     ((user_id, reason, actor),) = grants.calls
     assert (user_id, reason) == (str(target.id), "password_changed") and actor
+    assert response.json()["keys_revoked"] == 3
+    (revoked,) = keys.revoke_all_user_keys.call_args_list
+    assert revoked.kwargs["user_id"] == target.id and str(revoked.kwargs["changed_by"]) == actor
+    repo.log_password_reset.assert_called_once()
 
     grants.calls.clear()
+    keys.revoke_all_user_keys.reset_mock()
     client.update_user_password = AsyncMock(return_value=(False, "weak"))
     assert http.put(f"/users/{target.id}/password", json={"password": "A-new-password-123"}).status_code == 502
     assert grants.calls == []                       # the password did not change: nothing ends
+    keys.revoke_all_user_keys.assert_not_called()
 
 
 def _signed(body: dict, secret: str = "s3cret-for-the-webhook") -> tuple[bytes, dict]:

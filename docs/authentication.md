@@ -690,7 +690,7 @@ Personal API keys allow users to create their own keys for automation and script
 | Permissions | Inherits user's permissions |
 | Super admin | **Never** (always `false`) |
 | Excluded modules | `user_management` always excluded |
-| Password change | All keys auto-revoked |
+| Password change or administrator reset | All keys revoked; application keys (`ak_live_`) are kept |
 
 **Security Controls:**
 - Keys are bcrypt-hashed before storage

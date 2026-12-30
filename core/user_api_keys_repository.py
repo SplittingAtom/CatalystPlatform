@@ -450,15 +450,22 @@ class UserApiKeysRepository(BaseRepository):
         reason: str = "manual",
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
+        changed_by: Optional[UUID] = None,
     ) -> int:
         """
-        Revoke all API keys for a user (e.g., on password change).
+        Revoke every key that carries the user's own rights (e.g., on password
+        change): personal keys and the lake keys of their development Runtimes.
+
+        Application keys (``table_scope`` or ``deploy_project`` set, CAT-384) are
+        kept. They can only read the tables an application declares or deploy to
+        one project, and revoking them would stop applications other people use.
 
         Args:
             user_id: The user's ID
             reason: Reason for revocation (e.g., "password_change")
             ip_address: Request IP address for audit
             user_agent: Request user agent for audit
+            changed_by: Who caused it, when that is not the user (audit)
 
         Returns:
             Number of keys revoked
@@ -469,6 +476,7 @@ class UserApiKeysRepository(BaseRepository):
                 UPDATE public.user_api_keys
                 SET is_active = FALSE, updated_at = NOW()
                 WHERE user_id = %s AND is_active = TRUE
+                  AND table_scope IS NULL AND deploy_project IS NULL
                 """,
                 (str(user_id),),
             )
@@ -486,7 +494,8 @@ class UserApiKeysRepository(BaseRepository):
                     user_id=user_id,
                     ip_address=ip_address,
                     user_agent=user_agent,
-                    details={"reason": reason, "keys_revoked": count},
+                    details={"reason": reason, "keys_revoked": count,
+                             **({"changed_by": str(changed_by)} if changed_by else {})},
                 )
 
             return count
