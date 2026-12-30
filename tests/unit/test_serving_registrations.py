@@ -586,3 +586,100 @@ def test_task_that_outlives_its_ended_registration_does_not_deploy(client):
     time.sleep(0.2)
     assert client.get(f"{BASE}/{rid}").json()["status"] == "failed"
     assert world.deploys == [] and world.deployment is None
+
+
+# -- CAT-393: a registration that asks for an access ---------------------------
+
+PRIVATE = {**BODY, "access": "private"}
+
+
+def test_private_registration_creates_the_deployment_private(client):
+    """Private in the statement that creates the row: there is no moment in
+    which the new deployment is open to the Workspace."""
+    world = client.world
+    world.hold_deploy = True
+    rid = client.post(BASE, json=PRIVATE).json()["id"]
+    during = _settled(client, rid, until=("deploying",))
+    assert during["deployment"]["access"] == "private"
+    assert during["deployment"]["created_by"] == "u-1"      # the owner
+    world.release.set()
+    assert _settled(client, rid)["deployment"]["access"] == "private"
+
+
+def test_registration_without_access_is_open_to_the_workspace_as_before(client):
+    done = _settled(client, client.post(BASE, json=BODY).json()["id"])
+    assert done["deployment"]["access"] == "workspace"
+
+
+def test_private_registration_updates_a_private_deployment(client):
+    world = client.world
+    _settled(client, client.post(BASE, json=PRIVATE).json()["id"])
+    done = _settled(client, client.post(BASE, json=PRIVATE).json()["id"])
+    assert done["status"] == "healthy" and done["version"] == 2
+    assert [d["action"] for d in world.deploys] == ["deploy", "promote"]
+    assert world.deployment["access"] == "private"
+
+
+@pytest.mark.parametrize("change,asked,said", [
+    ({}, "private", "is workspace"),
+    ({"auth_mode": "public"}, "private", "is public"),
+    ({"access": "private"}, "workspace", "is private"),
+])
+def test_registration_refuses_a_deployment_with_another_access(client, change, asked, said):
+    world = client.world
+    _settled(client, client.post(BASE, json=BODY).json()["id"])
+    world.deployment.update(change)
+    resp = client.post(BASE, json={**BODY, "access": asked})
+    assert resp.status_code == 409
+    assert said in resp.json()["detail"] and "Nothing was registered" in resp.json()["detail"]
+    # Nothing was fetched, stored or deployed for the refused request.
+    assert len(world.versions) == 1 and len(world.registrations.rows) == 1
+    assert [d["action"] for d in world.deploys] == ["deploy"]
+
+
+def test_deployment_opened_during_the_validation_is_not_updated(client):
+    world = client.world
+    _settled(client, client.post(BASE, json=PRIVATE).json()["id"])
+    world.hold_now = True
+    world.hold.clear()
+    rid = client.post(BASE, json=PRIVATE).json()["id"]
+    assert world.hold.wait(5)
+    world.deployment["access"] = "workspace"        # shared while validating
+    world.release.set()
+    done = _settled(client, rid)
+    assert done["status"] == "failed" and "v2 is registered and valid" in done["message"]
+    assert "is workspace" in done["message"]
+    assert [d["action"] for d in world.deploys] == ["deploy"]
+
+
+def test_access_is_checked_before_anything_else(client):
+    assert client.post(BASE, json={**BODY, "access": "public"}).status_code == 400
+    assert client.post(BASE, json={**PRIVATE, "deploy": False}).status_code == 400
+    assert client.world.model is None and client.forge.calls == [
+        ("/api/v1/repos/acme/web", "alice")] * 2      # only the access check
+
+
+def test_an_mcp_sign_in_connection_deploys_with_a_temporary_key(monkeypatch):
+    """Its forwarded token lasts five minutes; the deployment must not."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from services.serving import deployments_api as deploy
+
+    store, key_id = MagicMock(), uuid4()
+    store.create_instance_key.return_value = ("pk_live_temporary", key_id)
+    monkeypatch.setattr("core.user_api_keys_repository.UserApiKeysRepository",
+                        lambda uri: store)
+    user = SimpleNamespace(id=uuid4(), email="alice@example.com")
+    request = SimpleNamespace(
+        state=SimpleNamespace(authenticated_via="mcp_internal"),
+        headers={"Authorization": "Bearer cmcp_it_short"})
+
+    async def run():
+        credential, temporary = await deploy._compute_credential(request, user)
+        await deploy._then_revoke(asyncio.sleep(0), temporary)
+        return credential
+
+    assert asyncio.run(run()) == "pk_live_temporary"
+    assert store.create_instance_key.call_args.args == (user.id,)
+    store.deactivate_key_by_id.assert_called_once_with(key_id)

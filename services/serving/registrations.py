@@ -21,6 +21,7 @@ from services.serving.artifacts import ArtifactTooLargeError, stage_upload
 from services.serving.authz import ForgePathError
 from services.serving.events import publish_serving_event
 from services.serving.orchestrator import QuotaExceededError
+from services.serving.repository import ACCESS_WORKSPACE
 
 logger = logging.getLogger(__name__)
 
@@ -93,9 +94,31 @@ async def _validate(state, registration: dict, model: dict, user,
         raise _Failed(str(e.detail))
 
 
-def _start_deploy(state, registration: dict, model: dict, version: dict, user):
+def access_mismatch(deployment: Optional[dict], access: Optional[str]) -> str:
+    """Why a registration that asked for ``access`` may not deploy to
+    ``deployment``, or "" when it may (CAT-393).
+
+    A caller that asks for ``private`` must never update a deployment its
+    Workspace can call, and the other way round. A deployment made public
+    counts as open whatever its access says."""
+    if not access or deployment is None:
+        return ""
+    current = deployment.get("access") or "private"
+    if deployment.get("auth_mode") == "public":
+        current = "public"
+    if current == access:
+        return ""
+    return (f"This model's deployment is {current}, and the registration asked "
+            f"for a {access} one.")
+
+
+def _start_deploy(state, registration: dict, model: dict, version: dict, user,
+                  access: Optional[str] = None):
     """Record the deploy: a first deployment, or a promote of the existing
-    one. Returns what ``run_deploy`` needs."""
+    one. Returns what ``run_deploy`` needs.
+
+    ``access`` is what the request asked for: a first deployment is created
+    with it, in the same statement that creates the row."""
     deployments, model_id = state.deployments, str(model["id"])
     label = f"v{version['version']}"
     existing = deployments.get_by_model(model_id)
@@ -106,15 +129,22 @@ def _start_deploy(state, registration: dict, model: dict, version: dict, user):
             raise _Failed(f"{label} is registered and valid, but was not deployed: {e}")
         deployment = deployments.create_deployment(
             model_id=model_id, auth_mode="api_key",
-            resource_profile=registration["resource_profile"], created_by=str(user.id))
+            resource_profile=registration["resource_profile"], created_by=str(user.id),
+            access=access or ACCESS_WORKSPACE)
         action, previous = "deploy", None
         publish_serving_event(
             "serving.deployment.created", str(deployment["id"]),
             {"workspace": model["workspace"], "project": model["project"],
              "model": model["slug"], "version": version["version"],
-             "auth_mode": "api_key"},
+             "auth_mode": "api_key", "access": access or ACCESS_WORKSPACE},
             actor_id=str(user.id), actor_name=user.email)
     else:
+        # Checked again here: the validation took a while, and the deployment
+        # may have been created or opened since the request was accepted.
+        mismatch = access_mismatch(existing, access)
+        if mismatch:
+            raise _Failed(f"{label} is registered and valid, but was not deployed: "
+                          f"{mismatch}")
         if existing["status"] in ("deploying", "promoting"):
             raise _Failed(
                 f"{label} is registered and valid, but was not deployed: a "
@@ -131,7 +161,8 @@ def _start_deploy(state, registration: dict, model: dict, version: dict, user):
 
 
 async def run(state, *, registration: dict, model: dict, user,
-              signature: Optional[str], credential: str) -> None:
+              signature: Optional[str], credential: str,
+              access: Optional[str] = None) -> None:
     """validating -> (deploying ->) final. Never raises."""
     registrations = state.registrations
     registration_id = str(registration["id"])
@@ -164,7 +195,7 @@ async def run(state, *, registration: dict, model: dict, user,
         if not registrations.heartbeat(registration_id):
             return
         deployment, history, action, previous = _start_deploy(
-            state, registration, model, version, user)
+            state, registration, model, version, user, access)
         if not registrations.start_deploying(
                 registration_id, deployment_id=str(deployment["id"]),
                 history_id=str(history["id"])):

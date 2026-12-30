@@ -33,6 +33,7 @@ from services.serving.orchestrator import (RESOURCE_PROFILES,
                                            QuotaExceededError)
 from services.serving.registrations_repository import RegistrationInFlightError
 from services.serving.registry_api import _SLUG_RE, _require_access
+from services.serving.repository import ACCESS_LEVELS
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,12 @@ class RegistrationCreate(BaseModel):
     deploy: bool = True
     # Used for a first deployment; an existing deployment keeps its own.
     resource_profile: str = "small"
+    # Who may call the deployment (CAT-393): "private" or "workspace". A first
+    # deployment is created with it, so a private one is never open for a
+    # moment. An existing deployment must already have it, or nothing is
+    # registered. Omitted: a first deployment is "workspace", an existing one
+    # keeps what it has.
+    access: Optional[str] = None
     # Used only when the model does not exist yet and is created here.
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
     description: str = Field(default="", max_length=2000)
@@ -117,6 +124,24 @@ async def start_registration(
             detail="Model slug must be lowercase letters, numbers, and hyphens, "
                    "starting with a letter (max 63 chars)")
 
+    if body.access is not None:
+        if body.access not in ACCESS_LEVELS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"access must be one of {sorted(ACCESS_LEVELS)}")
+        if not body.deploy:
+            raise HTTPException(
+                status_code=400,
+                detail="access applies to a deployment; leave it out with deploy=false")
+        # Before anything is created or fetched: a wrong target changes nothing.
+        existing = state.registry.get_model(workspace, project, slug)
+        if existing is not None:
+            mismatch = work.access_mismatch(
+                state.deployments.get_by_model(str(existing["id"])), body.access)
+            if mismatch:
+                raise HTTPException(
+                    status_code=409, detail=f"{mismatch} Nothing was registered.")
+
     try:
         commit = await state.authz.resolve_commit(
             workspace, project, ref=body.ref or "",
@@ -171,7 +196,8 @@ async def start_registration(
                           "has finished" if current else ""))
         _spawn_watch(state, _then_revoke(work.run(
             state, registration=registration, model=model, user=user,
-            signature=body.signature, credential=credential), temporary_key))
+            signature=body.signature, credential=credential,
+            access=body.access), temporary_key))
     return _public(state, registration, model)
 
 
