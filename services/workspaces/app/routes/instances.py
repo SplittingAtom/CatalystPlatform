@@ -5,9 +5,9 @@ provision / list / hibernate / resume / delete Runtimes and get their connect
 URLs. The user's Catalyst JWT is forwarded so the compute service enforces the
 same identity + quota + per-user lake credentials.
 
-Runtimes are associated with a Project by a name convention
-(``<owner>--<repo>--<label>``) until the compute schema carries an explicit
-project_id; the panel filters the user's Runtimes by that prefix.
+A Runtime belongs to the Project in its ``project_ref`` (``<owner>/<repo>``),
+which compute stores when it creates one. Its name says the same but does not
+decide it: ``foo`` begins ``foobar`` (CAT-422).
 """
 
 import asyncio
@@ -33,6 +33,24 @@ def _project_tag(owner: str, repo: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", f"{owner}--{repo}".lower()).strip("-")
 
 
+def belongs_to(runtime: dict, owner: str, repo: str) -> bool:
+    """Git names are case-insensitive. Containers of served models are left
+    out: the Deployments page manages those, through serving."""
+    return (str(runtime.get("project_ref") or "").lower() == f"{owner}/{repo}".lower()
+            and runtime.get("type") != "model")
+
+
+async def delete_own_runtimes(request: Request, owner: str, repo: str) -> None:
+    """The caller's Runtimes of one Project. Without the list nothing may be
+    deleted after this: the Runtimes would be left behind."""
+    listed = await _compute(request, "GET", "/runtimes")
+    if listed.status_code != 200:
+        raise HTTPException(status_code=502, detail="cannot list runtimes; the project was not deleted")
+    for rt in listed.json():
+        if belongs_to(rt, owner, repo):
+            await _compute(request, "DELETE", f"/runtimes/{rt['id']}")
+
+
 async def _compute(request: Request, method: str, path: str,
                    extra_headers: "dict | None" = None, **kwargs):
     token = request.headers.get("Authorization", "")
@@ -50,19 +68,17 @@ async def _compute(request: Request, method: str, path: str,
 async def delete_project(owner: str, repo: str, request: Request,
                          user: CatalystUser = Depends(require_git_user)):
     """Delete a Project (repo) and tear down its Runtimes."""
-    listed = await _compute(request, "GET", "/runtimes")
-    if listed.status_code == 200:
-        tag = _project_tag(owner, repo)
-        for rt in listed.json():
-            if str(rt.get("name", "")).startswith(tag):
-                await _compute(request, "DELETE", f"/runtimes/{rt['id']}")
+    # The caller's right first: a refused request must not cost them Runtimes.
+    if not await request.app.state.forgejo.is_repo_admin(owner, repo, user.forgejo_username):
+        raise HTTPException(status_code=403, detail="you lack admin on this project")
+    await delete_own_runtimes(request, owner, repo)
     resp = await request.app.state.forgejo.delete_repo(owner, repo, user.forgejo_username)
     if resp.status_code == 403:
         raise HTTPException(status_code=403, detail="you lack admin on this project")
     if resp.status_code not in (204, 404):
         raise HTTPException(status_code=502, detail=f"delete failed ({resp.status_code})")
     # The repo is gone — drop every user's star for it (spec e9523fa8 D15).
-    # Authority is established by the delete above, which 403s non-admins.
+    # Compute checks for itself that it is gone.
     await purge_project_favorites(request, owner, repo)
 
 
@@ -92,8 +108,7 @@ async def list_runtimes(owner: str, repo: str, request: Request,
     resp = await _compute(request, "GET", "/runtimes?all=true")
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail="cannot list runtimes")
-    tag = _project_tag(owner, repo)
-    return [i for i in resp.json() if str(i.get("name", "")).startswith(tag)]
+    return [i for i in resp.json() if belongs_to(i, owner, repo)]
 
 
 @router.get("/runtimes/stream")
@@ -102,16 +117,14 @@ async def stream_runtimes(owner: str, repo: str, request: Request,
     """ONE SSE connection carrying status + CPU/memory for every Runtime in
     this Project (spec e9523fa8 D13).
 
-    Project membership lives here (Runtimes are associated by name prefix), so
-    the BFF resolves the ids and compute does the GBAC check per id — the same
+    Which Project a Runtime belongs to is decided here (``belongs_to``), so the
+    BFF resolves the ids and compute does the GBAC check per id — the same
     check the per-Runtime stream makes.
     """
     listed = await _compute(request, "GET", "/runtimes?all=true")
     if listed.status_code != 200:
         raise HTTPException(status_code=listed.status_code, detail="cannot list runtimes")
-    tag = _project_tag(owner, repo)
-    ids = [str(rt["id"]) for rt in listed.json()
-           if str(rt.get("name", "")).startswith(tag)][:24]
+    ids = [str(rt["id"]) for rt in listed.json() if belongs_to(rt, owner, repo)][:24]
     if not ids:
         # Nothing to stream — an empty keep-alive beats a 4xx the client would
         # only retry, and tiles fall back to the list they already have.

@@ -19,12 +19,9 @@ import {
   type Project,
 } from "@/lib/api";
 import { newProjectPrompt } from "@/lib/names";
-import { toWorkloads, type Workload } from "@/lib/workload";
+import { inProject, toWorkloads, type Workload } from "@/lib/workload";
 
 const RUNNING = new Set(["ready", "starting", "provisioning", "pending"]);
-function projectTag(owner: string, repo: string): string {
-  return `${owner}--${repo}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-}
 
 export default function WorkspacePage({ params }: { params: Promise<{ org: string }> }) {
   const { org } = use(params);
@@ -40,8 +37,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
   }, [org, toast]);
   useEffect(load, [load]);
 
-  const prefixes = (projects ?? []).map((p) => projectTag(org, p.name) + "--");
-  const mine = instances.filter((i) => prefixes.some((p) => i.name.startsWith(p)));
+  const mine = instances.filter((i) => (projects ?? []).some((p) => inProject(i, org, p.name)));
   const running = mine.filter((i) => RUNNING.has(i.status)).length;
   const totCpu = mine.reduce((s, i) => s + (i.cpus || 0), 0);
   const totMem = mine.reduce((s, i) => s + (i.memoryMb || 0), 0);
@@ -135,7 +131,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ org: strin
 function ProjectTile({ org, project: p, instances }: {
   org: string; project: Project; instances: Workload[];
 }) {
-  const inst = instances.filter((i) => i.name.startsWith(projectTag(org, p.name) + "--"));
+  const inst = instances.filter((i) => inProject(i, org, p.name));
   const run = inst.filter((i) => RUNNING.has(i.status)).length;
   const stopped = inst.filter((i) => i.status === "stopped").length;
 

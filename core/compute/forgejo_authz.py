@@ -215,18 +215,27 @@ class ForgejoAuthz:
         if not (self.enabled and org and username):
             return False
         try:
-            status, teams = await self._get_json(f"/orgs/{org}/teams")
-            if status != 200 or not isinstance(teams, list):
-                return False
+            teams = await self._get_all_pages(f"/orgs/{org}/teams", missing_ok=True) or []
             owners = next((t for t in teams if t.get("name") == "Owners"), None)
             if not owners:
                 return False
-            mstatus, members = await self._get_json(f"/teams/{owners['id']}/members")
-            if mstatus != 200 or not isinstance(members, list):
-                return False
-            return any(m.get("login") == username for m in members)
+            # Asked of this person: the list of members comes in pages (CAT-422).
+            mstatus, _ = await self._get_json(f"/teams/{owners['id']}/members/{username}")
+            return mstatus == 200
         except Exception as e:  # fail-closed
             logger.warning("is_org_owner(%s, %s) failed: %s", org, username, e)
+            return False
+
+    async def repo_is_gone(self, owner: str, repo: str) -> bool:
+        """True only when Forgejo says, to the admin token, that there is no such
+        repository. A renamed one answers with a redirect and is not gone."""
+        if not self.enabled:
+            return False
+        try:
+            status, _ = await self._get_json(f"/repos/{owner}/{repo}")
+            return status == 404
+        except Exception as e:  # fail-closed
+            logger.warning("repo_is_gone(%s/%s) failed: %s", owner, repo, type(e).__name__)
             return False
 
     async def has_repo_admin(self, owner: str, repo: str, username: str) -> bool:
