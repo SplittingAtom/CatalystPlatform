@@ -101,7 +101,7 @@ make configmaps
 
 This creates ConfigMaps from:
 - `docker/postgres/init/` → `postgres-init` (3 SQL files)
-- `docker/supabase/init/` → `supabase-init` (20 SQL files)
+- `docker/supabase/init/` → `supabase-init` (31 SQL files)
 - `k8s/configmaps/prometheus-config.yaml` → `prometheus-config`
 - `k8s/configmaps/alertmanager-config.yaml` → `alertmanager-config`
 
