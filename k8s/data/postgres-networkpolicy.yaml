@@ -1,0 +1,39 @@
+# CAT-372: who may connect to the catalog database, which also holds Forgejo's database.
+#
+# Same-namespace podSelectors only: Foundry workspaces and every other namespace are
+# refused, and so is a pod in `catalyst` that is not listed. A new client needs a line
+# here. `kubectl exec` into the database pod and the kubelet are not affected.
+#
+# k3s adds a new pod to the rule a moment after it starts and refuses it until then, so
+# a client must retry its first connection (db-backup waits for the database).
+#
+# Check:    scripts/verify-db-netpol.sh
+# Rollback: kubectl delete networkpolicy postgres -n catalyst   (instant)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: catalyst
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app.kubernetes.io/name: api}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: compute}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: duckdb-query}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: scheduler-worker}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: serving}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: forgejo}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: postgres-exporter-catalog}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: db-backup}}
+    ports:
+    - protocol: TCP
+      port: 5432

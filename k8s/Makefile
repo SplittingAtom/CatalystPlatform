@@ -62,7 +62,9 @@ secrets: ## Apply secrets (edit catalyst-secrets.yaml first!)
 .PHONY: phase1
 phase1: ## Phase 1: Deploy databases
 	$(KUBECTL) apply -f data/postgres.yaml
+	$(KUBECTL) apply -f data/postgres-networkpolicy.yaml
 	$(KUBECTL) apply -f system/supabase-db.yaml
+	$(KUBECTL) apply -f system/supabase-db-networkpolicy.yaml
 	$(KUBECTL) apply -f data/valkey.yaml
 	$(KUBECTL) apply -f data/valkey-networkpolicy.yaml
 	@echo "Waiting for databases to be ready..."

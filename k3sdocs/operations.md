@@ -84,6 +84,14 @@ sudo kubectl rollout restart deployment/ui -n catalyst
 
 ## Database Operations
 
+### Who may connect
+
+Only the services listed in `k8s/data/postgres-networkpolicy.yaml` and
+`k8s/system/supabase-db-networkpolicy.yaml` reach the two databases (CAT-372). Everything else,
+Foundry workspaces included, is refused. A new client needs a line there, and must retry its first
+connection: k3s lets a new pod through about half a second after it starts. After a change, run
+`scripts/verify-db-netpol.sh` on compute1. `kubectl exec` into the database pods always works.
+
 ### Backup
 
 A CronJob backs up every database nightly: `docs/operations/database-backups.md`. By hand:
