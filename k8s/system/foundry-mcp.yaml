@@ -89,7 +89,7 @@ spec:
                     app.kubernetes.io/name: foundry-mcp
       containers:
         - name: foundry-mcp
-          image: localhost:30500/catalyst/foundry-mcp@sha256:4cdeb385a7f8eec4b216b26a5ac1973647e896031796bbf8961d6d8a232d9ebd
+          image: localhost:30500/catalyst/foundry-mcp@sha256:44722d7da5539db5ff0407478fa5bf03941d1882369ee58a634b6d25bdcd64cd
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8820
