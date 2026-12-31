@@ -56,12 +56,19 @@ pub const CREDENTIAL_RENEWAL_MARGIN: Duration = Duration::from_secs(600);
 /// Expiry (unix ms) of the short-lived credentials in a catalog config, if any.
 /// Static bucket keys carry no expiry and return `None`.
 pub fn credentials_expire_at_ms(config: &HashMap<String, String>) -> Option<u64> {
-    config.get(CREDENTIALS_EXPIRES_AT_KEY)?.trim().parse::<u64>().ok()
+    config
+        .get(CREDENTIALS_EXPIRES_AT_KEY)?
+        .trim()
+        .parse::<u64>()
+        .ok()
 }
 
 /// Wall-clock now in unix milliseconds.
 pub fn now_unix_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// True when a provider built with credentials expiring at `current` should be
@@ -109,12 +116,17 @@ pub struct RefreshingTable {
 
 impl RefreshingTable {
     pub fn new(inner: Arc<dyn TableProvider>) -> Self {
-        Self { inner: RwLock::new(inner) }
+        Self {
+            inner: RwLock::new(inner),
+        }
     }
 
     /// The provider queries planned from now on will use.
     pub fn current(&self) -> Arc<dyn TableProvider> {
-        self.inner.read().expect("refreshing table lock poisoned").clone()
+        self.inner
+            .read()
+            .expect("refreshing table lock poisoned")
+            .clone()
     }
 
     /// Replace the provider; plans already built keep the old one.
@@ -180,8 +192,19 @@ mod tests {
     }
 
     async fn count(ctx: &SessionContext) -> i64 {
-        let batches = ctx.sql("SELECT count(*) AS n FROM t").await.unwrap().collect().await.unwrap();
-        batches[0].column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0)
+        let batches = ctx
+            .sql("SELECT count(*) AS n FROM t")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .value(0)
     }
 
     #[test]
@@ -209,7 +232,10 @@ mod tests {
     fn credentials_expiry_parsing() {
         let mut cfg = HashMap::new();
         assert_eq!(credentials_expire_at_ms(&cfg), None);
-        cfg.insert(CREDENTIALS_EXPIRES_AT_KEY.to_string(), "1700000000000".to_string());
+        cfg.insert(
+            CREDENTIALS_EXPIRES_AT_KEY.to_string(),
+            "1700000000000".to_string(),
+        );
         assert_eq!(credentials_expire_at_ms(&cfg), Some(1_700_000_000_000));
         cfg.insert(CREDENTIALS_EXPIRES_AT_KEY.to_string(), "soon".to_string());
         assert_eq!(credentials_expire_at_ms(&cfg), None);
@@ -265,9 +291,17 @@ mod tests {
         let ctx = SessionContext::new();
         let table = Arc::new(RefreshingTable::new(mem_table(&[1, 2])));
         ctx.register_table("t", table.clone()).unwrap();
-        let plan = ctx.sql("SELECT x FROM t").await.unwrap().create_physical_plan().await.unwrap();
+        let plan = ctx
+            .sql("SELECT x FROM t")
+            .await
+            .unwrap()
+            .create_physical_plan()
+            .await
+            .unwrap();
         table.swap(mem_table(&[1, 2, 3, 4]));
-        let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx()).await.unwrap();
+        let batches = datafusion::physical_plan::collect(plan, ctx.task_ctx())
+            .await
+            .unwrap();
         let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
         assert_eq!(rows, 2);
     }

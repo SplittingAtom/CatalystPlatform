@@ -139,7 +139,11 @@ impl GroupResolver {
 
         let resolved = ResolvedUserContext {
             group_ids: group_response.groups.iter().map(|g| g.id.clone()).collect(),
-            group_names: group_response.groups.iter().map(|g| g.name.clone()).collect(),
+            group_names: group_response
+                .groups
+                .iter()
+                .map(|g| g.name.clone())
+                .collect(),
             email: group_response.email,
             is_super_admin: group_response.is_super_admin,
         };

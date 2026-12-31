@@ -89,7 +89,9 @@ pub struct ReadCache {
 
 impl fmt::Debug for ReadCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReadCache").field("budget", &self.budget).finish()
+        f.debug_struct("ReadCache")
+            .field("budget", &self.budget)
+            .finish()
     }
 }
 
@@ -115,7 +117,12 @@ impl ReadCache {
 
     /// Serve `range` of `path` from cache, or load it once via `fetch`
     /// (concurrent callers for the same key share one fetch).
-    async fn get_range<F, Fut>(&self, path: &Arc<str>, range: Range<u64>, fetch: F) -> IcebergResult<Bytes>
+    async fn get_range<F, Fut>(
+        &self,
+        path: &Arc<str>,
+        range: Range<u64>,
+        fetch: F,
+    ) -> IcebergResult<Bytes>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = IcebergResult<Bytes>>,
@@ -125,7 +132,11 @@ impl ReadCache {
             self.bypassed.fetch_add(1, Ordering::Relaxed);
             return fetch().await;
         }
-        let key = RangeKey { path: path.clone(), start: range.start, end: range.end };
+        let key = RangeKey {
+            path: path.clone(),
+            start: range.start,
+            end: range.end,
+        };
         if let Some(hit) = self.ranges.get(&key).await {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(hit);
@@ -162,7 +173,10 @@ impl ReadCache {
             .try_get_with(path.clone(), async move { fetch().await })
             .await
             .map_err(|e: Arc<IcebergError>| {
-                IcebergError::new(ErrorKind::Unexpected, format!("cached metadata failed: {e}"))
+                IcebergError::new(
+                    ErrorKind::Unexpected,
+                    format!("cached metadata failed: {e}"),
+                )
             })
     }
 
@@ -224,12 +238,18 @@ fn unset_factory() -> Option<Arc<dyn StorageFactory>> {
 
 impl CachingStorageFactory {
     pub fn new(inner: Arc<dyn StorageFactory>, cache: Arc<ReadCache>) -> Self {
-        Self { inner: Some(inner), cache: Some(cache) }
+        Self {
+            inner: Some(inner),
+            cache: Some(cache),
+        }
     }
 }
 
 fn not_configured() -> IcebergError {
-    IcebergError::new(ErrorKind::Unexpected, "caching storage used without an inner storage")
+    IcebergError::new(
+        ErrorKind::Unexpected,
+        "caching storage used without an inner storage",
+    )
 }
 
 #[typetag::serde(name = "catalyst-caching")]
@@ -283,7 +303,9 @@ impl Storage for CachingStorage {
         let (inner, cache) = self.parts()?;
         let key: Arc<str> = Arc::from(path);
         let size = cache
-            .get_size(&key, || async { inner.metadata(path).await.map(|m| m.size) })
+            .get_size(&key, || async {
+                inner.metadata(path).await.map(|m| m.size)
+            })
             .await?;
         Ok(FileMetadata { size })
     }
@@ -369,12 +391,24 @@ mod tests {
     fn budget_parsing() {
         assert_eq!(configured_budget_bytes(None), Some(1024 * 1024 * 1024));
         assert_eq!(configured_budget_bytes(Some("0")), None);
-        assert_eq!(configured_budget_bytes(Some("256")), Some(256 * 1024 * 1024));
-        assert_eq!(configured_budget_bytes(Some("junk")), Some(1024 * 1024 * 1024));
-        assert_eq!(configured_budget_bytes(Some("99999999")), Some(1024 * 1024 * 1024));
+        assert_eq!(
+            configured_budget_bytes(Some("256")),
+            Some(256 * 1024 * 1024)
+        );
+        assert_eq!(
+            configured_budget_bytes(Some("junk")),
+            Some(1024 * 1024 * 1024)
+        );
+        assert_eq!(
+            configured_budget_bytes(Some("99999999")),
+            Some(1024 * 1024 * 1024)
+        );
     }
 
-    fn counting_fetch(counter: &Arc<AtomicUsize>, data: &'static [u8]) -> impl std::future::Future<Output = IcebergResult<Bytes>> {
+    fn counting_fetch(
+        counter: &Arc<AtomicUsize>,
+        data: &'static [u8],
+    ) -> impl std::future::Future<Output = IcebergResult<Bytes>> {
         let counter = counter.clone();
         async move {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -387,11 +421,27 @@ mod tests {
         let cache = ReadCache::new(1 << 20);
         let path: Arc<str> = Arc::from("s3://b/t/data/f.parquet");
         let calls = Arc::new(AtomicUsize::new(0));
-        let a = cache.get_range(&path, 0..4, || counting_fetch(&calls, b"AAAA")).await.unwrap();
-        let a2 = cache.get_range(&path, 0..4, || counting_fetch(&calls, b"XXXX")).await.unwrap();
-        let b = cache.get_range(&path, 4..8, || counting_fetch(&calls, b"BBBB")).await.unwrap();
-        assert_eq!((&a[..], &a2[..], &b[..]), (&b"AAAA"[..], &b"AAAA"[..], &b"BBBB"[..]));
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "second read of 0..4 must be a hit");
+        let a = cache
+            .get_range(&path, 0..4, || counting_fetch(&calls, b"AAAA"))
+            .await
+            .unwrap();
+        let a2 = cache
+            .get_range(&path, 0..4, || counting_fetch(&calls, b"XXXX"))
+            .await
+            .unwrap();
+        let b = cache
+            .get_range(&path, 4..8, || counting_fetch(&calls, b"BBBB"))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&a[..], &a2[..], &b[..]),
+            (&b"AAAA"[..], &b"AAAA"[..], &b"BBBB"[..])
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "second read of 0..4 must be a hit"
+        );
         let stats = cache.stats().await;
         assert_eq!((stats.hits, stats.misses), (1, 2));
     }
@@ -428,16 +478,32 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         static BIG: [u8; 16 * 1024] = [7u8; 16 * 1024];
         for _ in 0..2 {
-            cache.get_range(&path, 0..BIG.len() as u64, || counting_fetch(&calls, &BIG)).await.unwrap();
+            cache
+                .get_range(&path, 0..BIG.len() as u64, || counting_fetch(&calls, &BIG))
+                .await
+                .unwrap();
         }
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "oversize reads are never cached");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "oversize reads are never cached"
+        );
         static CHUNK: [u8; 4 * 1024] = [1u8; 4 * 1024];
         for i in 0..64u64 {
             let start = i * 4096;
-            cache.get_range(&path, start..start + 4096, || counting_fetch(&calls, &CHUNK)).await.unwrap();
+            cache
+                .get_range(&path, start..start + 4096, || {
+                    counting_fetch(&calls, &CHUNK)
+                })
+                .await
+                .unwrap();
         }
         let stats = cache.stats().await;
-        assert!(stats.weighted_bytes <= 64 * 1024, "weighted {} over budget", stats.weighted_bytes);
+        assert!(
+            stats.weighted_bytes <= 64 * 1024,
+            "weighted {} over budget",
+            stats.weighted_bytes
+        );
         assert_eq!(stats.bypassed_oversize, 2);
     }
 
@@ -446,10 +512,15 @@ mod tests {
         let cache = ReadCache::new(1 << 20);
         let path: Arc<str> = Arc::from("s3://b/t/data/e.parquet");
         let failed = cache
-            .get_range(&path, 0..2, || async { Err(IcebergError::new(ErrorKind::Unexpected, "boom")) })
+            .get_range(&path, 0..2, || async {
+                Err(IcebergError::new(ErrorKind::Unexpected, "boom"))
+            })
             .await;
         assert!(failed.is_err());
-        let ok = cache.get_range(&path, 0..2, || async { Ok(Bytes::from_static(b"ok")) }).await.unwrap();
+        let ok = cache
+            .get_range(&path, 0..2, || async { Ok(Bytes::from_static(b"ok")) })
+            .await
+            .unwrap();
         assert_eq!(&ok[..], b"ok");
     }
 
@@ -458,10 +529,17 @@ mod tests {
     #[tokio::test]
     async fn file_io_reads_through_cache_and_writes_pass_through() {
         let cache = Arc::new(ReadCache::new(1 << 20));
-        let factory = Arc::new(CachingStorageFactory::new(Arc::new(MemoryStorageFactory), cache.clone()));
+        let factory = Arc::new(CachingStorageFactory::new(
+            Arc::new(MemoryStorageFactory),
+            cache.clone(),
+        ));
         let io = FileIOBuilder::new(factory).build();
         let path = "memory://warehouse/t/data/x.parquet";
-        io.new_output(path).unwrap().write(Bytes::from_static(b"0123456789")).await.unwrap();
+        io.new_output(path)
+            .unwrap()
+            .write(Bytes::from_static(b"0123456789"))
+            .await
+            .unwrap();
 
         let input = io.new_input(path).unwrap();
         assert_eq!(input.metadata().await.unwrap().size, 10);
@@ -469,7 +547,10 @@ mod tests {
         assert_eq!(&reader.read(2..5).await.unwrap()[..], b"234");
         let again = io.new_input(path).unwrap().reader().await.unwrap();
         assert_eq!(&again.read(2..5).await.unwrap()[..], b"234");
-        assert_eq!(&io.new_input(path).unwrap().read().await.unwrap()[..], b"0123456789");
+        assert_eq!(
+            &io.new_input(path).unwrap().read().await.unwrap()[..],
+            b"0123456789"
+        );
 
         let stats = cache.stats().await;
         assert!(stats.hits >= 1, "expected a range hit, got {stats:?}");

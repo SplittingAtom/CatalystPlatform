@@ -70,7 +70,10 @@ impl PutConfig {
             match get(name).filter(|v| !v.trim().is_empty()) {
                 None => Ok(default),
                 Some(v) => {
-                    let n: usize = v.trim().parse().with_context(|| format!("Invalid {name}"))?;
+                    let n: usize = v
+                        .trim()
+                        .parse()
+                        .with_context(|| format!("Invalid {name}"))?;
                     anyhow::ensure!(n > 0, "Invalid {name}: must be greater than zero");
                     Ok(n)
                 }
@@ -99,10 +102,10 @@ impl PutConfig {
             target_file_bytes: megabytes("FLIGHT_PUT_TARGET_FILE_MB", d.target_file_bytes)?,
             max_row_group_bytes: d.max_row_group_bytes,
             max_concurrent: positive("FLIGHT_PUT_MAX_CONCURRENT", d.max_concurrent)?,
-            idle_timeout: Duration::from_secs(
-                positive("FLIGHT_PUT_IDLE_TIMEOUT_SECONDS", d.idle_timeout.as_secs() as usize)?
-                    as u64,
-            ),
+            idle_timeout: Duration::from_secs(positive(
+                "FLIGHT_PUT_IDLE_TIMEOUT_SECONDS",
+                d.idle_timeout.as_secs() as usize,
+            )? as u64),
         })
     }
 }
@@ -134,7 +137,10 @@ pub fn may_write(auth_enabled: bool, principal: Option<&Principal>) -> Result<()
         return Err("uploads need FLIGHT_AUTH_MODE=introspection");
     };
     let contributor = |module: &str| {
-        matches!(p.permissions.get(module).map(String::as_str), Some("contributor" | "admin"))
+        matches!(
+            p.permissions.get(module).map(String::as_str),
+            Some("contributor" | "admin")
+        )
     };
     if p.is_super_admin || (contributor("ingestion") && contributor("catalog")) {
         return Ok(());
@@ -155,7 +161,10 @@ mod tests {
             group_ids: vec![],
             group_names: vec![],
             token_type: "jwt".into(),
-            permissions: perms.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            permissions: perms
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         }
     }
 
@@ -183,7 +192,10 @@ mod tests {
             &[("ingestion", "reader"), ("catalog", "contributor")],
             &[("query", "admin")],
         ] {
-            assert!(may_write(true, Some(&principal(perms))).is_err(), "{perms:?}");
+            assert!(
+                may_write(true, Some(&principal(perms))).is_err(),
+                "{perms:?}"
+            );
         }
         let mut admin = principal(&[]);
         admin.is_super_admin = true;

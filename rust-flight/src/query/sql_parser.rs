@@ -3,9 +3,7 @@
 //! Extracts table references from SQL queries using proper AST parsing
 //! instead of ad-hoc keyword scanning.
 
-use sqlparser::ast::{
-    Expr, Query, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins,
-};
+use sqlparser::ast::{Expr, Query, SelectItem, SetExpr, Statement, TableFactor, TableWithJoins};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 use tracing::warn;
@@ -114,7 +112,9 @@ fn visit_table_factor(factor: &TableFactor, tables: &mut Vec<String>) {
         TableFactor::Derived { subquery, .. } => {
             visit_query(subquery, tables);
         }
-        TableFactor::NestedJoin { table_with_joins, .. } => {
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => {
             visit_table_with_joins(table_with_joins, tables);
         }
         _ => {}
@@ -136,7 +136,9 @@ fn visit_expr(expr: &Expr, tables: &mut Vec<String>) {
         }
         Expr::UnaryOp { expr, .. } => visit_expr(expr, tables),
         Expr::Nested(inner) => visit_expr(inner, tables),
-        Expr::Between { expr, low, high, .. } => {
+        Expr::Between {
+            expr, low, high, ..
+        } => {
             visit_expr(expr, tables);
             visit_expr(low, tables);
             visit_expr(high, tables);
@@ -147,7 +149,12 @@ fn visit_expr(expr: &Expr, tables: &mut Vec<String>) {
                 visit_expr(item, tables);
             }
         }
-        Expr::Case { operand, conditions, else_result, .. } => {
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
             if let Some(op) = operand {
                 visit_expr(op, tables);
             }
@@ -195,15 +202,15 @@ fn extract_table_references_fallback(sql: &str) -> Vec<String> {
             }
 
             let end_pos = remaining_trimmed
-                .find(|c: char| {
-                    c.is_whitespace() || c == ',' || c == ')' || c == ';' || c == '('
-                })
+                .find(|c: char| c.is_whitespace() || c == ',' || c == ')' || c == ';' || c == '(')
                 .unwrap_or(remaining_trimmed.len());
 
             if end_pos > 0 {
                 let table_name = &remaining_trimmed[..end_pos];
-                if !["WHERE", "ON", "AND", "OR", "GROUP", "ORDER", "LIMIT", "HAVING"]
-                    .contains(&table_name.to_uppercase().as_str())
+                if ![
+                    "WHERE", "ON", "AND", "OR", "GROUP", "ORDER", "LIMIT", "HAVING",
+                ]
+                .contains(&table_name.to_uppercase().as_str())
                 {
                     tables.push(table_name.to_string());
                 }
@@ -230,8 +237,9 @@ mod tests {
 
     #[test]
     fn test_select_with_alias() {
-        let tables =
-            extract_table_references("SELECT a.* FROM baseball.mlb.batting AS a WHERE a.year > 2000");
+        let tables = extract_table_references(
+            "SELECT a.* FROM baseball.mlb.batting AS a WHERE a.year > 2000",
+        );
         assert_eq!(tables, vec!["baseball.mlb.batting"]);
     }
 
@@ -273,9 +281,8 @@ mod tests {
 
     #[test]
     fn test_derived_table() {
-        let tables = extract_table_references(
-            "SELECT * FROM (SELECT * FROM baseball.mlb.batting) AS sub",
-        );
+        let tables =
+            extract_table_references("SELECT * FROM (SELECT * FROM baseball.mlb.batting) AS sub");
         assert_eq!(tables, vec!["baseball.mlb.batting"]);
     }
 
@@ -305,25 +312,20 @@ mod tests {
 
     #[test]
     fn test_deduplication() {
-        let tables = extract_table_references(
-            "SELECT * FROM t1 JOIN t1 ON t1.a = t1.b",
-        );
+        let tables = extract_table_references("SELECT * FROM t1 JOIN t1 ON t1.a = t1.b");
         assert_eq!(tables, vec!["t1"]);
     }
 
     #[test]
     fn test_where_not_included() {
-        let tables =
-            extract_table_references("SELECT * FROM mydb.myns.mytable WHERE x > 10");
+        let tables = extract_table_references("SELECT * FROM mydb.myns.mytable WHERE x > 10");
         assert_eq!(tables, vec!["mydb.myns.mytable"]);
         assert!(!tables.contains(&"WHERE".to_string()));
     }
 
     #[test]
     fn test_full_join() {
-        let tables = extract_table_references(
-            "SELECT * FROM a FULL OUTER JOIN b ON a.id = b.id",
-        );
+        let tables = extract_table_references("SELECT * FROM a FULL OUTER JOIN b ON a.id = b.id");
         assert!(tables.contains(&"a".to_string()));
         assert!(tables.contains(&"b".to_string()));
     }

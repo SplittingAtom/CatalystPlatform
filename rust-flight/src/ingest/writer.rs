@@ -42,7 +42,10 @@ struct RecordingLocations {
 impl LocationGenerator for RecordingLocations {
     fn generate_location(&self, key: Option<&PartitionKey>, file_name: &str) -> String {
         let path = self.inner.generate_location(key, file_name);
-        self.paths.lock().unwrap_or_else(|e| e.into_inner()).push(path.clone());
+        self.paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(path.clone());
         path
     }
 }
@@ -77,7 +80,10 @@ const ROW_GROUP_BYTES: &str = TableProperties::PROPERTY_PARQUET_ROW_GROUP_SIZE_B
 /// file buffers one row group in this server's memory.
 fn parquet_properties(metadata: &TableMetadata, cap: usize) -> HashMap<String, String> {
     let mut props = metadata.properties().clone();
-    let size = props.get(ROW_GROUP_BYTES).and_then(|v| v.parse::<usize>().ok()).unwrap_or(cap);
+    let size = props
+        .get(ROW_GROUP_BYTES)
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(cap);
     props.insert(ROW_GROUP_BYTES.to_string(), size.clamp(1, cap).to_string());
     props
 }
@@ -88,7 +94,11 @@ fn batch_bytes(batch: &RecordBatch) -> usize {
     batch
         .columns()
         .iter()
-        .map(|c| c.to_data().get_slice_memory_size().unwrap_or_else(|_| c.get_array_memory_size()))
+        .map(|c| {
+            c.to_data()
+                .get_slice_memory_size()
+                .unwrap_or_else(|_| c.get_array_memory_size())
+        })
         .sum()
 }
 
@@ -111,11 +121,18 @@ impl UploadWriter {
                 inner: DefaultLocationGenerator::new(metadata)?,
                 paths: paths.clone(),
             },
-            DefaultFileNameGenerator::new(format!("flight-{put_id}"), None, DataFileFormat::Parquet),
+            DefaultFileNameGenerator::new(
+                format!("flight-{put_id}"),
+                None,
+                DataFileFormat::Parquet,
+            ),
         ));
 
         let (sink, max_bytes) = if spec.is_unpartitioned() {
-            (Sink::Plain(UnpartitionedWriter::new(files)), config.max_bytes)
+            (
+                Sink::Plain(UnpartitionedWriter::new(files)),
+                config.max_bytes,
+            )
         } else {
             let splitter =
                 RecordBatchPartitionSplitter::try_new_with_computed_values(schema, spec)?;
@@ -158,7 +175,11 @@ impl UploadWriter {
         }
         match &mut self.sink {
             Sink::Plain(writer) => writer.write(batch).await?,
-            Sink::Partitioned { writer, splitter, seen } => {
+            Sink::Partitioned {
+                writer,
+                splitter,
+                seen,
+            } => {
                 let parts = splitter.split(&batch)?;
                 seen.extend(parts.iter().map(|(key, _)| key.data().clone()));
                 if seen.len() > self.max_partitions {
@@ -177,10 +198,23 @@ impl UploadWriter {
 
     /// Close every file. On an error the files are removed.
     pub async fn finish(self) -> Result<WrittenFiles, WriteError> {
-        let Self { sink, paths, file_io, rows, bytes, .. } = self;
+        let Self {
+            sink,
+            paths,
+            file_io,
+            rows,
+            bytes,
+            ..
+        } = self;
         let closed = close(sink).await;
         let paths = std::mem::take(&mut *paths.lock().unwrap_or_else(|e| e.into_inner()));
-        let written = |data_files| WrittenFiles { data_files, paths, file_io, rows, bytes };
+        let written = |data_files| WrittenFiles {
+            data_files,
+            paths,
+            file_io,
+            rows,
+            bytes,
+        };
         match closed {
             Ok(data_files) => Ok(written(data_files)),
             Err(e) => {
@@ -247,7 +281,9 @@ mod tests {
             .unwrap();
         let mut spec = PartitionSpec::builder(schema.clone());
         if partitioned {
-            spec = spec.add_partition_field("region", "region", Transform::Identity).unwrap();
+            spec = spec
+                .add_partition_field("region", "region", Transform::Identity)
+                .unwrap();
         }
         let location = dir.to_str().unwrap().to_string();
         let metadata = TableMetadataBuilder::new(
@@ -265,7 +301,10 @@ mod tests {
         Table::builder()
             .file_io(FileIO::new_with_fs())
             .metadata(metadata)
-            .identifier(TableIdent::new(NamespaceIdent::from_strs(["a", "b"]).unwrap(), "t".into()))
+            .identifier(TableIdent::new(
+                NamespaceIdent::from_strs(["a", "b"]).unwrap(),
+                "t".into(),
+            ))
             .metadata_location(format!("{location}/metadata/v1.metadata.json"))
             .runtime(iceberg::Runtime::try_current().unwrap())
             .build()
@@ -286,7 +325,9 @@ mod tests {
     }
 
     fn parquet_files(dir: &std::path::Path) -> usize {
-        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
         entries
             .map(|e| e.unwrap().path())
             .map(|p| if p.is_dir() { parquet_files(&p) } else { 1 })
@@ -305,7 +346,10 @@ mod tests {
         w.write(batch(&t, &["eu", "us"])).await.unwrap();
         w.write(batch(&t, &["eu"])).await.unwrap();
         let done = w.finish().await.unwrap();
-        assert_eq!((done.rows, done.data_files.len(), parquet_files(dir.path())), (3, 1, 1));
+        assert_eq!(
+            (done.rows, done.data_files.len(), parquet_files(dir.path())),
+            (3, 1, 1)
+        );
         assert_eq!(done.data_files[0].record_count(), 3);
     }
 
@@ -324,10 +368,38 @@ mod tests {
     #[tokio::test]
     async fn every_limit_is_enforced_and_abort_leaves_no_files() {
         let limits = [
-            (false, PutConfig { max_rows: 3, ..Default::default() }, "rows"),
-            (false, PutConfig { max_bytes: 40, ..Default::default() }, "MB"),
-            (true, PutConfig { max_partitioned_bytes: 40, ..Default::default() }, "MB"),
-            (true, PutConfig { max_partitions: 1, ..Default::default() }, "partitions"),
+            (
+                false,
+                PutConfig {
+                    max_rows: 3,
+                    ..Default::default()
+                },
+                "rows",
+            ),
+            (
+                false,
+                PutConfig {
+                    max_bytes: 40,
+                    ..Default::default()
+                },
+                "MB",
+            ),
+            (
+                true,
+                PutConfig {
+                    max_partitioned_bytes: 40,
+                    ..Default::default()
+                },
+                "MB",
+            ),
+            (
+                true,
+                PutConfig {
+                    max_partitions: 1,
+                    ..Default::default()
+                },
+                "partitions",
+            ),
         ];
         for (partitioned, config, word) in limits {
             let dir = tempfile::tempdir().unwrap();
@@ -335,7 +407,10 @@ mod tests {
             let mut w = writer(&t, &config);
             w.write(batch(&t, &["eu"])).await.unwrap();
             let error = w.write(batch(&t, &["us", "us", "eu"])).await.unwrap_err();
-            assert!(matches!(&error, WriteError::Limit(m) if m.contains(word)), "{word}: {error}");
+            assert!(
+                matches!(&error, WriteError::Limit(m) if m.contains(word)),
+                "{word}: {error}"
+            );
             w.abort().await;
             assert_eq!(parquet_files(dir.path()), 0, "{word}");
         }

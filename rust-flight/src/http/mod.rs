@@ -17,19 +17,19 @@ use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 use tracing::{debug, error, info, warn};
 
-use arrow::array::Array;
-use arrow::record_batch::RecordBatch;
+use crate::admission::{GateError, QueryGate};
 use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
 use crate::flight::introspection::{Credential, EDGE_HEADER};
-use crate::admission::{GateError, QueryGate};
+use crate::lake_gate::LakeReadGate;
 use crate::query::executor::QueryExecutor;
 use crate::query::policy_view::PolicyError;
-use crate::lake_gate::LakeReadGate;
 use crate::query_limits::{
     QueryRateLimiter, RateLimited, ADMISSION_HEADER, RATE_LIMITED_CODE, RATE_LIMITED_DETAIL,
 };
+use arrow::array::Array;
+use arrow::record_batch::RecordBatch;
 
 /// Request body for SQL query execution.
 #[derive(Debug, Deserialize)]
@@ -139,7 +139,10 @@ impl axum::response::IntoResponse for HttpError {
                 });
                 (
                     StatusCode::TOO_MANY_REQUESTS,
-                    [(axum::http::header::RETRY_AFTER, limited.retry_after_secs.to_string())],
+                    [(
+                        axum::http::header::RETRY_AFTER,
+                        limited.retry_after_secs.to_string(),
+                    )],
                     Json(body),
                 )
                     .into_response()
@@ -286,13 +289,21 @@ async fn authenticate(
     let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
     let edge = headers.get(EDGE_HEADER).and_then(|v| v.to_str().ok());
     let ip = authenticator.resolve_client_ip(edge, forwarded, None);
-    authenticator.authenticate(credential, ip).await.map_err(|failure| {
-        let status = match failure {
-            AuthFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-            AuthFailure::Missing | AuthFailure::Invalid => StatusCode::UNAUTHORIZED,
-        };
-        (status, Json(ErrorResponse { error: failure.message().to_string() }))
-    })
+    authenticator
+        .authenticate(credential, ip)
+        .await
+        .map_err(|failure| {
+            let status = match failure {
+                AuthFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+                AuthFailure::Missing | AuthFailure::Invalid => StatusCode::UNAUTHORIZED,
+            };
+            (
+                status,
+                Json(ErrorResponse {
+                    error: failure.message().to_string(),
+                }),
+            )
+        })
 }
 
 /// Convert Arrow DataType to string representation.
@@ -340,9 +351,7 @@ fn arrow_type_to_string(data_type: &arrow::datatypes::DataType) -> String {
 }
 
 /// Convert Arrow array to JSON values.
-fn array_to_json_values(
-    array: &dyn arrow::array::Array,
-) -> Vec<serde_json::Value> {
+fn array_to_json_values(array: &dyn arrow::array::Array) -> Vec<serde_json::Value> {
     use arrow::array::*;
     use arrow::datatypes::DataType;
     use serde_json::Value;
@@ -453,9 +462,11 @@ fn array_to_json_values(
                     values.push(Value::Null);
                 } else {
                     let v = arr.value(i) as f64;
-                    values.push(serde_json::Number::from_f64(v)
-                        .map(Value::Number)
-                        .unwrap_or(Value::Null));
+                    values.push(
+                        serde_json::Number::from_f64(v)
+                            .map(Value::Number)
+                            .unwrap_or(Value::Null),
+                    );
                 }
             }
         }
@@ -466,9 +477,11 @@ fn array_to_json_values(
                     values.push(Value::Null);
                 } else {
                     let v = arr.value(i);
-                    values.push(serde_json::Number::from_f64(v)
-                        .map(Value::Number)
-                        .unwrap_or(Value::Null));
+                    values.push(
+                        serde_json::Number::from_f64(v)
+                            .map(Value::Number)
+                            .unwrap_or(Value::Null),
+                    );
                 }
             }
         }
@@ -511,9 +524,10 @@ fn array_to_json_values(
                     // Convert days since epoch to date string
                     let days = arr.value(i);
                     let date = chrono::NaiveDate::from_num_days_from_ce_opt(days + 719163);
-                    values.push(date
-                        .map(|d| Value::String(d.to_string()))
-                        .unwrap_or(Value::Null));
+                    values.push(
+                        date.map(|d| Value::String(d.to_string()))
+                            .unwrap_or(Value::Null),
+                    );
                 }
             }
         }
@@ -526,9 +540,10 @@ fn array_to_json_values(
                     // Convert milliseconds since epoch to date string
                     let ms = arr.value(i);
                     let dt = chrono::DateTime::from_timestamp_millis(ms);
-                    values.push(dt
-                        .map(|d| Value::String(d.format("%Y-%m-%d").to_string()))
-                        .unwrap_or(Value::Null));
+                    values.push(
+                        dt.map(|d| Value::String(d.format("%Y-%m-%d").to_string()))
+                            .unwrap_or(Value::Null),
+                    );
                 }
             }
         }
@@ -542,9 +557,10 @@ fn array_to_json_values(
                     } else {
                         let us = arr.value(i);
                         let dt = chrono::DateTime::from_timestamp_micros(us);
-                        values.push(dt
-                            .map(|d| Value::String(d.to_rfc3339()))
-                            .unwrap_or(Value::Null));
+                        values.push(
+                            dt.map(|d| Value::String(d.to_rfc3339()))
+                                .unwrap_or(Value::Null),
+                        );
                     }
                 }
             } else {
@@ -568,9 +584,11 @@ fn array_to_json_values(
                     let v = arr.value(i);
                     // Convert to f64 with proper scale
                     let f = v as f64 / 10_f64.powi(scale);
-                    values.push(serde_json::Number::from_f64(f)
-                        .map(Value::Number)
-                        .unwrap_or(Value::Null));
+                    values.push(
+                        serde_json::Number::from_f64(f)
+                            .map(Value::Number)
+                            .unwrap_or(Value::Null),
+                    );
                 }
             }
         }
@@ -634,8 +652,8 @@ fn truncate_batches(batches: Vec<RecordBatch>, cap: usize) -> (Vec<RecordBatch>,
 /// SQL keywords that are blocked via HTTP endpoint (DDL/DML).
 /// Only SELECT queries are allowed.
 const BLOCKED_SQL_KEYWORDS: &[&str] = &[
-    "DROP", "DELETE", "TRUNCATE", "ALTER", "CREATE", "INSERT", "UPDATE",
-    "GRANT", "REVOKE", "VACUUM", "ANALYZE",
+    "DROP", "DELETE", "TRUNCATE", "ALTER", "CREATE", "INSERT", "UPDATE", "GRANT", "REVOKE",
+    "VACUUM", "ANALYZE",
 ];
 
 /// Validate SQL query for safety.
@@ -673,7 +691,9 @@ fn validate_sql(sql: &str) -> Result<(), (StatusCode, Json<ErrorResponse>)> {
 fn sanitize_error(error: &str) -> String {
     let error_lower = error.to_lowercase();
 
-    if error_lower.contains("table not found") || error_lower.contains("relation") && error_lower.contains("does not exist") {
+    if error_lower.contains("table not found")
+        || error_lower.contains("relation") && error_lower.contains("does not exist")
+    {
         "Table not found".to_string()
     } else if error_lower.contains("permission denied") || error_lower.contains("access denied") {
         "Access denied".to_string()
@@ -696,11 +716,19 @@ fn gate_error_response(e: GateError, sql: &str) -> (StatusCode, Json<ErrorRespon
     let status = match &e {
         GateError::Busy => StatusCode::TOO_MANY_REQUESTS,
         GateError::Timeout(_) => {
-            warn!("Query cancelled at server deadline (sql hash {:016x})", sql_hash(sql));
+            warn!(
+                "Query cancelled at server deadline (sql hash {:016x})",
+                sql_hash(sql)
+            );
             StatusCode::GATEWAY_TIMEOUT
         }
     };
-    (status, Json(ErrorResponse { error: e.to_string() }))
+    (
+        status,
+        Json(ErrorResponse {
+            error: e.to_string(),
+        }),
+    )
 }
 
 /// Stable short hash so logs can correlate a query without printing it twice.
@@ -714,7 +742,9 @@ fn sql_hash(sql: &str) -> u64 {
 /// Tell clients when to retry a busy (429) response.
 async fn add_retry_after(mut response: axum::response::Response) -> axum::response::Response {
     if response.status() == StatusCode::TOO_MANY_REQUESTS
-        && !response.headers().contains_key(axum::http::header::RETRY_AFTER)
+        && !response
+            .headers()
+            .contains_key(axum::http::header::RETRY_AFTER)
     {
         response.headers_mut().insert(
             axum::http::header::RETRY_AFTER,
@@ -761,7 +791,12 @@ async fn execute_sql(
             // Shield masks and row filters are applied inside the plan
             // (CAT-283); the batches need no column-name post-processing.
             let batches = executor
-                .execute_sql_capped(sql, token.as_deref(), principal.as_ref(), Some(row_cap.saturating_add(1)))
+                .execute_sql_capped(
+                    sql,
+                    token.as_deref(),
+                    principal.as_ref(),
+                    Some(row_cap.saturating_add(1)),
+                )
                 .await
                 .map_err(executor_error)?;
             Ok::<_, HttpError>(truncate_batches(batches, row_cap))
@@ -891,28 +926,30 @@ async fn explain_sql(
     // Execute the EXPLAIN query. The plan is built over the same policy views
     // as the query itself, so EXPLAIN ANALYZE output is masked/filtered too.
     // EXPLAIN ANALYZE runs the query, so it goes through the gate too (CAT-259).
-    let batches = state.gate.run(async {
-        let executor = state.executor.read().await;
-        let batches = executor
-            .execute_sql_as(&explain_sql, token.as_deref(), principal.as_ref())
-            .await
-            .map_err(|e| {
-                if let Some(p) = e.downcast_ref::<PolicyError>() {
-                    return HttpError::PolicyError(p.0.clone());
-                }
-                let error_str = e.to_string();
-                error!("Explain execution failed: {}", error_str);
-                HttpError::from((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorResponse {
-                        error: sanitize_error(&error_str),
-                    }),
-                ))
-            })?;
-        Ok::<_, HttpError>(batches)
-    })
-    .await
-    .map_err(|e| gate_error_response(e, &explain_sql))??;
+    let batches = state
+        .gate
+        .run(async {
+            let executor = state.executor.read().await;
+            let batches = executor
+                .execute_sql_as(&explain_sql, token.as_deref(), principal.as_ref())
+                .await
+                .map_err(|e| {
+                    if let Some(p) = e.downcast_ref::<PolicyError>() {
+                        return HttpError::PolicyError(p.0.clone());
+                    }
+                    let error_str = e.to_string();
+                    error!("Explain execution failed: {}", error_str);
+                    HttpError::from((
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(ErrorResponse {
+                            error: sanitize_error(&error_str),
+                        }),
+                    ))
+                })?;
+            Ok::<_, HttpError>(batches)
+        })
+        .await
+        .map_err(|e| gate_error_response(e, &explain_sql))??;
 
     let execution_time_ms = start.elapsed().as_millis() as u64;
 
@@ -933,8 +970,12 @@ async fn explain_sql(
         };
 
         // Extract plan text
-        if let Some(plan_array) = plan_column.as_any().downcast_ref::<arrow::array::StringArray>() {
-            let type_array = type_column.and_then(|c| c.as_any().downcast_ref::<arrow::array::StringArray>());
+        if let Some(plan_array) = plan_column
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+        {
+            let type_array =
+                type_column.and_then(|c| c.as_any().downcast_ref::<arrow::array::StringArray>());
 
             for i in 0..plan_array.len() {
                 if !plan_array.is_null(i) {
@@ -943,7 +984,11 @@ async fn explain_sql(
                     if let Some(types) = type_array {
                         if !types.is_null(i) {
                             let plan_type = types.value(i);
-                            plan_sections.push(format!("== {} ==\n{}", plan_type.to_uppercase(), plan_text));
+                            plan_sections.push(format!(
+                                "== {} ==\n{}",
+                                plan_type.to_uppercase(),
+                                plan_text
+                            ));
                         } else {
                             plan_sections.push(plan_text.to_string());
                         }
@@ -952,7 +997,10 @@ async fn explain_sql(
                     }
                 }
             }
-        } else if let Some(plan_array) = plan_column.as_any().downcast_ref::<arrow::array::LargeStringArray>() {
+        } else if let Some(plan_array) = plan_column
+            .as_any()
+            .downcast_ref::<arrow::array::LargeStringArray>()
+        {
             for i in 0..plan_array.len() {
                 if !plan_array.is_null(i) {
                     plan_sections.push(plan_array.value(i).to_string());
@@ -1034,7 +1082,10 @@ async fn invalidate_cache(
         let cached = executor.registered_table_ids();
         let was_cached = cached.contains(table_id);
         executor.invalidate_table(table_id);
-        info!("Cache invalidation for table: {} (was_cached={})", table_id, was_cached);
+        info!(
+            "Cache invalidation for table: {} (was_cached={})",
+            table_id, was_cached
+        );
         Ok(Json(InvalidateCacheResponse {
             success: true,
             message: if was_cached {
@@ -1042,7 +1093,11 @@ async fn invalidate_cache(
             } else {
                 format!("Table {} was not cached", table_id)
             },
-            invalidated: if was_cached { vec![table_id.clone()] } else { vec![] },
+            invalidated: if was_cached {
+                vec![table_id.clone()]
+            } else {
+                vec![]
+            },
         }))
     } else {
         let cached = executor.registered_table_ids();
@@ -1125,7 +1180,8 @@ mod gate_http_tests {
         let (status, body) = gate_error_response(GateError::Busy, "SELECT 1");
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(body.0.error.contains("busy"));
-        let (status, body) = gate_error_response(GateError::Timeout(Duration::from_secs(110)), "SELECT 1");
+        let (status, body) =
+            gate_error_response(GateError::Timeout(Duration::from_secs(110)), "SELECT 1");
         assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
         assert!(body.0.error.contains("110s"));
     }
@@ -1152,14 +1208,26 @@ mod rate_limit_http_tests {
 
     fn principal(sub: &str) -> Principal {
         Principal {
-            sub: sub.into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
+            sub: sub.into(),
+            principal_type: "user".into(),
+            email: String::new(),
+            is_super_admin: false,
+            group_ids: vec![],
+            group_names: vec![],
+            token_type: "jwt".into(),
+            permissions: Default::default(),
         }
     }
 
     fn limiter(secret: Option<&str>) -> QueryRateLimiter {
         QueryRateLimiter::new(
-            RateConfig { default: Limits { per_minute: 1, per_hour: 10 }, overrides: HashMap::new() },
+            RateConfig {
+                default: Limits {
+                    per_minute: 1,
+                    per_hour: 10,
+                },
+                overrides: HashMap::new(),
+            },
             secret.map(String::from),
         )
     }
@@ -1174,7 +1242,14 @@ mod rate_limit_http_tests {
         assert!(matches!(err, HttpError::RateLimited(_)));
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
-        let retry: u64 = resp.headers().get(RETRY_AFTER).unwrap().to_str().unwrap().parse().unwrap();
+        let retry: u64 = resp
+            .headers()
+            .get(RETRY_AFTER)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
         assert!((1..=61).contains(&retry));
         let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -1186,26 +1261,46 @@ mod rate_limit_http_tests {
     async fn no_principal_is_not_limited() {
         let l = limiter(None);
         for _ in 0..5 {
-            assert!(enforce_rate_limit(&l, &HeaderMap::new(), None).await.is_ok());
+            assert!(enforce_rate_limit(&l, &HeaderMap::new(), None)
+                .await
+                .is_ok());
         }
     }
 
     #[tokio::test]
     async fn admission_header_bypasses_only_with_secret_and_matching_principal() {
         let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let token = sign_admission(b"s3cret", "u-1", now);
         let mut h = HeaderMap::new();
         h.insert(ADMISSION_HEADER, HeaderValue::from_str(&token).unwrap());
         let p = principal("u-1");
 
         let with_secret = limiter(Some("s3cret"));
-        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).await.is_ok());
-        assert!(enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p)).await.is_err());
+        assert!(
+            enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p))
+                .await
+                .is_ok()
+        );
+        assert!(
+            enforce_rate_limit(&with_secret, &HeaderMap::new(), Some(&p))
+                .await
+                .is_err()
+        );
         assert!(enforce_rate_limit(&with_secret, &h, Some(&p)).await.is_ok());
         // A token minted for another principal does not help.
-        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).await.is_ok()); // own first slot
-        assert!(enforce_rate_limit(&with_secret, &h, Some(&principal("u-2"))).await.is_err());
+        assert!(
+            enforce_rate_limit(&with_secret, &h, Some(&principal("u-2")))
+                .await
+                .is_ok()
+        ); // own first slot
+        assert!(
+            enforce_rate_limit(&with_secret, &h, Some(&principal("u-2")))
+                .await
+                .is_err()
+        );
 
         // Without a configured secret the header is ignored.
         let no_secret = limiter(None);
@@ -1225,7 +1320,9 @@ mod lake_gate_http_tests {
     #[tokio::test]
     async fn gate_sees_every_referenced_table() {
         let gate = RecordingGate::default();
-        enforce_lake_gate(&gate, None, "SELECT * FROM c.n.a JOIN c.n.b USING (id)").await.unwrap();
+        enforce_lake_gate(&gate, None, "SELECT * FROM c.n.a JOIN c.n.b USING (id)")
+            .await
+            .unwrap();
         let calls = gate.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         let mut tables = calls[0].1.clone();
@@ -1235,8 +1332,13 @@ mod lake_gate_http_tests {
 
     #[tokio::test]
     async fn gate_denial_is_403_policy_denied() {
-        let gate = RecordingGate { denied: vec!["c.n.secret".into()], ..Default::default() };
-        let err = enforce_lake_gate(&gate, None, "SELECT * FROM c.n.secret").await.unwrap_err();
+        let gate = RecordingGate {
+            denied: vec!["c.n.secret".into()],
+            ..Default::default()
+        };
+        let err = enforce_lake_gate(&gate, None, "SELECT * FROM c.n.secret")
+            .await
+            .unwrap_err();
         assert!(matches!(err, HttpError::Denied(_)));
         let resp = err.into_response();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -1257,6 +1359,10 @@ mod lake_gate_http_tests {
 
     #[tokio::test]
     async fn default_gate_allows() {
-        assert!(enforce_lake_gate(&AllowAllGate, None, "SELECT * FROM c.n.t").await.is_ok());
+        assert!(
+            enforce_lake_gate(&AllowAllGate, None, "SELECT * FROM c.n.t")
+                .await
+                .is_ok()
+        );
     }
 }

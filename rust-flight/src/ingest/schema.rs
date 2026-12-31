@@ -37,7 +37,11 @@ fn iceberg_name(t: &DataType) -> String {
         DataType::Time64(TimeUnit::Microsecond) => "time".into(),
         DataType::Decimal128(p, s) => format!("decimal({p}, {s})"),
         DataType::Timestamp(unit, tz) => {
-            let name = if tz.is_some() { "timestamptz" } else { "timestamp" };
+            let name = if tz.is_some() {
+                "timestamptz"
+            } else {
+                "timestamp"
+            };
             match unit {
                 TimeUnit::Nanosecond => format!("{name}_ns"),
                 _ => name.into(),
@@ -79,7 +83,10 @@ fn drift(table_id: &str, table: &Schema, incoming: &Schema) -> Option<SchemaDrif
         match incoming.field_with_name(field.name()) {
             Err(_) => missing_columns.push(field.name().clone()),
             Ok(got) => {
-                let (want, got) = (iceberg_name(field.data_type()), iceberg_name(got.data_type()));
+                let (want, got) = (
+                    iceberg_name(field.data_type()),
+                    iceberg_name(got.data_type()),
+                );
                 if want != got {
                     retyped_columns.push(format!("{} ({want} -> {got})", field.name()));
                 }
@@ -89,7 +96,13 @@ fn drift(table_id: &str, table: &Schema, incoming: &Schema) -> Option<SchemaDrif
     if new_columns.is_empty() && missing_columns.is_empty() && retyped_columns.is_empty() {
         return None;
     }
-    let show = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+    let show = |v: &[String]| {
+        if v.is_empty() {
+            "none".to_string()
+        } else {
+            v.join(", ")
+        }
+    };
     Some(SchemaDrift {
         message: format!(
             "Incoming data does not fit {table_id} (new columns: {}; missing columns: {}; type \
@@ -116,7 +129,11 @@ pub struct Conformer {
 impl Conformer {
     /// `target` is the table's Arrow schema with Iceberg field ids.
     pub fn new(table_id: &str, target: SchemaRef, incoming: &Schema) -> Result<Self, SchemaDrift> {
-        let mut names: Vec<&str> = incoming.fields().iter().map(|f| f.name().as_str()).collect();
+        let mut names: Vec<&str> = incoming
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect();
         names.sort_unstable();
         if let Some(twice) = names.windows(2).find(|w| w[0] == w[1]) {
             return Err(SchemaDrift {
@@ -132,19 +149,29 @@ impl Conformer {
         let source = target
             .fields()
             .iter()
-            .map(|f| incoming.index_of(f.name()).expect("drift() found every column"))
+            .map(|f| {
+                incoming
+                    .index_of(f.name())
+                    .expect("drift() found every column")
+            })
             .collect();
         Ok(Self { target, source })
     }
 
     pub fn conform(&self, batch: &RecordBatch) -> Result<RecordBatch, String> {
         // safe: false makes a value that does not fit an error, not a null.
-        let options = arrow::compute::CastOptions { safe: false, ..Default::default() };
+        let options = arrow::compute::CastOptions {
+            safe: false,
+            ..Default::default()
+        };
         let mut columns = Vec::with_capacity(self.source.len());
         for (field, &i) in self.target.fields().iter().zip(&self.source) {
             let column = batch.column(i);
             if !field.is_nullable() && column.null_count() > 0 {
-                return Err(format!("Column {:?} is required but has nulls", field.name()));
+                return Err(format!(
+                    "Column {:?} is required but has nulls",
+                    field.name()
+                ));
             }
             let column = if column.data_type() == field.data_type() {
                 Arc::clone(column)
@@ -161,7 +188,9 @@ impl Conformer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow_array::{Array, ArrayRef, Int16Array, Int32Array, Int64Array, LargeStringArray, StringArray};
+    use arrow_array::{
+        Array, ArrayRef, Int16Array, Int32Array, Int64Array, LargeStringArray, StringArray,
+    };
     use arrow_schema::Field;
 
     fn table() -> SchemaRef {
@@ -181,7 +210,10 @@ mod tests {
         let json = serde_json::to_value(&d).unwrap();
         assert_eq!(json["new_columns"], serde_json::json!(["extra"]));
         assert_eq!(json["missing_columns"], serde_json::json!(["name"]));
-        assert_eq!(json["retyped_columns"], serde_json::json!(["id (long -> int)"]));
+        assert_eq!(
+            json["retyped_columns"],
+            serde_json::json!(["id (long -> int)"])
+        );
         assert!(json["message"].as_str().unwrap().contains("a.b.t"));
     }
 
@@ -196,9 +228,15 @@ mod tests {
             Arc::new(LargeStringArray::from(vec![Some("x"), None])),
             Arc::new(Int64Array::from(vec![1, 2])),
         ];
-        let out = c.conform(&RecordBatch::try_new(Arc::new(incoming), columns).unwrap()).unwrap();
+        let out = c
+            .conform(&RecordBatch::try_new(Arc::new(incoming), columns).unwrap())
+            .unwrap();
         assert_eq!(out.schema(), table());
-        let names = out.column(1).as_any().downcast_ref::<StringArray>().unwrap();
+        let names = out
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
         assert!(names.value(0) == "x" && names.is_null(1));
     }
 
@@ -213,7 +251,9 @@ mod tests {
             Arc::new(Int64Array::from(vec![Some(1), None])),
             Arc::new(StringArray::from(vec!["x", "y"])),
         ];
-        let e = c.conform(&RecordBatch::try_new(Arc::new(incoming), columns).unwrap()).unwrap_err();
+        let e = c
+            .conform(&RecordBatch::try_new(Arc::new(incoming), columns).unwrap())
+            .unwrap_err();
         assert!(e.contains("\"id\" is required"), "{e}");
     }
 
@@ -229,15 +269,27 @@ mod tests {
             .is_none()
         };
         assert!(fits(DataType::Int32, DataType::Int16));
-        assert!(fits(DataType::Timestamp(us, None), DataType::Timestamp(TimeUnit::Millisecond, None)));
+        assert!(fits(
+            DataType::Timestamp(us, None),
+            DataType::Timestamp(TimeUnit::Millisecond, None)
+        ));
         assert!(fits(
             DataType::Timestamp(us, Some("+00:00".into())),
             DataType::Timestamp(us, Some("UTC".into()))
         ));
-        assert!(!fits(DataType::Timestamp(us, None), DataType::Timestamp(TimeUnit::Nanosecond, None)));
-        assert!(!fits(DataType::Timestamp(us, None), DataType::Timestamp(us, Some("UTC".into()))));
+        assert!(!fits(
+            DataType::Timestamp(us, None),
+            DataType::Timestamp(TimeUnit::Nanosecond, None)
+        ));
+        assert!(!fits(
+            DataType::Timestamp(us, None),
+            DataType::Timestamp(us, Some("UTC".into()))
+        ));
         assert!(!fits(DataType::Int32, DataType::UInt32));
-        assert!(!fits(DataType::Decimal128(10, 2), DataType::Decimal128(12, 2)));
+        assert!(!fits(
+            DataType::Decimal128(10, 2),
+            DataType::Decimal128(12, 2)
+        ));
         assert!(!fits(DataType::Utf8, DataType::Utf8View));
         let dictionary = DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
         assert!(!fits(DataType::Utf8, dictionary));
@@ -249,8 +301,18 @@ mod tests {
         let sent = Arc::new(Schema::new(vec![Field::new("n", DataType::Int16, true)]));
         let batch =
             RecordBatch::try_new(sent.clone(), vec![Arc::new(Int16Array::from(vec![7]))]).unwrap();
-        let out = Conformer::new("t", t, &sent).unwrap().conform(&batch).unwrap();
-        assert_eq!(out.column(0).as_any().downcast_ref::<Int32Array>().unwrap().value(0), 7);
+        let out = Conformer::new("t", t, &sent)
+            .unwrap()
+            .conform(&batch)
+            .unwrap();
+        assert_eq!(
+            out.column(0)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .value(0),
+            7
+        );
     }
 
     #[test]

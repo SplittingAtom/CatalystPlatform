@@ -11,7 +11,9 @@ pub mod models;
 use anyhow::Result;
 use tracing::{debug, info, warn};
 
-use models::{EvalRequest, EvalResponse, EvalResult, MaskingDirective, RowFilterDirective, TableRef};
+use models::{
+    EvalRequest, EvalResponse, EvalResult, MaskingDirective, RowFilterDirective, TableRef,
+};
 
 /// HTTP client for the Shield policy evaluation service.
 #[derive(Clone)]
@@ -64,7 +66,11 @@ impl ShieldClient {
                     denial_reason: None,
                 })
                 .collect();
-            return Ok(EvalResponse { results, masking: vec![], row_filters: vec![] });
+            return Ok(EvalResponse {
+                results,
+                masking: vec![],
+                row_filters: vec![],
+            });
         }
 
         let url = format!("{}/evaluate", self.base_url);
@@ -83,10 +89,16 @@ impl ShieldClient {
                     let status = response.status();
                     let body = response.text().await.unwrap_or_default();
                     if self.fail_open {
-                        warn!("Shield returned error {} (fail-open, allowing): {}", status, body);
+                        warn!(
+                            "Shield returned error {} (fail-open, allowing): {}",
+                            status, body
+                        );
                         Ok(Self::allow_all_response(request))
                     } else {
-                        warn!("Shield returned error {} (fail-closed, denying): {}", status, body);
+                        warn!(
+                            "Shield returned error {} (fail-closed, denying): {}",
+                            status, body
+                        );
                         anyhow::bail!(
                             "Shield policy evaluation failed ({}); denying query (fail-closed). \
                              Set SHIELD_FAIL_OPEN=true to allow queries when Shield is unavailable.",
@@ -186,7 +198,11 @@ impl ShieldClient {
         user_groups: &[String],
         is_super_admin: bool,
         table_identifiers: &[String],
-    ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
+    ) -> Result<(
+        Vec<EvalResult>,
+        Vec<MaskingDirective>,
+        Vec<RowFilterDirective>,
+    )> {
         self.evaluate_with_masking_full(
             user_id,
             user_groups,
@@ -207,7 +223,11 @@ impl ShieldClient {
         table_identifiers: &[String],
         user_email: &str,
         user_group_names: &[String],
-    ) -> Result<(Vec<EvalResult>, Vec<MaskingDirective>, Vec<RowFilterDirective>)> {
+    ) -> Result<(
+        Vec<EvalResult>,
+        Vec<MaskingDirective>,
+        Vec<RowFilterDirective>,
+    )> {
         if !self.enabled || table_identifiers.is_empty() {
             let results: Vec<EvalResult> = table_identifiers
                 .iter()
@@ -267,6 +287,10 @@ impl ShieldClient {
                 denial_reason: None,
             })
             .collect();
-        EvalResponse { results, masking: vec![], row_filters: vec![] }
+        EvalResponse {
+            results,
+            masking: vec![],
+            row_filters: vec![],
+        }
     }
 }

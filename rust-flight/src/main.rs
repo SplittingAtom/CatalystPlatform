@@ -26,7 +26,6 @@ use tracing::{error, info};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 mod admission;
-mod metrics;
 mod catalog;
 mod config;
 mod flight;
@@ -34,6 +33,7 @@ mod groups;
 mod http;
 mod ingest;
 mod lake_gate;
+mod metrics;
 mod policy;
 mod query;
 mod query_limits;
@@ -64,15 +64,19 @@ async fn main() -> Result<()> {
     let config = Config::from_env()?;
     info!(
         "Configuration loaded: flight={}:{}, http={}:{}, catalog={}",
-        config.flight.host, config.flight.port,
-        config.http.host, config.http.port,
+        config.flight.host,
+        config.flight.port,
+        config.http.host,
+        config.http.port,
         config.catalog.rest_uri
     );
 
     // Create Shield (data policies) client
-    let shield_client = Arc::new(
-        policy::ShieldClient::new(&config.shield.url, config.shield.enabled, config.shield.fail_open),
-    );
+    let shield_client = Arc::new(policy::ShieldClient::new(
+        &config.shield.url,
+        config.shield.enabled,
+        config.shield.fail_open,
+    ));
     if config.shield.enabled {
         info!("Shield data policies enabled: {}", config.shield.url);
     } else {
@@ -80,18 +84,14 @@ async fn main() -> Result<()> {
     }
 
     // Create group resolver for Shield policy evaluation
-    let group_resolver = Arc::new(
-        groups::GroupResolver::new(&config.groups)?,
-    );
+    let group_resolver = Arc::new(groups::GroupResolver::new(&config.groups)?);
     info!(
         "Group resolver configured: api={}, cache_ttl={}s",
         config.groups.python_api_url, config.groups.cache_ttl_seconds
     );
 
     // Create shared catalog client and query executor (used by both servers)
-    let catalog_client = Arc::new(
-        RestCatalogClient::from_config_and_env(&config.catalog)?,
-    );
+    let catalog_client = Arc::new(RestCatalogClient::from_config_and_env(&config.catalog)?);
     let mut executor = QueryExecutor::new(catalog_client.clone(), &config)?;
     executor.set_shield_client(shield_client);
     executor.set_group_resolver(group_resolver);
@@ -126,7 +126,11 @@ async fn main() -> Result<()> {
         }
         Arc::new(g)
     };
-    tokio::spawn(metrics::serve(gate.clone(), limiter.clone(), lake_gate.clone()));
+    tokio::spawn(metrics::serve(
+        gate.clone(),
+        limiter.clone(),
+        lake_gate.clone(),
+    ));
 
     // CAT-165: uploads (DoPut), off unless FLIGHT_PUT_ENABLED=true.
     let put = ingest::PutService::new(ingest::PutConfig::from_env()?);
@@ -146,13 +150,7 @@ async fn main() -> Result<()> {
     let flight_addr = config.flight_addr();
 
     // Create the HTTP server with the same shared executor
-    let http_router = http::create_router(
-        query_executor,
-        authenticator,
-        gate,
-        limiter,
-        lake_gate,
-    );
+    let http_router = http::create_router(query_executor, authenticator, gate, limiter, lake_gate);
     let http_addr = config.http_addr();
 
     info!("Starting Flight server on {}", flight_addr);

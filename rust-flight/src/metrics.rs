@@ -54,7 +54,10 @@ pub async fn serve(
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(DEFAULT_METRICS_PORT);
-    let app = Router::new().route("/metrics", get(move || render(gate.clone(), limiter.clone(), lake_gate.clone())));
+    let app = Router::new().route(
+        "/metrics",
+        get(move || render(gate.clone(), limiter.clone(), lake_gate.clone())),
+    );
     let addr = format!("0.0.0.0:{port}");
     match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => {

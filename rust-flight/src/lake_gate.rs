@@ -111,13 +111,16 @@ impl GbacMode {
             "off" => Ok(Self::Off),
             "audit" | "" => Ok(Self::Audit),
             "enforce" => Ok(Self::Enforce),
-            other => Err(format!("FLIGHT_LAKE_READ_GBAC must be off|audit|enforce, got {other:?}")),
+            other => Err(format!(
+                "FLIGHT_LAKE_READ_GBAC must be off|audit|enforce, got {other:?}"
+            )),
         }
     }
 }
 
 const MODE_ENV: &str = "FLIGHT_LAKE_READ_GBAC";
-const DENY_MESSAGE: &str = "query access required: your account lacks reader access to the query module";
+const DENY_MESSAGE: &str =
+    "query access required: your account lacks reader access to the query module";
 
 /// CAT-253: requires `query:reader`+ (or super admin) from the principal.
 /// No principal (auth disabled / deprecated local_jwt) fails the rule (M7):
@@ -131,7 +134,10 @@ pub struct PermissionLakeGate {
 
 impl PermissionLakeGate {
     pub fn new(mode: GbacMode) -> Self {
-        Self { mode, would_deny: AtomicU64::new(0) }
+        Self {
+            mode,
+            would_deny: AtomicU64::new(0),
+        }
     }
 
     /// Mode from `FLIGHT_LAKE_READ_GBAC` (default `audit`); an invalid value
@@ -168,7 +174,9 @@ impl LakeReadGate for PermissionLakeGate {
         match self.mode {
             GbacMode::Enforce => {
                 tracing::warn!("Lake read denied (query access required) principal={}", who);
-                Err(LakeReadDenied { reason: DENY_MESSAGE.to_string() })
+                Err(LakeReadDenied {
+                    reason: DENY_MESSAGE.to_string(),
+                })
             }
             _ => {
                 self.would_deny.fetch_add(1, Ordering::Relaxed);
@@ -234,7 +242,9 @@ pub mod testing {
             if scope == ReadScope::Listing {
                 *self.listings.lock().unwrap() += 1;
                 if self.deny_listing {
-                    return Err(LakeReadDenied { reason: "listing denied".into() });
+                    return Err(LakeReadDenied {
+                        reason: "listing denied".into(),
+                    });
                 }
             }
             let table_ids = scope.table_ids();
@@ -243,7 +253,9 @@ pub mod testing {
                 .unwrap()
                 .push((principal.map(|p| p.sub.clone()), table_ids.to_vec()));
             match table_ids.iter().find(|t| self.denied.contains(t)) {
-                Some(t) => Err(LakeReadDenied { reason: format!("no read access to {t}") }),
+                Some(t) => Err(LakeReadDenied {
+                    reason: format!("no read access to {t}"),
+                }),
                 None => Ok(()),
             }
         }
@@ -258,7 +270,10 @@ mod tests {
     async fn default_gate_allows_everything() {
         let gate = default_gate();
         assert!(gate.check(None, ReadScope::Listing).await.is_ok());
-        assert!(gate.check(None, ReadScope::Tables(&["c.n.t".to_string()])).await.is_ok());
+        assert!(gate
+            .check(None, ReadScope::Tables(&["c.n.t".to_string()]))
+            .await
+            .is_ok());
     }
 
     fn principal(super_admin: bool, query: Option<&str>, token_type: &str) -> Principal {
@@ -305,7 +320,10 @@ mod tests {
             principal(false, None, "service_key"),
             principal(false, None, "personal_key"),
         ] {
-            let err = g.check(Some(&p), ReadScope::Tables(&ids())).await.unwrap_err();
+            let err = g
+                .check(Some(&p), ReadScope::Tables(&ids()))
+                .await
+                .unwrap_err();
             assert!(err.to_string().contains("query access required"));
             // The listing itself is gated too.
             assert!(g.check(Some(&p), ReadScope::Listing).await.is_err());
@@ -315,16 +333,36 @@ mod tests {
     #[tokio::test]
     async fn audit_never_blocks_but_counts_would_denies() {
         let g = PermissionLakeGate::new(GbacMode::Audit);
-        assert!(g.check(Some(&principal(false, None, "jwt")), ReadScope::Tables(&ids())).await.is_ok());
-        assert!(g.check(Some(&principal(false, Some("reader"), "jwt")), ReadScope::Tables(&ids())).await.is_ok());
+        assert!(g
+            .check(
+                Some(&principal(false, None, "jwt")),
+                ReadScope::Tables(&ids())
+            )
+            .await
+            .is_ok());
+        assert!(g
+            .check(
+                Some(&principal(false, Some("reader"), "jwt")),
+                ReadScope::Tables(&ids())
+            )
+            .await
+            .is_ok());
         assert_eq!(g.would_deny_total(), 1);
-        assert!(g.render_prometheus().contains("flight_lake_read_gbac_would_deny_total{engine=\"datafusion\"} 1"));
+        assert!(g
+            .render_prometheus()
+            .contains("flight_lake_read_gbac_would_deny_total{engine=\"datafusion\"} 1"));
     }
 
     #[tokio::test]
     async fn off_skips_the_rule_entirely() {
         let g = PermissionLakeGate::new(GbacMode::Off);
-        assert!(g.check(Some(&principal(false, None, "jwt")), ReadScope::Tables(&ids())).await.is_ok());
+        assert!(g
+            .check(
+                Some(&principal(false, None, "jwt")),
+                ReadScope::Tables(&ids())
+            )
+            .await
+            .is_ok());
         assert_eq!(g.would_deny_total(), 0);
     }
 
@@ -358,7 +396,10 @@ mod tests {
     #[tokio::test]
     async fn listing_and_table_less_sql_are_distinguishable() {
         use super::testing::RecordingGate;
-        let gate = RecordingGate { deny_listing: true, ..Default::default() };
+        let gate = RecordingGate {
+            deny_listing: true,
+            ..Default::default()
+        };
         // Table-less SQL (`SELECT 1`) is an empty Tables scope, not a listing.
         assert!(gate.check(None, ReadScope::Tables(&[])).await.is_ok());
         assert!(gate.check(None, ReadScope::Listing).await.is_err());

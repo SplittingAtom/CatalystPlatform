@@ -74,7 +74,8 @@ pub async fn filter_visible(
         if gate
             .check(principal, ReadScope::Tables(std::slice::from_ref(&id)))
             .await
-            .is_ok() {
+            .is_ok()
+        {
             visible.push(id);
         }
     }
@@ -93,8 +94,7 @@ pub async fn ensure_visible(
     if table_ids.is_empty() {
         return Ok(());
     }
-    let visible =
-        filter_visible(executor, gate, principal, token, table_ids.to_vec()).await?;
+    let visible = filter_visible(executor, gate, principal, token, table_ids.to_vec()).await?;
     match table_ids.iter().find(|t| !visible.contains(t)) {
         Some(hidden) => Err(Status::not_found(format!("Table not found: {hidden}"))),
         None => Ok(()),
@@ -117,8 +117,14 @@ mod tests {
 
     fn user() -> Principal {
         Principal {
-            sub: "u-1".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
+            sub: "u-1".into(),
+            principal_type: "user".into(),
+            email: String::new(),
+            is_super_admin: false,
+            group_ids: vec![],
+            group_names: vec![],
+            token_type: "jwt".into(),
+            permissions: Default::default(),
         }
     }
 
@@ -130,23 +136,35 @@ mod tests {
         let mut ids = descriptor_table_ids(&sql);
         ids.sort();
         assert_eq!(ids, vec!["c.n.a", "c.n.b"]);
-        assert_eq!(descriptor_table_ids(&FlightDescriptor::new_cmd("c.n.t")), vec!["c.n.t"]);
+        assert_eq!(
+            descriptor_table_ids(&FlightDescriptor::new_cmd("c.n.t")),
+            vec!["c.n.t"]
+        );
         assert!(descriptor_table_ids(&FlightDescriptor::new_cmd("  ")).is_empty());
     }
 
     #[tokio::test]
     async fn gate_denial_hides_tables_from_listing_and_lookup() {
         let ex = executor();
-        let gate = RecordingGate { denied: vec!["c.n.secret".into()], ..Default::default() };
+        let gate = RecordingGate {
+            denied: vec!["c.n.secret".into()],
+            ..Default::default()
+        };
         let ids: Vec<String> = ["c.n.a", "c.n.secret", "c.n.b"].map(String::from).to_vec();
-        let visible = filter_visible(&ex, &gate, Some(&user()), None, ids).await.unwrap();
+        let visible = filter_visible(&ex, &gate, Some(&user()), None, ids)
+            .await
+            .unwrap();
         assert_eq!(visible, vec!["c.n.a", "c.n.b"]);
 
         let err = ensure_visible(&ex, &gate, Some(&user()), None, &["c.n.secret".into()])
             .await
             .unwrap_err();
         assert_eq!(err.code(), tonic::Code::NotFound);
-        assert!(ensure_visible(&ex, &gate, Some(&user()), None, &["c.n.a".into()]).await.is_ok());
+        assert!(
+            ensure_visible(&ex, &gate, Some(&user()), None, &["c.n.a".into()])
+                .await
+                .is_ok()
+        );
         // The gate saw the caller and each table.
         let calls = gate.calls.lock().unwrap();
         assert!(calls.iter().all(|(who, _)| who.as_deref() == Some("u-1")));
@@ -161,21 +179,44 @@ mod tests {
 
         // No query access (e.g. a service key without the module): nothing listed.
         let none = user();
-        assert!(filter_visible(&ex, &enforce, Some(&none), None, ids()).await.unwrap().is_empty());
-        let err = ensure_visible(&ex, &enforce, Some(&none), None, &["c.n.a".into()]).await.unwrap_err();
+        assert!(filter_visible(&ex, &enforce, Some(&none), None, ids())
+            .await
+            .unwrap()
+            .is_empty());
+        let err = ensure_visible(&ex, &enforce, Some(&none), None, &["c.n.a".into()])
+            .await
+            .unwrap_err();
         assert_eq!(err.code(), tonic::Code::NotFound);
 
         // Reader sees everything; so does a super admin with no module grants.
         let mut reader = user();
         reader.permissions.insert("query".into(), "reader".into());
-        assert_eq!(filter_visible(&ex, &enforce, Some(&reader), None, ids()).await.unwrap().len(), 2);
+        assert_eq!(
+            filter_visible(&ex, &enforce, Some(&reader), None, ids())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
         let mut admin = user();
         admin.is_super_admin = true;
-        assert_eq!(filter_visible(&ex, &enforce, Some(&admin), None, ids()).await.unwrap().len(), 2);
+        assert_eq!(
+            filter_visible(&ex, &enforce, Some(&admin), None, ids())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
 
         // Audit mode lists everything for the denied caller (and counts).
         let audit = PermissionLakeGate::new(GbacMode::Audit);
-        assert_eq!(filter_visible(&ex, &audit, Some(&none), None, ids()).await.unwrap().len(), 2);
+        assert_eq!(
+            filter_visible(&ex, &audit, Some(&none), None, ids())
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(audit.would_deny_total() >= 1);
     }
 

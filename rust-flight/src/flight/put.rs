@@ -54,12 +54,10 @@ pub async fn start(
         .get::<UploadEnd>()
         .cloned()
         .ok_or_else(|| Status::internal("Uploads are not available on this server"))?;
-    let permit = ctx
-        .service
-        .slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Status::resource_exhausted("Too many uploads are running; retry shortly"))?;
+    let permit =
+        ctx.service.slots.clone().try_acquire_owned().map_err(|_| {
+            Status::resource_exhausted("Too many uploads are running; retry shortly")
+        })?;
 
     let config = ctx.service.config.clone();
     let mut stream = request.into_inner();
@@ -67,8 +65,8 @@ pub async fn start(
         .await
         .map_err(|_| idle_status())??
         .ok_or_else(|| Status::invalid_argument("DoPut received no data"))?;
-    let target = PutDescriptor::parse(first.flight_descriptor.as_ref())
-        .map_err(Status::invalid_argument)?;
+    let target =
+        PutDescriptor::parse(first.flight_descriptor.as_ref()).map_err(Status::invalid_argument)?;
     let table_id = target.table_id();
 
     visibility::ensure_visible(
@@ -85,10 +83,12 @@ pub async fn start(
         .await
         .has_row_policy(token.as_deref(), principal.as_ref(), &table_id)
         .await
-        .map_err(|e| match e.downcast_ref::<crate::query::policy_view::PolicyError>() {
-            Some(p) => Status::failed_precondition(p.0.clone()),
-            None => visibility::policy_status(&e),
-        })?;
+        .map_err(
+            |e| match e.downcast_ref::<crate::query::policy_view::PolicyError>() {
+                Some(p) => Status::failed_precondition(p.0.clone()),
+                None => visibility::policy_status(&e),
+            },
+        )?;
     if row_policy {
         return Err(Status::failed_precondition(format!(
             "{table_id} has a row policy for you; uploads to it are not supported"
@@ -152,7 +152,11 @@ impl Upload {
 
         if let Err(status) = self.receive(first, rest, &end, &mut writer).await {
             metrics::failed();
-            info!("Upload {} to {table_id} refused: {}", self.put_id, status.message());
+            info!(
+                "Upload {} to {table_id} refused: {}",
+                self.put_id,
+                status.message()
+            );
             writer.abort().await;
             return Err(status);
         }
@@ -166,7 +170,11 @@ impl Upload {
             return Ok(put_result(0, 0, None));
         }
 
-        match self.catalog.append(&self.table, written.data_files.clone(), self.put_id).await {
+        match self
+            .catalog
+            .append(&self.table, written.data_files.clone(), self.put_id)
+            .await
+        {
             Ok(snapshot_id) => {
                 metrics::committed(rows, bytes);
                 let done = CompletedUpload {
@@ -218,11 +226,13 @@ impl Upload {
             iceberg::arrow::schema_to_arrow_schema(self.table.metadata().current_schema())
                 .map_err(|e| storage_status(&table_id, &e))?,
         );
-        let messages = futures::stream::once(async { Ok(first) }).chain(rest).map(|message| {
-            let message = message.map_err(|s| FlightError::Tonic(Box::new(s)))?;
-            refuse_compressed(&message)?;
-            Ok(message)
-        });
+        let messages = futures::stream::once(async { Ok(first) })
+            .chain(rest)
+            .map(|message| {
+                let message = message.map_err(|s| FlightError::Tonic(Box::new(s)))?;
+                refuse_compressed(&message)?;
+                Ok(message)
+            });
         let mut decoder = FlightDataDecoder::new(messages);
         let mut conformer: Option<Conformer> = None;
         loop {
@@ -234,7 +244,9 @@ impl Upload {
                 DecodedPayload::None => {}
                 DecodedPayload::Schema(incoming) => {
                     if conformer.is_some() {
-                        return Err(Status::invalid_argument("DoPut takes one schema per upload"));
+                        return Err(Status::invalid_argument(
+                            "DoPut takes one schema per upload",
+                        ));
                     }
                     conformer = Some(
                         Conformer::new(&table_id, arrow_schema.clone(), &incoming)
@@ -247,12 +259,17 @@ impl Upload {
                         .ok_or_else(|| Status::invalid_argument("DoPut needs a schema first"))?
                         .conform(&batch)
                         .map_err(Status::invalid_argument)?;
-                    writer.write(batch).await.map_err(|e| write_status(&table_id, e))?;
+                    writer
+                        .write(batch)
+                        .await
+                        .map_err(|e| write_status(&table_id, e))?;
                 }
             }
         }
         if !end.is_complete() {
-            return Err(Status::cancelled("The upload ended early; nothing was committed"));
+            return Err(Status::cancelled(
+                "The upload ended early; nothing was committed",
+            ));
         }
         if conformer.is_none() {
             return Err(Status::invalid_argument("DoPut received no schema"));
@@ -280,7 +297,9 @@ fn refuse_compressed(message: &FlightData) -> Result<(), FlightError> {
 
 fn put_result(rows: usize, files: usize, snapshot_id: Option<i64>) -> PutResult {
     let body = serde_json::json!({"rows": rows, "files": files, "snapshot_id": snapshot_id});
-    PutResult { app_metadata: body.to_string().into_bytes().into() }
+    PutResult {
+        app_metadata: body.to_string().into_bytes().into(),
+    }
 }
 
 fn idle_status() -> Status {
@@ -323,9 +342,9 @@ fn storage_status(table_id: &str, e: &iceberg::Error) -> Status {
 fn commit_status(e: CommitError) -> Status {
     match e {
         CommitError::Denied(m) => Status::permission_denied(m),
-        CommitError::Conflict(m) => {
-            Status::aborted(format!("Other writers got there first; retry the upload: {m}"))
-        }
+        CommitError::Conflict(m) => Status::aborted(format!(
+            "Other writers got there first; retry the upload: {m}"
+        )),
         CommitError::Rejected(m) => {
             Status::failed_precondition(format!("The catalog refused the commit: {m}"))
         }

@@ -296,8 +296,7 @@ impl Config {
                 region: env::var("S3_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
             },
             shield: ShieldConfig {
-                url: env::var("SHIELD_URL")
-                    .unwrap_or_else(|_| "http://localhost:8818".to_string()),
+                url: env::var("SHIELD_URL").unwrap_or_else(|_| "http://localhost:8818".to_string()),
                 enabled: env::var("SHIELD_ENABLED")
                     .unwrap_or_else(|_| "false".to_string())
                     .parse()
@@ -422,7 +421,10 @@ mod tests {
 
     #[test]
     fn test_auth_mode_parse() {
-        assert_eq!(AuthMode::parse("introspection").unwrap(), AuthMode::Introspection);
+        assert_eq!(
+            AuthMode::parse("introspection").unwrap(),
+            AuthMode::Introspection
+        );
         assert_eq!(AuthMode::parse(" Local_JWT ").unwrap(), AuthMode::LocalJwt);
         assert!(AuthMode::parse("none").is_err());
         assert!(AuthMode::parse("").is_err());

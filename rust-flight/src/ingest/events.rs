@@ -19,7 +19,10 @@ pub struct CompletedUpload {
 }
 
 fn payload(target: &PutDescriptor, done: &CompletedUpload) -> serde_json::Value {
-    let (catalog, namespace) = target.namespace.split_once('.').unwrap_or((&target.namespace, ""));
+    let (catalog, namespace) = target
+        .namespace
+        .split_once('.')
+        .unwrap_or((&target.namespace, ""));
     json!({
         "stream": "events:ingestion",
         "event_type": "ingestion.completed",
@@ -53,7 +56,10 @@ pub async fn publish_completed(
     let mut last = String::new();
     for wait_ms in [0, 250, 1000] {
         tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-        let mut request = client.post(&url).timeout(Duration::from_secs(5)).json(&body);
+        let mut request = client
+            .post(&url)
+            .timeout(Duration::from_secs(5))
+            .json(&body);
         if let Some(token) = token {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
@@ -68,5 +74,8 @@ pub async fn publish_completed(
             Err(_) => last = "no answer".to_string(),
         }
     }
-    tracing::warn!("ingestion.completed for {} was not published: {last}", target.table_id());
+    tracing::warn!(
+        "ingestion.completed for {} was not published: {last}",
+        target.table_id()
+    );
 }

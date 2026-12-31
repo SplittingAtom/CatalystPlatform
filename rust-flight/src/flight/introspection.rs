@@ -17,8 +17,8 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
@@ -170,7 +170,10 @@ impl IntrospectionResponse {
         if self.ver.as_deref() != Some(SUPPORTED_CONTRACT_VERSION) {
             return Err(IntrospectionError::UnsupportedVersion);
         }
-        let sub = self.sub.filter(|s| !s.is_empty()).ok_or(IntrospectionError::Malformed)?;
+        let sub = self
+            .sub
+            .filter(|s| !s.is_empty())
+            .ok_or(IntrospectionError::Malformed)?;
         let principal = Principal {
             sub,
             principal_type: self.principal_type.ok_or(IntrospectionError::Malformed)?,
@@ -237,7 +240,13 @@ impl IntrospectionCache {
                 }
             }
         }
-        entries.insert(key, CacheEntry { principal, expires_at: now + lifetime });
+        entries.insert(
+            key,
+            CacheEntry {
+                principal,
+                expires_at: now + lifetime,
+            },
+        );
     }
 
     #[cfg(test)]
@@ -332,7 +341,8 @@ impl IntrospectionClient {
         credential: &Credential,
         client_ip: Option<IpAddr>,
     ) -> Result<Option<Principal>, IntrospectionError> {
-        self.introspect_at(credential, client_ip, Instant::now()).await
+        self.introspect_at(credential, client_ip, Instant::now())
+            .await
     }
 
     async fn introspect_at(
@@ -393,9 +403,15 @@ impl IntrospectionClient {
         match build().send().await {
             Ok(response) => Ok(response),
             Err(e) if !e.is_timeout() && (e.is_connect() || e.is_request()) => {
-                debug!("Introspection connection failed ({}); retrying once", e.without_url());
+                debug!(
+                    "Introspection connection failed ({}); retrying once",
+                    e.without_url()
+                );
                 build().send().await.map_err(|e| {
-                    warn!("Introspection request failed after retry: {}", e.without_url());
+                    warn!(
+                        "Introspection request failed after retry: {}",
+                        e.without_url()
+                    );
                     IntrospectionError::Transport
                 })
             }
@@ -419,8 +435,10 @@ impl IntrospectionClient {
             warn!("Introspection endpoint returned HTTP {}", status.as_u16());
             return Err(IntrospectionError::Status(status.as_u16()));
         }
-        let body: IntrospectionResponse =
-            response.json().await.map_err(|_| IntrospectionError::Malformed)?;
+        let body: IntrospectionResponse = response
+            .json()
+            .await
+            .map_err(|_| IntrospectionError::Malformed)?;
 
         match body.into_principal()? {
             Some((principal, exp)) => {
@@ -470,7 +488,10 @@ mod tests {
         })
     }
 
-    async fn handler(State(m): State<Mock>, headers: HeaderMap) -> (axum::http::StatusCode, Json<Value>) {
+    async fn handler(
+        State(m): State<Mock>,
+        headers: HeaderMap,
+    ) -> (axum::http::StatusCode, Json<Value>) {
         m.calls.fetch_add(1, Ordering::SeqCst);
         let delay = *m.delay_ms.lock().unwrap();
         if delay > 0 {
@@ -505,7 +526,9 @@ mod tests {
         let mock = Mock::default();
         *mock.status.lock().unwrap() = 200;
         *mock.ver.lock().unwrap() = "1".to_string();
-        let app = Router::new().route("/auth/introspect", post(handler)).with_state(mock.clone());
+        let app = Router::new()
+            .route("/auth/introspect", post(handler))
+            .with_state(mock.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -525,7 +548,10 @@ mod tests {
 
     #[test]
     fn credential_from_headers() {
-        assert_eq!(Credential::from_headers(None, Some(SK)), Some(Credential::ApiKey(SK.into())));
+        assert_eq!(
+            Credential::from_headers(None, Some(SK)),
+            Some(Credential::ApiKey(SK.into()))
+        );
         assert_eq!(
             Credential::from_headers(Some(&format!("Bearer {PK}")), None),
             Some(Credential::ApiKey(PK.into()))
@@ -555,15 +581,36 @@ mod tests {
     async fn active_for_all_three_credential_types() {
         let (url, _) = mock_server().await;
         let c = client(&url, 30, 100);
-        let jwt = c.introspect(&Credential::Bearer(JWT.into()), None).await.unwrap().unwrap();
-        assert_eq!((jwt.sub.as_str(), jwt.token_type.as_str()), ("user-1", "jwt"));
+        let jwt = c
+            .introspect(&Credential::Bearer(JWT.into()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (jwt.sub.as_str(), jwt.token_type.as_str()),
+            ("user-1", "jwt")
+        );
         assert_eq!(jwt.group_ids, vec!["g1"]);
         assert_eq!(jwt.group_names, vec!["analysts"]);
-        assert_eq!(jwt.permissions.get("query").map(String::as_str), Some("reader"));
+        assert_eq!(
+            jwt.permissions.get("query").map(String::as_str),
+            Some("reader")
+        );
         assert!(jwt.can_read_lake());
-        let sk = c.introspect(&Credential::ApiKey(SK.into()), None).await.unwrap().unwrap();
-        assert_eq!((sk.sub.as_str(), sk.principal_type.as_str()), ("svc-1", "service_account"));
-        let pk = c.introspect(&Credential::ApiKey(PK.into()), None).await.unwrap().unwrap();
+        let sk = c
+            .introspect(&Credential::ApiKey(SK.into()), None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (sk.sub.as_str(), sk.principal_type.as_str()),
+            ("svc-1", "service_account")
+        );
+        let pk = c
+            .introspect(&Credential::ApiKey(PK.into()), None)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(pk.token_type, "personal_key");
     }
 
@@ -596,9 +643,13 @@ mod tests {
         let cred = Credential::ApiKey(SK.into());
         let t0 = Instant::now();
         c.introspect_at(&cred, None, t0).await.unwrap();
-        c.introspect_at(&cred, None, t0 + Duration::from_secs(29)).await.unwrap();
+        c.introspect_at(&cred, None, t0 + Duration::from_secs(29))
+            .await
+            .unwrap();
         assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
-        c.introspect_at(&cred, None, t0 + Duration::from_secs(31)).await.unwrap();
+        c.introspect_at(&cred, None, t0 + Duration::from_secs(31))
+            .await
+            .unwrap();
         assert_eq!(mock.calls.load(Ordering::SeqCst), 2);
     }
 
@@ -606,13 +657,27 @@ mod tests {
     async fn cache_never_outlives_credential_exp() {
         let cache = IntrospectionCache::new(Duration::from_secs(60), 10);
         let p = Principal {
-            sub: "u".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
+            sub: "u".into(),
+            principal_type: "user".into(),
+            email: String::new(),
+            is_super_admin: false,
+            group_ids: vec![],
+            group_names: vec![],
+            token_type: "jwt".into(),
+            permissions: Default::default(),
         };
         let now = Instant::now();
-        cache.insert([1; 32], p.clone(), Some(unix_now() + 5), now).await;
-        assert!(cache.get(&[1; 32], now + Duration::from_secs(4)).await.is_some());
-        assert!(cache.get(&[1; 32], now + Duration::from_secs(6)).await.is_none());
+        cache
+            .insert([1; 32], p.clone(), Some(unix_now() + 5), now)
+            .await;
+        assert!(cache
+            .get(&[1; 32], now + Duration::from_secs(4))
+            .await
+            .is_some());
+        assert!(cache
+            .get(&[1; 32], now + Duration::from_secs(6))
+            .await
+            .is_none());
         // Already-expired credentials are not cached at all.
         cache.insert([2; 32], p, Some(unix_now() - 1), now).await;
         assert!(cache.get(&[2; 32], now).await.is_none());
@@ -622,12 +687,25 @@ mod tests {
     async fn cache_is_bounded() {
         let cache = IntrospectionCache::new(Duration::from_secs(30), 2);
         let p = Principal {
-            sub: "u".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
+            sub: "u".into(),
+            principal_type: "user".into(),
+            email: String::new(),
+            is_super_admin: false,
+            group_ids: vec![],
+            group_names: vec![],
+            token_type: "jwt".into(),
+            permissions: Default::default(),
         };
         let now = Instant::now();
         for i in 0..5u8 {
-            cache.insert([i; 32], p.clone(), None, now + Duration::from_millis(i as u64)).await;
+            cache
+                .insert(
+                    [i; 32],
+                    p.clone(),
+                    None,
+                    now + Duration::from_millis(i as u64),
+                )
+                .await;
         }
         assert_eq!(cache.len().await, 2);
         // The newest entries survive.
@@ -641,10 +719,16 @@ mod tests {
         let c = client(&url, 30, 100);
         *mock.status.lock().unwrap() = 503;
         let cred = Credential::ApiKey(SK.into());
-        assert!(matches!(c.introspect(&cred, None).await, Err(IntrospectionError::Status(503))));
+        assert!(matches!(
+            c.introspect(&cred, None).await,
+            Err(IntrospectionError::Status(503))
+        ));
         assert_eq!(c.cache().len().await, 0);
         *mock.status.lock().unwrap() = 429;
-        assert!(matches!(c.introspect(&cred, None).await, Err(IntrospectionError::Status(429))));
+        assert!(matches!(
+            c.introspect(&cred, None).await,
+            Err(IntrospectionError::Status(429))
+        ));
     }
 
     #[tokio::test]
@@ -668,8 +752,13 @@ mod tests {
         let (url, mock) = mock_server().await;
         let c = client(&url, 30, 100);
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
-        assert_eq!(mock.forwarded_for.lock().unwrap().as_deref(), Some("203.0.113.7"));
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip))
+            .await
+            .unwrap();
+        assert_eq!(
+            mock.forwarded_for.lock().unwrap().as_deref(),
+            Some("203.0.113.7")
+        );
     }
 
     const EDGE: &str = "edge-secret";
@@ -680,19 +769,50 @@ mod tests {
         let ip = |edge, xff, peer, secret| client_ip(edge, xff, peer, secret);
         // Attested: right-most hop (Traefik appends), never the forgeable left-most.
         assert_eq!(
-            ip(Some(EDGE), Some("198.51.100.1, 203.0.113.7"), Some(peer), Some(EDGE)),
+            ip(
+                Some(EDGE),
+                Some("198.51.100.1, 203.0.113.7"),
+                Some(peer),
+                Some(EDGE)
+            ),
             "203.0.113.7".parse().ok()
         );
         // Missing / wrong header or no configured secret: peer.
-        assert_eq!(ip(None, Some("203.0.113.7"), Some(peer), Some(EDGE)), Some(peer));
-        assert_eq!(ip(Some("nope"), Some("203.0.113.7"), Some(peer), Some(EDGE)), Some(peer));
-        assert_eq!(ip(Some(EDGE), Some("203.0.113.7"), Some(peer), None), Some(peer));
-        assert_eq!(ip(Some(""), Some("203.0.113.7"), Some(peer), Some("")), Some(peer));
+        assert_eq!(
+            ip(None, Some("203.0.113.7"), Some(peer), Some(EDGE)),
+            Some(peer)
+        );
+        assert_eq!(
+            ip(Some("nope"), Some("203.0.113.7"), Some(peer), Some(EDGE)),
+            Some(peer)
+        );
+        assert_eq!(
+            ip(Some(EDGE), Some("203.0.113.7"), Some(peer), None),
+            Some(peer)
+        );
+        assert_eq!(
+            ip(Some(""), Some("203.0.113.7"), Some(peer), Some("")),
+            Some(peer)
+        );
         // Garbled chain falls back to the peer; no peer and nothing trusted is None.
-        assert_eq!(ip(Some(EDGE), Some("not-an-ip\r\nX-Evil: 1"), Some(peer), Some(EDGE)), Some(peer));
-        assert_eq!(ip(Some(EDGE), Some("1.2.3.4, junk"), Some(peer), Some(EDGE)), Some(peer));
+        assert_eq!(
+            ip(
+                Some(EDGE),
+                Some("not-an-ip\r\nX-Evil: 1"),
+                Some(peer),
+                Some(EDGE)
+            ),
+            Some(peer)
+        );
+        assert_eq!(
+            ip(Some(EDGE), Some("1.2.3.4, junk"), Some(peer), Some(EDGE)),
+            Some(peer)
+        );
         assert_eq!(ip(None, None, Some(peer), Some(EDGE)), Some(peer));
-        assert_eq!(ip(Some(EDGE), Some("2001:db8::1"), None, Some(EDGE)), "2001:db8::1".parse().ok());
+        assert_eq!(
+            ip(Some(EDGE), Some("2001:db8::1"), None, Some(EDGE)),
+            "2001:db8::1".parse().ok()
+        );
         assert_eq!(ip(None, None, None, None), None);
     }
 
@@ -702,9 +822,14 @@ mod tests {
         let mut c = client(&url, 30, 100);
         c.edge_secret = Some(EDGE.to_string());
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip))
+            .await
+            .unwrap();
         assert_eq!(mock.edge.lock().unwrap().as_deref(), Some(EDGE));
-        assert_eq!(mock.forwarded_for.lock().unwrap().as_deref(), Some("203.0.113.7"));
+        assert_eq!(
+            mock.forwarded_for.lock().unwrap().as_deref(),
+            Some("203.0.113.7")
+        );
     }
 
     #[tokio::test]
@@ -712,16 +837,22 @@ mod tests {
         let (url, mock) = mock_server().await;
         let c = client(&url, 30, 100);
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        c.introspect(&Credential::ApiKey(SK.into()), Some(ip)).await.unwrap();
+        c.introspect(&Credential::ApiKey(SK.into()), Some(ip))
+            .await
+            .unwrap();
         assert_eq!(mock.edge.lock().unwrap().as_deref(), None);
     }
 
     #[test]
     fn active_response_without_sub_is_malformed() {
-        let r: IntrospectionResponse =
-            serde_json::from_value(json!({"active": true, "ver": "1", "principal_type": "user", "token_type": "jwt"}))
-                .unwrap();
-        assert!(matches!(r.into_principal(), Err(IntrospectionError::Malformed)));
+        let r: IntrospectionResponse = serde_json::from_value(
+            json!({"active": true, "ver": "1", "principal_type": "user", "token_type": "jwt"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            r.into_principal(),
+            Err(IntrospectionError::Malformed)
+        ));
     }
 
     /// CAT-267: concurrent misses for one credential make exactly one call.
@@ -733,14 +864,19 @@ mod tests {
         let tasks: Vec<_> = (0..20)
             .map(|_| {
                 let c = c.clone();
-                tokio::spawn(async move { c.introspect(&Credential::Bearer(JWT.into()), None).await })
+                tokio::spawn(
+                    async move { c.introspect(&Credential::Bearer(JWT.into()), None).await },
+                )
             })
             .collect();
         for t in tasks {
             assert_eq!(t.await.unwrap().unwrap().unwrap().sub, "user-1");
         }
         assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
-        assert!(c.inflight.lock().await.is_empty(), "single-flight locks are cleaned up");
+        assert!(
+            c.inflight.lock().await.is_empty(),
+            "single-flight locks are cleaned up"
+        );
     }
 
     /// Different credentials never wait on each other's single-flight lock.
@@ -784,8 +920,16 @@ mod tests {
             }
         });
         let c = client(&format!("http://{addr}/auth/introspect"), 30, 100);
-        let principal = c.introspect(&Credential::Bearer(JWT.into()), None).await.unwrap().unwrap();
+        let principal = c
+            .introspect(&Credential::Bearer(JWT.into()), None)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(principal.sub, "user-1");
-        assert_eq!(accepted.load(Ordering::SeqCst), 2, "one failed attempt + one retry");
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            2,
+            "one failed attempt + one retry"
+        );
     }
 }

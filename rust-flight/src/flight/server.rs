@@ -7,9 +7,8 @@ use crate::admission::{GateConfig, GateError, QueryGate};
 use anyhow::{Context, Result};
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
-    Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightEndpoint,
-    FlightInfo, HandshakeRequest, HandshakeResponse, PollInfo, PutResult, SchemaResult,
-    Ticket,
+    Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightEndpoint, FlightInfo,
+    HandshakeRequest, HandshakeResponse, PollInfo, PutResult, SchemaResult, Ticket,
 };
 use futures::stream::BoxStream;
 use futures::StreamExt;
@@ -26,11 +25,11 @@ use crate::flight::authenticator::{
     unauthenticated_outcome, AuthFailure, AuthOutcome, Authenticator,
 };
 use crate::flight::introspection::Credential;
-use crate::query::executor::QueryExecutor;
 use crate::flight::visibility;
 use crate::ingest::upload_end::TrackUploadEnd;
 use crate::ingest::{PutConfig, PutService};
 use crate::lake_gate::{self, LakeReadGate, ReadScope};
+use crate::query::executor::QueryExecutor;
 use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
 /// Arrow Flight server for the Catalyst AI Datalake.
@@ -190,7 +189,10 @@ impl FlightServiceImpl {
         // gRPC (:8816) has no proxy in front, so a client-sent x-forwarded-for
         // is untrusted: attribute rate limits to the real transport peer.
         let ip = request.remote_addr().map(|a| a.ip());
-        authenticator.authenticate(credential, ip).await.map_err(auth_status)
+        authenticator
+            .authenticate(credential, ip)
+            .await
+            .map_err(auth_status)
     }
 
     /// Per-principal query rate limit (CAT-256). Skipped when there is no
@@ -203,8 +205,14 @@ impl FlightServiceImpl {
         let Some(principal) = principal else {
             return Ok(());
         };
-        let admitted = request.metadata().get(ADMISSION_HEADER).and_then(|v| v.to_str().ok());
-        self.limiter.check(&principal.sub, admitted).await.map_err(rate_limited_status)
+        let admitted = request
+            .metadata()
+            .get(ADMISSION_HEADER)
+            .and_then(|v| v.to_str().ok());
+        self.limiter
+            .check(&principal.sub, admitted)
+            .await
+            .map_err(rate_limited_status)
     }
 
     /// Maximum query length in bytes (100KB), consistent with HTTP endpoint.
@@ -218,7 +226,8 @@ impl FlightServiceImpl {
         // Check query length (consistent with HTTP endpoint limit).
         if ticket_str.len() > Self::MAX_QUERY_LENGTH {
             return Err(Status::invalid_argument(format!(
-                "Query exceeds maximum length ({} bytes)", Self::MAX_QUERY_LENGTH
+                "Query exceeds maximum length ({} bytes)",
+                Self::MAX_QUERY_LENGTH
             )));
         }
 
@@ -342,10 +351,7 @@ impl FlightService for FlightServiceImpl {
 
         let flight_info = FlightInfo::new()
             .with_descriptor(descriptor.clone())
-            .with_endpoint(
-                FlightEndpoint::new()
-                    .with_ticket(Ticket::new(descriptor.cmd.clone())),
-            );
+            .with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(descriptor.cmd.clone())));
 
         Ok(Response::new(flight_info))
     }
@@ -368,7 +374,8 @@ impl FlightService for FlightServiceImpl {
             )
             .await
             .map_err(|e| Status::permission_denied(e.to_string()))?;
-        self.enforce_rate_limit(&request, principal.as_ref()).await?;
+        self.enforce_rate_limit(&request, principal.as_ref())
+            .await?;
 
         info!("Executing query: {}", sql);
 
@@ -424,7 +431,8 @@ impl FlightService for FlightServiceImpl {
         let caller = self.authenticate(&request).await?;
         crate::ingest::may_write(self.authenticator.is_some(), caller.principal.as_ref())
             .map_err(Status::permission_denied)?;
-        self.enforce_rate_limit(&request, caller.principal.as_ref()).await?;
+        self.enforce_rate_limit(&request, caller.principal.as_ref())
+            .await?;
         super::put::start(
             super::put::PutContext {
                 service: &self.put,
@@ -543,8 +551,9 @@ impl FlightService for FlightServiceImpl {
 
         // Parse table identifier into namespace + table
         let (namespace, table_name) =
-            crate::catalog::RestCatalogClient::parse_table_identifier(&table_id)
-                .map_err(|e| Status::invalid_argument(format!("Invalid table identifier: {}", e)))?;
+            crate::catalog::RestCatalogClient::parse_table_identifier(&table_id).map_err(|e| {
+                Status::invalid_argument(format!("Invalid table identifier: {}", e))
+            })?;
 
         // Load table metadata from REST catalog
         let table_response = self
@@ -580,10 +589,12 @@ impl FlightService for FlightServiceImpl {
             .await
             .shield_masks(token.as_deref(), principal.as_ref(), &table_id)
             .await
-            .map_err(|e| match e.downcast_ref::<crate::query::policy_view::PolicyError>() {
-                Some(p) => Status::failed_precondition(p.0.clone()),
-                None => visibility::policy_status(&e),
-            })?;
+            .map_err(
+                |e| match e.downcast_ref::<crate::query::policy_view::PolicyError>() {
+                    Some(p) => Status::failed_precondition(p.0.clone()),
+                    None => visibility::policy_status(&e),
+                },
+            )?;
         let arrow_fields =
             crate::query::policy_view::masked_fields(&table_id, &arrow_fields, &masks);
         let arrow_schema = arrow_schema::Schema::new(arrow_fields);
@@ -653,9 +664,7 @@ fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataTy
             "binary" | "fixed" => DataType::Binary,
             other if other.starts_with("decimal(") => {
                 // Parse decimal(precision, scale)
-                let inner = other
-                    .trim_start_matches("decimal(")
-                    .trim_end_matches(')');
+                let inner = other.trim_start_matches("decimal(").trim_end_matches(')');
                 let parts: Vec<&str> = inner.split(',').collect();
                 if parts.len() == 2 {
                     let precision = parts[0].trim().parse().unwrap_or(38);
@@ -676,8 +685,7 @@ fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataTy
                         .get("element")
                         .map(iceberg_type_to_arrow)
                         .unwrap_or(DataType::Utf8);
-                    let element_field =
-                        arrow_schema::Field::new("element", element_type, true);
+                    let element_field = arrow_schema::Field::new("element", element_type, true);
                     DataType::List(Arc::new(element_field))
                 }
                 "map" => {
@@ -711,8 +719,10 @@ fn iceberg_type_to_arrow(field_type: &serde_json::Value) -> arrow_schema::DataTy
                                 .filter_map(|f| {
                                     let name = f.get("name")?.as_str()?;
                                     let ft = f.get("type")?;
-                                    let required =
-                                        f.get("required").and_then(|v| v.as_bool()).unwrap_or(false);
+                                    let required = f
+                                        .get("required")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
                                     Some(arrow_schema::Field::new(
                                         name,
                                         iceberg_type_to_arrow(ft),
@@ -738,7 +748,9 @@ mod rate_limit_tests {
 
     #[test]
     fn rate_limit_maps_to_resource_exhausted_with_retry_after() {
-        let status = rate_limited_status(RateLimited { retry_after_secs: 42 });
+        let status = rate_limited_status(RateLimited {
+            retry_after_secs: 42,
+        });
         assert_eq!(status.code(), tonic::Code::ResourceExhausted);
         assert!(status.message().contains("RATE_LIMITED"));
         assert_eq!(status.metadata().get("retry-after").unwrap(), "42");

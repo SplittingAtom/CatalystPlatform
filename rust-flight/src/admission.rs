@@ -48,18 +48,26 @@ impl GateConfig {
                 parse(&get, QUEUE_TIMEOUT_ENV, 10_000, 0, 600_000) as u64,
             ),
             query_timeout: Duration::from_secs(
-                parse(&get, QUERY_TIMEOUT_ENV, 110, 1, 86_400) as u64,
+                parse(&get, QUERY_TIMEOUT_ENV, 110, 1, 86_400) as u64
             ),
         }
     }
 
     pub fn from_env() -> Self {
-        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2);
         Self::from_lookup(|k| std::env::var(k).ok(), cpus)
     }
 }
 
-fn parse(get: &impl Fn(&str) -> Option<String>, key: &str, default: usize, min: usize, max: usize) -> usize {
+fn parse(
+    get: &impl Fn(&str) -> Option<String>,
+    key: &str,
+    default: usize,
+    min: usize,
+    max: usize,
+) -> usize {
     match get(key) {
         None => default,
         Some(raw) => match raw.trim().parse::<usize>() {
@@ -85,7 +93,9 @@ impl std::fmt::Display for GateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GateError::Busy => write!(f, "DataFusion engine is busy; retry in {RETRY_AFTER_SECS}s"),
-            GateError::Timeout(d) => write!(f, "Query exceeded the {}s server time limit", d.as_secs()),
+            GateError::Timeout(d) => {
+                write!(f, "Query exceeded the {}s server time limit", d.as_secs())
+            }
         }
     }
 }
@@ -162,17 +172,26 @@ impl QueryGate {
             return Ok(Admission { _permit: permit });
         }
         // Reserve a queue position; refuse if the queue is already full.
-        let reserved = self.queued.fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
-            (q < self.config.queue_max).then_some(q + 1)
-        });
+        let reserved = self
+            .queued
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+                (q < self.config.queue_max).then_some(q + 1)
+            });
         if reserved.is_err() {
             self.rejected.fetch_add(1, Ordering::Relaxed);
             return Err(GateError::Busy);
         }
         // The guard releases the queue position even if this future is dropped
         // mid-wait (client disconnected), so the queue never fills with ghosts.
-        let _position = QueuePosition { gate: self, started: Instant::now() };
-        let waited = tokio::time::timeout(self.config.queue_timeout, self.slots.clone().acquire_owned()).await;
+        let _position = QueuePosition {
+            gate: self,
+            started: Instant::now(),
+        };
+        let waited = tokio::time::timeout(
+            self.config.queue_timeout,
+            self.slots.clone().acquire_owned(),
+        )
+        .await;
         match waited {
             Ok(Ok(permit)) => {
                 self.admitted.fetch_add(1, Ordering::Relaxed);
@@ -257,12 +276,34 @@ mod tests {
     fn config_defaults_and_validation() {
         let env: HashMap<&str, &str> = HashMap::new();
         let c = GateConfig::from_lookup(|k| env.get(k).map(|s| s.to_string()), 2);
-        assert_eq!(c, GateConfig { max_concurrent: 4, queue_max: 16, queue_timeout: Duration::from_secs(10), query_timeout: Duration::from_secs(110) });
-        let env: HashMap<&str, &str> = [(MAX_CONCURRENT_ENV, "3"), (QUEUE_MAX_ENV, "0"), (QUEUE_TIMEOUT_ENV, "junk"), (QUERY_TIMEOUT_ENV, "0")].into();
+        assert_eq!(
+            c,
+            GateConfig {
+                max_concurrent: 4,
+                queue_max: 16,
+                queue_timeout: Duration::from_secs(10),
+                query_timeout: Duration::from_secs(110)
+            }
+        );
+        let env: HashMap<&str, &str> = [
+            (MAX_CONCURRENT_ENV, "3"),
+            (QUEUE_MAX_ENV, "0"),
+            (QUEUE_TIMEOUT_ENV, "junk"),
+            (QUERY_TIMEOUT_ENV, "0"),
+        ]
+        .into();
         let c = GateConfig::from_lookup(|k| env.get(k).map(|s| s.to_string()), 2);
         assert_eq!((c.max_concurrent, c.queue_max), (3, 0));
-        assert_eq!(c.queue_timeout, Duration::from_secs(10), "invalid falls back");
-        assert_eq!(c.query_timeout, Duration::from_secs(110), "0 is out of range");
+        assert_eq!(
+            c.queue_timeout,
+            Duration::from_secs(10),
+            "invalid falls back"
+        );
+        assert_eq!(
+            c.query_timeout,
+            Duration::from_secs(110),
+            "0 is out of range"
+        );
     }
 
     #[tokio::test]
@@ -283,10 +324,18 @@ mod tests {
     async fn rejects_when_queue_full_or_wait_expires() {
         let g = gate(1, 0, 1_000, 60);
         let _held = g.admit().await.unwrap();
-        assert_eq!(g.admit().await.unwrap_err(), GateError::Busy, "queue_max=0 rejects at once");
+        assert_eq!(
+            g.admit().await.unwrap_err(),
+            GateError::Busy,
+            "queue_max=0 rejects at once"
+        );
         let g = gate(1, 1, 50, 60);
         let _held = g.admit().await.unwrap();
-        assert_eq!(g.admit().await.unwrap_err(), GateError::Busy, "queue wait expires");
+        assert_eq!(
+            g.admit().await.unwrap_err(),
+            GateError::Busy,
+            "queue wait expires"
+        );
         assert_eq!(g.stats().rejected_total, 1);
         assert_eq!(g.stats().queued, 0);
     }
@@ -303,7 +352,11 @@ mod tests {
         drop(held); // client disconnected mid-stream
         tokio::time::sleep(Duration::from_millis(20)).await;
         let s = g.stats();
-        assert_eq!((s.in_flight, s.queued), (0, 0), "no leaked slot or queue position");
+        assert_eq!(
+            (s.in_flight, s.queued),
+            (0, 0),
+            "no leaked slot or queue position"
+        );
         assert!(g.run(async {}).await.is_ok());
     }
 
@@ -346,8 +399,14 @@ mod tests {
     #[test]
     fn prometheus_text_has_all_series() {
         let text = gate(2, 4, 100, 10).render_prometheus();
-        for name in ["flight_queries_in_flight 0", "flight_queries_queued 0", "flight_queries_rejected_total 0",
-                     "flight_queries_timeouts_total 0", "flight_queries_max_concurrent 2", "flight_queue_wait_seconds_sum 0"] {
+        for name in [
+            "flight_queries_in_flight 0",
+            "flight_queries_queued 0",
+            "flight_queries_rejected_total 0",
+            "flight_queries_timeouts_total 0",
+            "flight_queries_max_concurrent 2",
+            "flight_queue_wait_seconds_sum 0",
+        ] {
             assert!(text.contains(name), "missing {name}");
         }
     }
