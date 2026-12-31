@@ -3,7 +3,7 @@
 //! This module validates JWT tokens using the shared SUPABASE_JWT_SECRET,
 //! enabling seamless authentication between the Python API and Rust Flight server.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
@@ -112,7 +112,6 @@ impl JwtValidator {
         debug!("Token validated successfully for user: {}", claims.sub);
         Ok(claims)
     }
-
 }
 
 #[cfg(test)]

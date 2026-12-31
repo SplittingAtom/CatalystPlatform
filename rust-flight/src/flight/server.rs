@@ -3,7 +3,7 @@
 //! This module implements the Arrow Flight service that streams query results
 //! to clients using Apache Arrow's columnar format.
 
-use crate::admission::{GateConfig, GateError, QueryGate};
+use crate::admission::{GateError, QueryGate};
 use anyhow::{Context, Result};
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
@@ -25,8 +25,8 @@ use crate::flight::authenticator::{
 use crate::flight::introspection::Credential;
 use crate::flight::visibility;
 use crate::ingest::upload_end::TrackUploadEnd;
-use crate::ingest::{PutConfig, PutService};
-use crate::lake_gate::{self, LakeReadGate, ReadScope};
+use crate::ingest::PutService;
+use crate::lake_gate::{LakeReadGate, ReadScope};
 use crate::query::executor::QueryExecutor;
 use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
@@ -43,7 +43,6 @@ pub struct FlightServer {
 }
 
 impl FlightServer {
-
     /// Create a Flight server with pre-created shared resources.
     #[allow(clippy::too_many_arguments)]
     pub fn with_shared(

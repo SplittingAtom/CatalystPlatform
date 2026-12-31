@@ -448,6 +448,7 @@ impl RestCatalogClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn only_a_definite_refusal_counts_as_not_committed() {
