@@ -89,4 +89,6 @@ This replaces live data. Agree on it first, and take a fresh backup if the serve
    `kubectl exec -i`. Check it, then rename the two. Keep the old one until everything works.
 3. `catalog-roles.sql` and `app-roles.sql` set the roles' passwords to those of that night. If one was
    changed since, set it again (`k3sdocs/operations.md`, Secret Rotation).
-4. Scale back up and read a table.
+4. For the catalog server, run `scripts/db/catalog-roles.sh` once the restored database has its final
+   name. A dump does not carry the database's owner or who may connect to it.
+5. Scale back up and read a table.
