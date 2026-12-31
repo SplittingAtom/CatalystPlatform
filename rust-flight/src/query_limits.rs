@@ -449,7 +449,8 @@ fn to_hex(bytes: &[u8]) -> String {
         })
 }
 
-/// Build the header value the API sends (also used by tests).
+/// Build the header value the API sends.
+#[cfg(test)]
 pub fn sign_admission(secret: &[u8], principal: &str, unix_ts: u64) -> String {
     let mac = hmac_sha256(secret, format!("{principal}.{unix_ts}").as_bytes());
     format!("{unix_ts}.{}", to_hex(&mac))

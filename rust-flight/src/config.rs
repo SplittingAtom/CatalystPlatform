@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::env;
 
 /// Server configuration loaded from environment variables.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct Config {
     /// Flight server configuration
     pub flight: FlightConfig,
@@ -19,6 +19,7 @@ pub struct Config {
     pub catalog: CatalogConfig,
 
     /// S3 storage configuration (fallback)
+    #[allow(dead_code)]
     pub s3: S3Config,
 
     /// Authentication configuration
@@ -60,7 +61,8 @@ pub struct CatalogConfig {
     /// Iceberg REST Catalog URI (Python API)
     pub rest_uri: String,
 
-    /// Catalog prefix (e.g., "catalyst")
+    /// Catalog prefix (e.g., "catalyst"); part of `rest_uri`, not read on its own
+    #[allow(dead_code)]
     pub prefix: String,
 
     /// Request timeout in seconds
@@ -68,6 +70,7 @@ pub struct CatalogConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // settings that exist, but the catalog supplies the values
 pub struct S3Config {
     /// S3 endpoint URL (for fallback)
     pub endpoint: String,
@@ -233,20 +236,6 @@ impl Default for GroupConfig {
         Self {
             python_api_url: "http://localhost:8000".to_string(),
             cache_ttl_seconds: 300,
-        }
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            flight: FlightConfig::default(),
-            http: HttpConfig::default(),
-            catalog: CatalogConfig::default(),
-            s3: S3Config::default(),
-            shield: ShieldConfig::default(),
-            auth: AuthConfig::default(),
-            groups: GroupConfig::default(),
         }
     }
 }

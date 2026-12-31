@@ -3,7 +3,7 @@
 //! This module implements the Arrow Flight service that streams query results
 //! to clients using Apache Arrow's columnar format.
 
-use crate::admission::{GateConfig, GateError, QueryGate};
+use crate::admission::{GateError, QueryGate};
 use anyhow::{Context, Result};
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
@@ -11,8 +11,6 @@ use arrow_flight::{
     HandshakeRequest, HandshakeResponse, PollInfo, PutResult, SchemaResult, Ticket,
 };
 use futures::stream::BoxStream;
-use futures::StreamExt;
-use std::pin::Pin;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tonic::transport::Server;
@@ -27,8 +25,8 @@ use crate::flight::authenticator::{
 use crate::flight::introspection::Credential;
 use crate::flight::visibility;
 use crate::ingest::upload_end::TrackUploadEnd;
-use crate::ingest::{PutConfig, PutService};
-use crate::lake_gate::{self, LakeReadGate, ReadScope};
+use crate::ingest::PutService;
+use crate::lake_gate::{LakeReadGate, ReadScope};
 use crate::query::executor::QueryExecutor;
 use crate::query_limits::{QueryRateLimiter, ADMISSION_HEADER, RATE_LIMITED_DETAIL};
 
@@ -45,35 +43,6 @@ pub struct FlightServer {
 }
 
 impl FlightServer {
-    /// Create a new Flight server instance.
-    pub fn new(config: Config) -> Result<Self> {
-        // Create catalog client
-        let catalog_client = Arc::new(
-            RestCatalogClient::from_config_and_env(&config.catalog)
-                .context("Failed to create catalog client")?,
-        );
-
-        // Create query executor
-        let query_executor = Arc::new(RwLock::new(
-            QueryExecutor::new(catalog_client.clone(), &config)
-                .context("Failed to create query executor")?,
-        ));
-
-        // Create JWT validator if auth is enabled
-        let authenticator = Authenticator::from_config(&config.auth)?;
-
-        Ok(Self {
-            config,
-            catalog_client,
-            query_executor,
-            gate: Arc::new(QueryGate::new(GateConfig::from_env())),
-            limiter: Arc::new(QueryRateLimiter::from_env()),
-            lake_gate: lake_gate::default_gate(),
-            authenticator,
-            put: PutService::new(PutConfig::default()),
-        })
-    }
-
     /// Create a Flight server with pre-created shared resources.
     #[allow(clippy::too_many_arguments)]
     pub fn with_shared(
@@ -260,7 +229,7 @@ impl FlightService for FlightServiceImpl {
     /// Handshake for authentication.
     async fn handshake(
         &self,
-        request: Request<Streaming<HandshakeRequest>>,
+        _request: Request<Streaming<HandshakeRequest>>,
     ) -> Result<Response<Self::HandshakeStream>, Status> {
         debug!("Handshake request received");
 

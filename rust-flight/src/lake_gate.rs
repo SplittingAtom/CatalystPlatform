@@ -12,7 +12,6 @@
 //! independent, additional read policy.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use async_trait::async_trait;
 
@@ -46,6 +45,7 @@ pub enum ReadScope<'a> {
 
 impl ReadScope<'_> {
     /// The referenced table ids (empty for a listing).
+    #[cfg(test)]
     pub fn table_ids(&self) -> &[String] {
         match self {
             Self::Listing => &[],
@@ -72,10 +72,12 @@ pub trait LakeReadGate: Send + Sync {
     }
 }
 
-/// The current gate: allows every read.
+/// A gate that allows every read, for tests.
+#[cfg(test)]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AllowAllGate;
 
+#[cfg(test)]
 #[async_trait]
 impl LakeReadGate for AllowAllGate {
     async fn check(
@@ -85,11 +87,6 @@ impl LakeReadGate for AllowAllGate {
     ) -> Result<(), LakeReadDenied> {
         Ok(())
     }
-}
-
-/// The gate the servers use unless another is supplied.
-pub fn default_gate() -> Arc<dyn LakeReadGate> {
-    Arc::new(AllowAllGate)
 }
 
 /// Rollout mode of [`PermissionLakeGate`].
@@ -267,8 +264,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn default_gate_allows_everything() {
-        let gate = default_gate();
+    async fn allow_all_gate_allows_everything() {
+        let gate = AllowAllGate;
         assert!(gate.check(None, ReadScope::Listing).await.is_ok());
         assert!(gate
             .check(None, ReadScope::Tables(&["c.n.t".to_string()]))

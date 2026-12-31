@@ -235,7 +235,7 @@ impl ValkeyShared {
                 redis::aio::ConnectionManager::new_with_config(self.client.clone(), cfg)
             })
             .await
-            .map(Clone::clone)
+            .cloned()
             .map_err(|e| StoreError(e.to_string()))
     }
 }

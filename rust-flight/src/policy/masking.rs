@@ -235,7 +235,7 @@ pub fn check_hash_salt_with(
                 .get("hash_salt")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
-                .map_or(true, |s| s.is_empty() || s == DEFAULT_SALT)
+                .is_none_or(|s| s.is_empty() || s == DEFAULT_SALT)
     });
     if uses_default {
         Err(DEFAULT_SALT_REFUSAL)
@@ -335,9 +335,9 @@ fn mask_partial(column: &ArrayRef, config: &HashMap<String, serde_json::Value>) 
                 builder.append_value(&val);
             } else {
                 let masked_len = char_count - show_last;
-                let masked: String = std::iter::repeat(mask_char).take(masked_len).collect();
+                let masked: String = std::iter::repeat_n(mask_char, masked_len).collect();
                 let visible: String = val.chars().skip(masked_len).collect();
-                builder.append_value(&format!("{}{}", masked, visible));
+                builder.append_value(format!("{}{}", masked, visible));
             }
         }
     }
@@ -849,7 +849,7 @@ mod tests {
             false,
         )]));
         let batch =
-            RecordBatch::try_new(schema, vec![Arc::new(Float64Array::from(vec![3.14]))]).unwrap();
+            RecordBatch::try_new(schema, vec![Arc::new(Float64Array::from(vec![3.5]))]).unwrap();
         let directives = vec![directive("c.n.t", "score", "hash")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 

@@ -5,11 +5,10 @@
 
 use anyhow::{Context, Result};
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::config::CatalogConfig;
 
@@ -21,12 +20,6 @@ pub struct RestCatalogClient {
 
     /// Base URI for the REST API
     base_uri: String,
-
-    /// Catalog prefix
-    prefix: String,
-
-    /// Request timeout
-    timeout: Duration,
 
     /// Service auth token (for internal requests)
     service_token: Option<String>,
@@ -49,6 +42,7 @@ pub struct LoadTableResponse {
 
 /// Simplified table metadata (we extract what we need).
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct TableMetadata {
     /// Table format version
     #[serde(rename = "format-version")]
@@ -96,6 +90,7 @@ pub struct TableSchema {
 
 /// Schema field definition.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct SchemaField {
     pub id: i32,
     pub name: String,
@@ -107,6 +102,7 @@ pub struct SchemaField {
 
 /// Partition specification.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct PartitionSpec {
     #[serde(rename = "spec-id")]
     pub spec_id: i32,
@@ -115,6 +111,7 @@ pub struct PartitionSpec {
 
 /// Partition field definition.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct PartitionField {
     #[serde(rename = "field-id")]
     pub field_id: i32,
@@ -147,6 +144,7 @@ pub struct ListTablesResponse {
 
 /// Table identifier from list response.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct TableIdentifier {
     pub namespace: Vec<String>,
     pub name: String,
@@ -208,8 +206,6 @@ impl RestCatalogClient {
         Ok(Self {
             client,
             base_uri,
-            prefix: config.prefix.clone(),
-            timeout: Duration::from_secs(config.timeout_seconds),
             service_token: None,
         })
     }
@@ -238,16 +234,6 @@ impl RestCatalogClient {
         Ok(client)
     }
 
-    /// Set the authentication token for subsequent requests.
-    pub fn set_token(&mut self, token: Option<String>) {
-        self.service_token = token;
-    }
-
-    /// Build a request with optional authentication.
-    fn build_request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        self.build_request_with_token(method, url, None)
-    }
-
     /// Build a request authenticated as the service identity when one is
     /// configured, otherwise as the caller (`token`).
     fn build_request_with_token(
@@ -265,14 +251,6 @@ impl RestCatalogClient {
             request = request.header("Authorization", format!("Bearer {}", t));
         }
         request
-    }
-
-    /// Load table metadata including S3 credentials.
-    ///
-    /// This is the CRITICAL method for query execution - it fetches the table
-    /// metadata and S3 credentials needed to read Parquet files.
-    pub async fn load_table(&self, namespace: &str, table: &str) -> Result<LoadTableResponse> {
-        self.load_table_with_token(namespace, table, None).await
     }
 
     /// Load table metadata with explicit authentication token.
@@ -386,11 +364,6 @@ impl RestCatalogClient {
         })
     }
 
-    /// List all namespaces.
-    pub async fn list_namespaces(&self) -> Result<Vec<Vec<String>>> {
-        self.list_namespaces_with_token(None).await
-    }
-
     /// List all namespaces with explicit authentication token.
     pub async fn list_namespaces_with_token(
         &self,
@@ -412,11 +385,6 @@ impl RestCatalogClient {
 
         let ns_response: ListNamespacesResponse = response.json().await?;
         Ok(ns_response.namespaces)
-    }
-
-    /// List tables in a namespace.
-    pub async fn list_tables(&self, namespace: &str) -> Result<Vec<String>> {
-        self.list_tables_with_token(namespace, None).await
     }
 
     /// List tables in a namespace with explicit authentication token.
@@ -452,21 +420,6 @@ impl RestCatalogClient {
             .collect())
     }
 
-    /// Check if a table exists.
-    pub async fn table_exists(&self, namespace: &str, table: &str) -> Result<bool> {
-        let url = format!(
-            "{}/namespaces/{}/tables/{}",
-            self.base_uri, namespace, table
-        );
-
-        let response = self
-            .build_request(reqwest::Method::HEAD, &url)
-            .send()
-            .await?;
-
-        Ok(response.status().is_success())
-    }
-
     /// Parse a full table identifier (catalog.namespace.table) into components.
     pub fn parse_table_identifier(identifier: &str) -> Result<(String, String)> {
         let parts: Vec<&str> = identifier.split('.').collect();
@@ -495,6 +448,7 @@ impl RestCatalogClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn only_a_definite_refusal_counts_as_not_committed() {

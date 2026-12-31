@@ -44,7 +44,6 @@ use crate::policy::models::{MaskingDirective, RowFilterDirective};
 use crate::policy::ShieldClient;
 use crate::query::policy_view::{self, PolicyError};
 use crate::storage::read_cache;
-use crate::storage::S3StorageConfig;
 
 /// Planner options for every caller-supplied statement: queries only.
 ///
@@ -378,12 +377,8 @@ impl QueryExecutor {
         self.group_resolver = Some(resolver);
     }
 
-    /// Execute a SQL query and return results as Arrow RecordBatches.
-    pub async fn execute_sql(&self, sql: &str) -> Result<Vec<RecordBatch>> {
-        self.execute_sql_with_token(sql, None).await
-    }
-
     /// Execute a SQL query with explicit authentication token.
+    #[cfg(test)]
     pub async fn execute_sql_with_token(
         &self,
         sql: &str,
@@ -701,11 +696,6 @@ impl QueryExecutor {
         Ok(Some(batch))
     }
 
-    /// Register a table with DataFusion using REST Catalog metadata.
-    async fn register_table(&self, table_id: &str) -> Result<()> {
-        self.register_table_with_token(table_id, None).await
-    }
-
     /// Register a table with explicit authentication token.
     ///
     /// Attempts native Iceberg manifest-based registration first for partition
@@ -775,7 +765,7 @@ impl QueryExecutor {
         }
         if let Some(handle) = &handle {
             self.ctx
-                .register_table(&session_name(table_id), handle.clone())
+                .register_table(session_name(table_id), handle.clone())
                 .context("Failed to register Iceberg table with DataFusion")?;
         }
         tables.insert(
@@ -1147,19 +1137,6 @@ impl QueryExecutor {
         }
     }
 
-    /// Get the DataFusion session context.
-    pub fn context(&self) -> &SessionContext {
-        &self.ctx
-    }
-
-    /// Clear registered tables (useful for testing).
-    pub fn clear_tables(&self) {
-        self.registered_tables
-            .lock()
-            .expect("registered_tables mutex poisoned")
-            .clear();
-    }
-
     /// Reset the session by creating a fresh DataFusion `SessionContext`.
     ///
     /// This invalidates all cached table registrations, forcing tables to be
@@ -1366,7 +1343,7 @@ mod tests {
                 read_only_sql_options(),
             )
             .await;
-        assert!(ctx.table_exist("leak").unwrap() == false);
+        assert!(!ctx.table_exist("leak").unwrap());
     }
 
     use super::parse_metadata_count;

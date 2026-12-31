@@ -174,7 +174,7 @@ impl QueryGate {
         // Reserve a queue position; refuse if the queue is already full.
         let reserved = self
             .queued
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
                 (q < self.config.queue_max).then_some(q + 1)
             });
         if reserved.is_err() {

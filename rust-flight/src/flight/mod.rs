@@ -9,5 +9,3 @@ pub mod introspection;
 pub mod put;
 pub mod server;
 pub mod visibility;
-
-pub use server::FlightServer;
