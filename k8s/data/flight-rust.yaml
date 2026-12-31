@@ -76,7 +76,7 @@ spec:
                       - compute7.atom.splittingatom.io
       containers:
         - name: flight-rust
-          image: localhost:30500/catalyst/flight-rust@sha256:e0e22893c050b3fcce0393cdae1a02830277a4232d308a6f2b6b2ffb545e270c
+          image: localhost:30500/catalyst/flight-rust@sha256:8c38abbf9329eaa67edb31cff04d8ca2c58283b797557838f286c3e77344f096
           ports:
             - containerPort: 8816
               name: grpc

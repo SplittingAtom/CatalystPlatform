@@ -82,7 +82,7 @@ spec:
                 - compute7.atom.splittingatom.io
       containers:
       - name: duckdb-query
-        image: localhost:30500/catalyst/api@sha256:512f8b952c7903be676a5d2daa007c4a8f736e11c4b8dae33b9c160932590770
+        image: localhost:30500/catalyst/api@sha256:3cc7911024a758a1bb386484f9131d671ff7eb07147ad7b94b10ea9f6abba56b
         command:
         - python
         - -m
