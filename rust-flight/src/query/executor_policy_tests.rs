@@ -239,3 +239,63 @@ async fn shield_masks_reports_the_callers_masks_for_metadata_calls() {
         "no identity fails closed"
     );
 }
+
+#[tokio::test]
+async fn ctes_run_with_masks_and_row_filters_on_their_tables() {
+    let ex = executor(Some("exec-test-salt")).await;
+    // The table has three rows; the row filter leaves two (CAT-320).
+    for (sql, rows) in [
+        (
+            "WITH c AS (SELECT id, email FROM gate0.demo.customers) SELECT * FROM c",
+            2,
+        ),
+        (
+            "WITH c AS (SELECT id, email FROM gate0.demo.customers) \
+             SELECT t.id, c.email, upper(t.email) FROM c JOIN gate0.demo.customers t ON t.id = c.id",
+            2,
+        ),
+        (
+            "WITH c AS (SELECT id, email FROM gate0.demo.customers) \
+             SELECT a.email, b.email FROM c a JOIN c b ON a.id = b.id",
+            2,
+        ),
+        (
+            "WITH a AS (SELECT * FROM gate0.demo.customers), b AS (SELECT email FROM a) \
+             SELECT * FROM b",
+            2,
+        ),
+    ] {
+        let batches = ex
+            .execute_sql_as(sql, None, Some(&user()))
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+        assert_eq!(
+            batches.iter().map(|b| b.num_rows()).sum::<usize>(),
+            rows,
+            "{sql}"
+        );
+        let values = texts(&batches);
+        assert!(
+            !values.iter().any(|v| v.to_lowercase().contains("@x.com")),
+            "{sql}: {values:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cte_is_no_way_around_the_table_check() {
+    let ex = executor(Some("exec-test-salt")).await;
+    for sql in [
+        // The session name, inside a CTE, as the name of one, and next to one.
+        "WITH c AS (SELECT * FROM gate0_demo_customers) SELECT * FROM c",
+        "WITH gate0_demo_customers AS (SELECT 1 AS id) SELECT * FROM gate0_demo_customers",
+        "WITH c AS (SELECT 1 AS id) SELECT * FROM c, gate0_demo_customers",
+        "WITH c AS (SELECT * FROM information_schema.tables) SELECT * FROM c",
+        // Names used where the CTE is not in scope.
+        "WITH c AS (SELECT * FROM c) SELECT * FROM c",
+        "SELECT * FROM (WITH c AS (SELECT 1 AS id) SELECT * FROM c) s JOIN c ON true",
+    ] {
+        let result = ex.execute_sql_as(sql, None, Some(&user())).await;
+        assert!(result.is_err(), "{sql} was not refused");
+    }
+}
