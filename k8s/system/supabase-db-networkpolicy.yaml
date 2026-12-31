@@ -1,0 +1,43 @@
+# CAT-372: who may connect to the app database (users, roles, API keys, configuration).
+#
+# Same-namespace podSelectors only: Foundry workspaces and every other namespace are
+# refused, and so is a pod in `catalyst` that is not listed. A new client needs a line
+# here. `kubectl exec` into the database pod and the kubelet are not affected.
+#
+# k3s adds a new pod to the rule a moment after it starts and refuses it until then, so
+# a client must retry its first connection (db-backup waits for the database).
+#
+# Check:    scripts/verify-db-netpol.sh
+# Rollback: kubectl delete networkpolicy supabase-db -n catalyst   (instant)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: supabase-db
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: supabase-db
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: catalyst
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: supabase-db
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app.kubernetes.io/name: api}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: compute}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: duckdb-query}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: scheduler-worker}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: serving}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: models}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: catalyst-models}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: shield}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: supabase-auth}}
+    - podSelector: {matchLabels: {app: workspaces-bff}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: postgres-exporter-app}}
+    - podSelector: {matchLabels: {app.kubernetes.io/name: db-backup}}
+    ports:
+    - protocol: TCP
+      port: 5432
