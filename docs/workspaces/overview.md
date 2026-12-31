@@ -377,7 +377,7 @@ back (`409`); its files can still be recovered on the Storage page.
 
 ## Deploy
 
-Sync source to compute5, the build host (`~/catalyst-src`), build and push
+Sync source to compute7, the build host (`~/catalyst-src`), build and push
 there, then roll out with `kubectl` on compute1:
 
 | Component | Build | Rollout |

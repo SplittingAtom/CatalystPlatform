@@ -145,7 +145,7 @@ sensitivity curves driven by batch inference.
 - **Container**: builtin `automl-studio` (application type, port 8000; image
   `workspace-automl-studio` in the Forgejo registry). Seeded by
   `docker/supabase/migrations/automl_studio_container.sql`; image built by
-  `scripts/build-automl-studio.sh` on compute5 (the build host). The studio's XGBoost is
+  `scripts/build-automl-studio.sh` on compute7 (the build host). The studio's XGBoost is
   pinned to the same minor as the `catalyst-mlserver` image so deployed
   boosters always load.
 - **Access**: the studio holds a key (`CATALYST_DEPLOY_KEY`) that can only deploy

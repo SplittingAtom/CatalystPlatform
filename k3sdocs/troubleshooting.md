@@ -106,8 +106,8 @@ effects: Longhorn control-plane pods on compute1 evicted, Longhorn volume
 deletions stuck terminating.
 
 **Cause:** Until 2026-12-27 the deploy workflow built images **on compute1**
-(`docker build` in `~/catalyst-src`); builds now run on compute5, which has a
-455G root disk. k3s runs pods via **containerd**, so these Docker images are
+(`docker build` in `~/catalyst-src`); builds now run on compute7, which has a
+466G root disk. k3s runs pods via **containerd**, so these Docker images are
 pure build leftovers that never get cleaned and fill compute1's small root LV
 (`/dev/mapper/ubuntu--vg-ubuntu--lv`, ~57G). `/var/lib/longhorn` is a separate
 458G disk and is unaffected — it's the **root fs** that fills.
@@ -122,7 +122,7 @@ sudo kubectl delete pods -A --field-selector=status.phase=Failed
 sudo systemctl restart k3s        # control-plane node — API blips ~30-60s, running pods survive
 ```
 
-**Prevention:** build on compute5, never on compute1. On compute5, run
+**Prevention:** build on compute7, never on compute1. On compute7, run
 `sudo docker builder prune -af && sudo docker image prune -af` periodically;
 its root disk is large but still shared with the kubelet.
 

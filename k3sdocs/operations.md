@@ -53,9 +53,9 @@ sudo kubectl exec -it supabase-db-0 -n catalyst -- psql -U supabase -d supabase
 When code changes are pushed:
 
 ```bash
-# rsync the source from the dev machine to compute5 (the build host), then
-# build and push ON COMPUTE5; run the kubectl lines ON COMPUTE1.
-ssh claude@compute5.atom.splittingatom.io
+# rsync the source from the dev machine to compute7 (the build host), then
+# build and push ON COMPUTE7; run the kubectl lines ON COMPUTE1.
+ssh claude@compute7.atom.splittingatom.io
 cd ~/catalyst-src
 
 sudo docker build -t localhost:30500/catalyst/api:latest -f Dockerfile .
@@ -81,6 +81,23 @@ sudo docker build \
 sudo docker push localhost:30500/catalyst/ui:latest
 sudo kubectl rollout restart deployment/ui -n catalyst
 ```
+
+### Build host setup (compute7)
+
+compute7 also runs pods, so builds there go through a BuildKit container limited
+to 7 of the 12 CPUs and 8 GB of memory. To recreate it (Docker 29.4 from
+Docker's apt repository is already installed):
+
+```bash
+sudo docker buildx create --name capped --driver docker-container \
+  --driver-opt network=host,cpu-period=100000,cpu-quota=700000,memory=8g,default-load=true \
+  --use --bootstrap
+sudo docker buildx install   # without this, plain `docker build` ignores the limited builder
+```
+
+Check it: the first line of a build must read `building with "capped" instance`.
+A cgroup parent in `daemon.json` does not limit builds. The limited builder keeps
+its own cache: clear it with `sudo docker buildx prune -af`.
 
 ## Database Operations
 

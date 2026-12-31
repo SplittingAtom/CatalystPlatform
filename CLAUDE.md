@@ -76,9 +76,9 @@ Catalyst runs on a **7-node k3s cluster** at `*.atom.splittingatom.io` (migrated
 | compute2.atom.splittingatom.io | 192.168.1.81 | Agent |
 | compute3.atom.splittingatom.io | 192.168.1.82 | Agent |
 | compute4.atom.splittingatom.io | 192.168.1.83 | Agent |
-| compute5.atom.splittingatom.io | 192.168.1.84 | Agent + image build host (12 CPU, joined 2026-11-25) |
+| compute5.atom.splittingatom.io | 192.168.1.84 | Agent (12 CPU, joined 2026-11-25); build host until 2026-12-31 |
 | compute6.atom.splittingatom.io | 192.168.1.85 | Agent (12 CPU, joined 2026-11-25) |
-| compute7.atom.splittingatom.io | 192.168.1.86 | Agent (12 CPU, joined 2026-11-25) |
+| compute7.atom.splittingatom.io | 192.168.1.86 | Agent + image build host (12 CPU, joined 2026-11-25) |
 
 > **Adding a node:** create `/etc/rancher/k3s/registries.yaml` on it (copy from any existing node) and `systemctl restart k3s-agent` *before* Catalyst pods land there — without it, every `localhost:30500` / `registry.catalyst.local:30500` pull fails (HTTPS vs plain-HTTP registry). Existing pods never move on their own: `kubectl rollout restart` the stateless deployments to rebalance. Give the node its own DNS record too: without one, the `*.atom` wildcard resolves its name to compute1 (.80).
 
@@ -309,16 +309,18 @@ sudo kubectl rollout restart deployment/api -n catalyst
 ### Deploying Code Changes
 
 ```bash
-# 1. Sync source to the BUILD HOST, compute5 (455 GB root disk, Docker 29.4).
+# 1. Sync source to the BUILD HOST, compute7 (466 GB root disk, Docker 29.4).
+#    Its default builder is limited to 7 CPUs and 8 GB, because pods run there
+#    too (setup: k3sdocs/operations.md). Not compute5: it hosts postgres.
 #    Do not build on compute1: its 115 GB root fills with build leftovers and
 #    DiskPressure on the control plane stalls the whole cluster.
 rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
   --exclude='__pycache__' --exclude='.env' \
-  ./ claude@compute5.atom.splittingatom.io:~/catalyst-src/
+  ./ claude@compute7.atom.splittingatom.io:~/catalyst-src/
 
-# 2. On compute5, rebuild and push the relevant image. `localhost:30500` is a
+# 2. On compute7, rebuild and push the relevant image. `localhost:30500` is a
 #    NodePort, so the same image name and digest work from every node.
-ssh claude@compute5.atom.splittingatom.io
+ssh claude@compute7.atom.splittingatom.io
 cd ~/catalyst-src
 
 # API (the scheduler-worker AND compute deployments share this image)
