@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, StringBuilder, new_null_array};
+use arrow::array::{new_null_array, Array, ArrayRef, StringBuilder};
 #[cfg(test)]
 use arrow::datatypes::{DataType, Field, Schema};
 #[cfg(test)]
@@ -123,13 +123,19 @@ fn apply_masking_to_batch(
         Err(e) => {
             // SECURITY: Never return unmasked data on masking failure.
             // Build an all-redacted batch instead.
-            tracing::error!("Failed to create masked RecordBatch: {} — returning fully redacted batch", e);
+            tracing::error!(
+                "Failed to create masked RecordBatch: {} — returning fully redacted batch",
+                e
+            );
             let redacted_cols: Vec<ArrayRef> = schema
                 .fields()
                 .iter()
-                .map(|_| mask_redact(&(Arc::new(arrow::array::StringArray::from(
-                    vec![""; batch.num_rows()]
-                )) as ArrayRef)))
+                .map(|_| {
+                    mask_redact(
+                        &(Arc::new(arrow::array::StringArray::from(vec![""; batch.num_rows()]))
+                            as ArrayRef),
+                    )
+                })
                 .collect();
             let redacted_fields: Vec<Arc<Field>> = schema
                 .fields()
@@ -165,7 +171,9 @@ fn array_value_to_string(column: &dyn Array, index: usize) -> String {
         Err(e) => {
             tracing::warn!(
                 "Failed to format array value at index {} (type {:?}): {}",
-                index, column.data_type(), e
+                index,
+                column.data_type(),
+                e
             );
             String::from("<conversion error>")
         }
@@ -227,7 +235,7 @@ pub fn check_hash_salt_with(
                 .get("hash_salt")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
-                .map_or(true, |s| s.is_empty() || s == DEFAULT_SALT)
+                .is_none_or(|s| s.is_empty() || s == DEFAULT_SALT)
     });
     if uses_default {
         Err(DEFAULT_SALT_REFUSAL)
@@ -241,7 +249,11 @@ pub fn check_hash_salt(directives: &[MaskingDirective]) -> Result<(), &'static s
     let allow = std::env::var(ALLOW_DEFAULT_SALT_ENV)
         .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
-    check_hash_salt_with(directives, std::env::var("MASKING_HASH_SALT").ok().as_deref(), allow)
+    check_hash_salt_with(
+        directives,
+        std::env::var("MASKING_HASH_SALT").ok().as_deref(),
+        allow,
+    )
 }
 
 pub fn render_default_salt_metric(in_use: bool) -> String {
@@ -252,10 +264,7 @@ pub fn render_default_salt_metric(in_use: bool) -> String {
     )
 }
 
-fn mask_hash(
-    column: &ArrayRef,
-    config: &HashMap<String, serde_json::Value>,
-) -> ArrayRef {
+fn mask_hash(column: &ArrayRef, config: &HashMap<String, serde_json::Value>) -> ArrayRef {
     // Clamp hash_length to 1..64 (SHA-256 produces 64 hex chars).
     let hash_length = config
         .get("hash_length")
@@ -299,10 +308,7 @@ fn mask_nullify(column: &ArrayRef) -> ArrayRef {
     new_null_array(column.data_type(), column.len())
 }
 
-fn mask_partial(
-    column: &ArrayRef,
-    config: &HashMap<String, serde_json::Value>,
-) -> ArrayRef {
+fn mask_partial(column: &ArrayRef, config: &HashMap<String, serde_json::Value>) -> ArrayRef {
     // Clamp show_last to 0..100 to prevent abuse.
     let show_last = config
         .get("show_last")
@@ -329,9 +335,9 @@ fn mask_partial(
                 builder.append_value(&val);
             } else {
                 let masked_len = char_count - show_last;
-                let masked: String = std::iter::repeat(mask_char).take(masked_len).collect();
+                let masked: String = std::iter::repeat_n(mask_char, masked_len).collect();
                 let visible: String = val.chars().skip(masked_len).collect();
-                builder.append_value(&format!("{}{}", masked, visible));
+                builder.append_value(format!("{}{}", masked, visible));
             }
         }
     }
@@ -434,22 +440,31 @@ mod tests {
 
     #[test]
     fn redact_replaces_values_with_stars() {
-        let batch = make_batch(vec!["Alice", "Bob"], vec!["a@x.com", "b@x.com"], vec![30, 25]);
+        let batch = make_batch(
+            vec!["Alice", "Bob"],
+            vec!["a@x.com", "b@x.com"],
+            vec![30, 25],
+        );
         let directives = vec![directive("c.n.t", "email", "redact")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 
         let emails = string_values(&result[0], "email");
-        assert_eq!(emails, vec![Some("***".to_string()), Some("***".to_string())]);
+        assert_eq!(
+            emails,
+            vec![Some("***".to_string()), Some("***".to_string())]
+        );
     }
 
     #[test]
     fn redact_preserves_nulls() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("email", DataType::Utf8, true),
-        ]));
+        let schema = Arc::new(Schema::new(vec![Field::new("email", DataType::Utf8, true)]));
         let batch = RecordBatch::try_new(
             schema,
-            vec![Arc::new(StringArray::from(vec![Some("a@x.com"), None, Some("c@x.com")]))],
+            vec![Arc::new(StringArray::from(vec![
+                Some("a@x.com"),
+                None,
+                Some("c@x.com"),
+            ]))],
         )
         .unwrap();
         let directives = vec![directive("c.n.t", "email", "redact")];
@@ -488,7 +503,10 @@ mod tests {
     fn hash_directive(config: &[(&str, &str)]) -> MaskingDirective {
         let mut d = directive("c.n.t", "email", "hash");
         for (k, v) in config {
-            d.config.insert((*k).to_string(), serde_json::Value::String((*v).to_string()));
+            d.config.insert(
+                (*k).to_string(),
+                serde_json::Value::String((*v).to_string()),
+            );
         }
         d
     }
@@ -496,9 +514,18 @@ mod tests {
     #[test]
     fn hash_with_default_salt_is_refused() {
         let ds = [hash_directive(&[])];
-        assert_eq!(check_hash_salt_with(&ds, None, false), Err(DEFAULT_SALT_REFUSAL));
-        assert_eq!(check_hash_salt_with(&ds, Some(""), false), Err(DEFAULT_SALT_REFUSAL));
-        assert_eq!(check_hash_salt_with(&ds, Some(DEFAULT_SALT), false), Err(DEFAULT_SALT_REFUSAL));
+        assert_eq!(
+            check_hash_salt_with(&ds, None, false),
+            Err(DEFAULT_SALT_REFUSAL)
+        );
+        assert_eq!(
+            check_hash_salt_with(&ds, Some(""), false),
+            Err(DEFAULT_SALT_REFUSAL)
+        );
+        assert_eq!(
+            check_hash_salt_with(&ds, Some(DEFAULT_SALT), false),
+            Err(DEFAULT_SALT_REFUSAL)
+        );
         let explicit_default = [hash_directive(&[("hash_salt", DEFAULT_SALT)])];
         assert!(check_hash_salt_with(&explicit_default, None, false).is_err());
     }
@@ -514,7 +541,10 @@ mod tests {
 
     #[test]
     fn non_hash_masks_never_need_a_salt() {
-        let ds = [directive("c.n.t", "email", "redact"), directive("c.n.t", "x", "partial")];
+        let ds = [
+            directive("c.n.t", "email", "redact"),
+            directive("c.n.t", "x", "partial"),
+        ];
         assert!(check_hash_salt_with(&ds, None, false).is_ok());
         assert!(check_hash_salt_with(&[], None, false).is_ok());
     }
@@ -524,7 +554,9 @@ mod tests {
         let on = render_default_salt_metric(true);
         assert!(on.contains("catalyst_masking_default_salt_in_use 1"));
         assert!(on.contains("# TYPE catalyst_masking_default_salt_in_use gauge"));
-        assert!(render_default_salt_metric(false).contains("catalyst_masking_default_salt_in_use 0"));
+        assert!(
+            render_default_salt_metric(false).contains("catalyst_masking_default_salt_in_use 0")
+        );
     }
 
     #[test]
@@ -576,9 +608,7 @@ mod tests {
 
     #[test]
     fn hash_preserves_nulls() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("email", DataType::Utf8, true),
-        ]));
+        let schema = Arc::new(Schema::new(vec![Field::new("email", DataType::Utf8, true)]));
         let batch = RecordBatch::try_new(
             schema,
             vec![Arc::new(StringArray::from(vec![Some("a@x.com"), None]))],
@@ -598,7 +628,11 @@ mod tests {
 
     #[test]
     fn nullify_replaces_all_with_null() {
-        let batch = make_batch(vec!["Alice", "Bob"], vec!["a@x.com", "b@x.com"], vec![30, 25]);
+        let batch = make_batch(
+            vec!["Alice", "Bob"],
+            vec!["a@x.com", "b@x.com"],
+            vec![30, 25],
+        );
         let directives = vec![directive("c.n.t", "email", "nullify")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 
@@ -660,9 +694,7 @@ mod tests {
 
     #[test]
     fn partial_preserves_nulls() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("email", DataType::Utf8, true),
-        ]));
+        let schema = Arc::new(Schema::new(vec![Field::new("email", DataType::Utf8, true)]));
         let batch = RecordBatch::try_new(
             schema,
             vec![Arc::new(StringArray::from(vec![Some("hello"), None]))],
@@ -729,8 +761,14 @@ mod tests {
         let result = apply_masking_to_batches(vec![batch1, batch2], &directives);
 
         assert_eq!(result.len(), 2);
-        assert_eq!(string_values(&result[0], "email")[0].as_ref().unwrap(), "***");
-        assert_eq!(string_values(&result[1], "email")[0].as_ref().unwrap(), "***");
+        assert_eq!(
+            string_values(&result[0], "email")[0].as_ref().unwrap(),
+            "***"
+        );
+        assert_eq!(
+            string_values(&result[1], "email")[0].as_ref().unwrap(),
+            "***"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -805,14 +843,13 @@ mod tests {
 
     #[test]
     fn masks_float_column_with_hash() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("score", DataType::Float64, false),
-        ]));
-        let batch = RecordBatch::try_new(
-            schema,
-            vec![Arc::new(Float64Array::from(vec![3.14]))],
-        )
-        .unwrap();
+        let schema = Arc::new(Schema::new(vec![Field::new(
+            "score",
+            DataType::Float64,
+            false,
+        )]));
+        let batch =
+            RecordBatch::try_new(schema, vec![Arc::new(Float64Array::from(vec![3.5]))]).unwrap();
         let directives = vec![directive("c.n.t", "score", "hash")];
         let result = apply_masking_to_batches(vec![batch], &directives);
 

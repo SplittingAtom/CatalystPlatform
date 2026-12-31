@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::config::GroupConfig;
 
@@ -23,7 +23,6 @@ pub struct GroupInfo {
 /// Response from the Python API group resolution endpoint.
 #[derive(Debug, Clone, Deserialize)]
 struct GroupResponse {
-    user_id: String,
     groups: Vec<GroupInfo>,
     email: String,
     is_super_admin: bool,
@@ -139,7 +138,11 @@ impl GroupResolver {
 
         let resolved = ResolvedUserContext {
             group_ids: group_response.groups.iter().map(|g| g.id.clone()).collect(),
-            group_names: group_response.groups.iter().map(|g| g.name.clone()).collect(),
+            group_names: group_response
+                .groups
+                .iter()
+                .map(|g| g.name.clone())
+                .collect(),
             email: group_response.email,
             is_super_admin: group_response.is_super_admin,
         };
@@ -149,7 +152,7 @@ impl GroupResolver {
             let mut cache = self.cache.write().await;
 
             // Evict expired entries every 50 inserts to bound memory growth
-            if cache.len() > 0 && cache.len() % 50 == 0 {
+            if !cache.is_empty() && cache.len() % 50 == 0 {
                 let now = Instant::now();
                 let before = cache.len();
                 cache.retain(|_, v| v.expires_at > now);

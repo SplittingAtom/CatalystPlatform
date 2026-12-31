@@ -72,9 +72,7 @@ impl Authenticator {
             return Ok(None);
         }
         let authenticator = match config.mode {
-            AuthMode::Introspection => {
-                Self::Introspection(IntrospectionClient::new(config)?)
-            }
+            AuthMode::Introspection => Self::Introspection(IntrospectionClient::new(config)?),
             AuthMode::LocalJwt => {
                 warn!("FLIGHT_AUTH_MODE=local_jwt is deprecated and will be removed next release");
                 let secret = config.jwt_secret.as_ref().ok_or_else(|| {
@@ -141,7 +139,10 @@ impl Authenticator {
                     debug!("Local JWT validation failed: {}", e);
                     AuthFailure::Invalid
                 })?;
-                Ok(AuthOutcome { token: Some(token.to_string()), principal: None })
+                Ok(AuthOutcome {
+                    token: Some(token.to_string()),
+                    principal: None,
+                })
             }
         }
     }
@@ -176,45 +177,77 @@ mod tests {
     fn jwt(exp_offset: i64) -> String {
         let now = Utc::now().timestamp();
         let claims = crate::flight::auth::Claims {
-            sub: "u-1".into(), aud: Some("authenticated".into()), exp: now + exp_offset, iat: now,
-            email: None, role: None, app_metadata: None, user_metadata: None,
+            sub: "u-1".into(),
+            aud: Some("authenticated".into()),
+            exp: now + exp_offset,
+            iat: now,
+            email: None,
+            role: None,
+            app_metadata: None,
+            user_metadata: None,
         };
-        encode(&Header::default(), &claims, &EncodingKey::from_secret(SECRET.as_bytes())).unwrap()
+        encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(SECRET.as_bytes()),
+        )
+        .unwrap()
     }
 
     #[test]
     fn default_mode_is_introspection() {
-        let a = Authenticator::from_config(&AuthConfig::default()).unwrap().unwrap();
+        let a = Authenticator::from_config(&AuthConfig::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(a.mode(), AuthMode::Introspection);
     }
 
     #[test]
     fn disabled_auth_builds_no_authenticator() {
-        let config = AuthConfig { enabled: false, ..AuthConfig::default() };
+        let config = AuthConfig {
+            enabled: false,
+            ..AuthConfig::default()
+        };
         assert!(Authenticator::from_config(&config).unwrap().is_none());
     }
 
     #[test]
     fn local_jwt_flag_selects_fallback_and_needs_secret() {
-        let a = Authenticator::from_config(&local_config()).unwrap().unwrap();
+        let a = Authenticator::from_config(&local_config())
+            .unwrap()
+            .unwrap();
         assert_eq!(a.mode(), AuthMode::LocalJwt);
-        let no_secret = AuthConfig { jwt_secret: None, ..local_config() };
+        let no_secret = AuthConfig {
+            jwt_secret: None,
+            ..local_config()
+        };
         assert!(Authenticator::from_config(&no_secret).is_err());
     }
 
     #[tokio::test]
     async fn local_jwt_accepts_valid_and_rejects_expired() {
-        let a = Authenticator::from_config(&local_config()).unwrap().unwrap();
-        let ok = a.authenticate(Some(Credential::Bearer(jwt(3600))), None).await.unwrap();
+        let a = Authenticator::from_config(&local_config())
+            .unwrap()
+            .unwrap();
+        let ok = a
+            .authenticate(Some(Credential::Bearer(jwt(3600))), None)
+            .await
+            .unwrap();
         assert!(ok.token.is_some() && ok.principal.is_none());
-        let expired = a.authenticate(Some(Credential::Bearer(jwt(-3600))), None).await;
+        let expired = a
+            .authenticate(Some(Credential::Bearer(jwt(-3600))), None)
+            .await;
         assert_eq!(expired.unwrap_err(), AuthFailure::Invalid);
     }
 
     #[tokio::test]
     async fn local_jwt_rejects_api_keys() {
-        let a = Authenticator::from_config(&local_config()).unwrap().unwrap();
-        let r = a.authenticate(Some(Credential::ApiKey("sk_live_x".into())), None).await;
+        let a = Authenticator::from_config(&local_config())
+            .unwrap()
+            .unwrap();
+        let r = a
+            .authenticate(Some(Credential::ApiKey("sk_live_x".into())), None)
+            .await;
         assert_eq!(r.unwrap_err(), AuthFailure::Invalid);
     }
 
@@ -222,7 +255,10 @@ mod tests {
     async fn missing_credential_is_rejected_in_both_modes() {
         for config in [AuthConfig::default(), local_config()] {
             let a = Authenticator::from_config(&config).unwrap().unwrap();
-            assert_eq!(a.authenticate(None, None).await.unwrap_err(), AuthFailure::Missing);
+            assert_eq!(
+                a.authenticate(None, None).await.unwrap_err(),
+                AuthFailure::Missing
+            );
         }
     }
 
@@ -233,13 +269,18 @@ mod tests {
             ..AuthConfig::default()
         };
         let a = Authenticator::from_config(&config).unwrap().unwrap();
-        let r = a.authenticate(Some(Credential::ApiKey("sk_live_x".into())), None).await;
+        let r = a
+            .authenticate(Some(Credential::ApiKey("sk_live_x".into())), None)
+            .await;
         assert_eq!(r.unwrap_err(), AuthFailure::Unavailable);
     }
 
     #[test]
     fn auth_outcome_debug_redacts_credential() {
-        let o = AuthOutcome { token: Some("sk_live_secret".into()), principal: None };
+        let o = AuthOutcome {
+            token: Some("sk_live_secret".into()),
+            principal: None,
+        };
         assert!(!format!("{:?}", o).contains("sk_live_secret"));
     }
 
@@ -248,7 +289,9 @@ mod tests {
         let o = unauthenticated_outcome(Some(Credential::Bearer("t".into())));
         assert_eq!(o.token.as_deref(), Some("t"));
         assert_eq!(
-            unauthenticated_outcome(Some(Credential::ApiKey("k".into()))).token.as_deref(),
+            unauthenticated_outcome(Some(Credential::ApiKey("k".into())))
+                .token
+                .as_deref(),
             Some("k")
         );
         assert!(unauthenticated_outcome(None).token.is_none());

@@ -5,11 +5,10 @@
 
 use anyhow::{Context, Result};
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::config::CatalogConfig;
 
@@ -21,12 +20,6 @@ pub struct RestCatalogClient {
 
     /// Base URI for the REST API
     base_uri: String,
-
-    /// Catalog prefix
-    prefix: String,
-
-    /// Request timeout
-    timeout: Duration,
 
     /// Service auth token (for internal requests)
     service_token: Option<String>,
@@ -49,6 +42,7 @@ pub struct LoadTableResponse {
 
 /// Simplified table metadata (we extract what we need).
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct TableMetadata {
     /// Table format version
     #[serde(rename = "format-version")]
@@ -96,6 +90,7 @@ pub struct TableSchema {
 
 /// Schema field definition.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct SchemaField {
     pub id: i32,
     pub name: String,
@@ -107,6 +102,7 @@ pub struct SchemaField {
 
 /// Partition specification.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct PartitionSpec {
     #[serde(rename = "spec-id")]
     pub spec_id: i32,
@@ -115,6 +111,7 @@ pub struct PartitionSpec {
 
 /// Partition field definition.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct PartitionField {
     #[serde(rename = "field-id")]
     pub field_id: i32,
@@ -147,6 +144,7 @@ pub struct ListTablesResponse {
 
 /// Table identifier from list response.
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // mirrors the answer; not every field is read
 pub struct TableIdentifier {
     pub namespace: Vec<String>,
     pub name: String,
@@ -208,8 +206,6 @@ impl RestCatalogClient {
         Ok(Self {
             client,
             base_uri,
-            prefix: config.prefix.clone(),
-            timeout: Duration::from_secs(config.timeout_seconds),
             service_token: None,
         })
     }
@@ -238,16 +234,6 @@ impl RestCatalogClient {
         Ok(client)
     }
 
-    /// Set the authentication token for subsequent requests.
-    pub fn set_token(&mut self, token: Option<String>) {
-        self.service_token = token;
-    }
-
-    /// Build a request with optional authentication.
-    fn build_request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        self.build_request_with_token(method, url, None)
-    }
-
     /// Build a request authenticated as the service identity when one is
     /// configured, otherwise as the caller (`token`).
     fn build_request_with_token(
@@ -257,23 +243,14 @@ impl RestCatalogClient {
         token: Option<&str>,
     ) -> reqwest::RequestBuilder {
         let mut request = self.client.request(method, url);
-        let auth_token = self.service_token.clone().or_else(|| token.map(String::from));
+        let auth_token = self
+            .service_token
+            .clone()
+            .or_else(|| token.map(String::from));
         if let Some(t) = auth_token {
             request = request.header("Authorization", format!("Bearer {}", t));
         }
         request
-    }
-
-    /// Load table metadata including S3 credentials.
-    ///
-    /// This is the CRITICAL method for query execution - it fetches the table
-    /// metadata and S3 credentials needed to read Parquet files.
-    pub async fn load_table(
-        &self,
-        namespace: &str,
-        table: &str,
-    ) -> Result<LoadTableResponse> {
-        self.load_table_with_token(namespace, table, None).await
     }
 
     /// Load table metadata with explicit authentication token.
@@ -338,7 +315,10 @@ impl RestCatalogClient {
         caller_token: Option<&str>,
         body: &serde_json::Value,
     ) -> std::result::Result<(), CommitFailure> {
-        let url = format!("{}/namespaces/{}/tables/{}", self.base_uri, namespace, table);
+        let url = format!(
+            "{}/namespaces/{}/tables/{}",
+            self.base_uri, namespace, table
+        );
         let mut request = self.client.post(&url).timeout(COMMIT_TIMEOUT).json(body);
         if let Some(token) = caller_token {
             request = request.header("Authorization", format!("Bearer {token}"));
@@ -346,21 +326,33 @@ impl RestCatalogClient {
         let response = match request.send().await {
             Ok(r) => r,
             Err(e) if e.is_connect() => {
-                return Err(CommitFailure::Rejected("cannot reach the catalog".to_string()))
+                return Err(CommitFailure::Rejected(
+                    "cannot reach the catalog".to_string(),
+                ))
             }
-            Err(_) => return Err(CommitFailure::Unknown("no answer from the catalog".to_string())),
+            Err(_) => {
+                return Err(CommitFailure::Unknown(
+                    "no answer from the catalog".to_string(),
+                ))
+            }
         };
         let status = response.status();
         if status.is_success() {
             return Ok(());
         }
-        Err(commit_failure(status.as_u16(), &response.text().await.unwrap_or_default()))
+        Err(commit_failure(
+            status.as_u16(),
+            &response.text().await.unwrap_or_default(),
+        ))
     }
 
     /// Extract S3 credentials from table config.
     pub fn extract_s3_credentials(config: &HashMap<String, String>) -> Option<S3Credentials> {
         let endpoint = config.get("s3.endpoint").cloned()?;
-        let region = config.get("s3.region").cloned().unwrap_or_else(|| "us-east-1".to_string());
+        let region = config
+            .get("s3.region")
+            .cloned()
+            .unwrap_or_else(|| "us-east-1".to_string());
         let access_key_id = config.get("s3.access-key-id").cloned()?;
         let secret_access_key = config.get("s3.secret-access-key").cloned()?;
 
@@ -372,13 +364,11 @@ impl RestCatalogClient {
         })
     }
 
-    /// List all namespaces.
-    pub async fn list_namespaces(&self) -> Result<Vec<Vec<String>>> {
-        self.list_namespaces_with_token(None).await
-    }
-
     /// List all namespaces with explicit authentication token.
-    pub async fn list_namespaces_with_token(&self, token: Option<&str>) -> Result<Vec<Vec<String>>> {
+    pub async fn list_namespaces_with_token(
+        &self,
+        token: Option<&str>,
+    ) -> Result<Vec<Vec<String>>> {
         let url = format!("{}/namespaces", self.base_uri);
 
         let response = self
@@ -397,13 +387,12 @@ impl RestCatalogClient {
         Ok(ns_response.namespaces)
     }
 
-    /// List tables in a namespace.
-    pub async fn list_tables(&self, namespace: &str) -> Result<Vec<String>> {
-        self.list_tables_with_token(namespace, None).await
-    }
-
     /// List tables in a namespace with explicit authentication token.
-    pub async fn list_tables_with_token(&self, namespace: &str, token: Option<&str>) -> Result<Vec<String>> {
+    pub async fn list_tables_with_token(
+        &self,
+        namespace: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<String>> {
         let url = format!("{}/namespaces/{}/tables", self.base_uri, namespace);
 
         let response = self
@@ -429,18 +418,6 @@ impl RestCatalogClient {
             .into_iter()
             .map(|t| t.name)
             .collect())
-    }
-
-    /// Check if a table exists.
-    pub async fn table_exists(&self, namespace: &str, table: &str) -> Result<bool> {
-        let url = format!(
-            "{}/namespaces/{}/tables/{}",
-            self.base_uri, namespace, table
-        );
-
-        let response = self.build_request(reqwest::Method::HEAD, &url).send().await?;
-
-        Ok(response.status().is_success())
     }
 
     /// Parse a full table identifier (catalog.namespace.table) into components.
@@ -471,15 +448,31 @@ impl RestCatalogClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn only_a_definite_refusal_counts_as_not_committed() {
         let body = |m: &str| serde_json::json!({"detail": {"error": {"message": m}}}).to_string();
-        assert_eq!(commit_failure(409, &body("c")), CommitFailure::Conflict("c".into()));
-        assert_eq!(commit_failure(403, &body("d")), CommitFailure::Denied("d".into()));
-        assert_eq!(commit_failure(400, &body("bad")), CommitFailure::Rejected("bad".into()));
-        assert!(matches!(commit_failure(400, &body("Commit failed: x")), CommitFailure::Unknown(_)));
-        assert!(matches!(commit_failure(502, "<html>"), CommitFailure::Unknown(_)));
+        assert_eq!(
+            commit_failure(409, &body("c")),
+            CommitFailure::Conflict("c".into())
+        );
+        assert_eq!(
+            commit_failure(403, &body("d")),
+            CommitFailure::Denied("d".into())
+        );
+        assert_eq!(
+            commit_failure(400, &body("bad")),
+            CommitFailure::Rejected("bad".into())
+        );
+        assert!(matches!(
+            commit_failure(400, &body("Commit failed: x")),
+            CommitFailure::Unknown(_)
+        ));
+        assert!(matches!(
+            commit_failure(502, "<html>"),
+            CommitFailure::Unknown(_)
+        ));
     }
 
     #[tokio::test]
@@ -490,25 +483,40 @@ mod tests {
         let app = Router::new().route(
             "/namespaces/{ns}/tables/{t}",
             post(move |headers: HeaderMap| async move {
-                let auth = headers.get("authorization").map(|v| v.to_str().unwrap().to_string());
+                let auth = headers
+                    .get("authorization")
+                    .map(|v| v.to_str().unwrap().to_string());
                 record.lock().unwrap().push(auth);
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let rest_uri = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let config = CatalogConfig { rest_uri, ..Default::default() };
+        let config = CatalogConfig {
+            rest_uri,
+            ..Default::default()
+        };
         let client = RestCatalogClient::with_token(&config, "service".into()).unwrap();
         let body = serde_json::json!({});
-        client.commit_table_as_caller("a.b", "t", Some("caller"), &body).await.unwrap();
-        client.commit_table_as_caller("a.b", "t", None, &body).await.unwrap();
-        assert_eq!(*seen.lock().unwrap(), vec![Some("Bearer caller".to_string()), None]);
+        client
+            .commit_table_as_caller("a.b", "t", Some("caller"), &body)
+            .await
+            .unwrap();
+        client
+            .commit_table_as_caller("a.b", "t", None, &body)
+            .await
+            .unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![Some("Bearer caller".to_string()), None]
+        );
     }
 
     #[test]
     fn test_parse_table_identifier() {
         // Three-part identifier
-        let (ns, table) = RestCatalogClient::parse_table_identifier("baseball.mlb.batting").unwrap();
+        let (ns, table) =
+            RestCatalogClient::parse_table_identifier("baseball.mlb.batting").unwrap();
         assert_eq!(ns, "baseball.mlb");
         assert_eq!(table, "batting");
 
@@ -568,14 +576,23 @@ mod service_identity_tests {
     #[test]
     fn service_identity_replaces_the_caller_credential() {
         let c = RestCatalogClient::with_token(&cfg(), "sk_live_service".into()).unwrap();
-        assert_eq!(auth_header(&c, Some("pk_live_caller")).as_deref(), Some("Bearer sk_live_service"));
-        assert_eq!(auth_header(&c, None).as_deref(), Some("Bearer sk_live_service"));
+        assert_eq!(
+            auth_header(&c, Some("pk_live_caller")).as_deref(),
+            Some("Bearer sk_live_service")
+        );
+        assert_eq!(
+            auth_header(&c, None).as_deref(),
+            Some("Bearer sk_live_service")
+        );
     }
 
     #[test]
     fn without_service_identity_the_caller_is_forwarded() {
         let c = RestCatalogClient::new(&cfg()).unwrap();
-        assert_eq!(auth_header(&c, Some("a.jwt.token")).as_deref(), Some("Bearer a.jwt.token"));
+        assert_eq!(
+            auth_header(&c, Some("a.jwt.token")).as_deref(),
+            Some("Bearer a.jwt.token")
+        );
         assert_eq!(auth_header(&c, None), None);
     }
 }

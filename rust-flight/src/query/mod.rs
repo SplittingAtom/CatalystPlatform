@@ -7,6 +7,3 @@ pub mod executor;
 pub mod policy_view;
 pub mod refreshing_table;
 pub mod sql_parser;
-
-pub use executor::QueryExecutor;
-pub use sql_parser::extract_table_references;

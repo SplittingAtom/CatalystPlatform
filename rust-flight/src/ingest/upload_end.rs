@@ -85,7 +85,10 @@ impl<S: Service<http::Request<Body>>> Service<http::Request<Body>> for TrackUplo
         let (mut parts, inner) = request.into_parts();
         let end = UploadEnd::default();
         parts.extensions.insert(end.clone());
-        self.0.call(http::Request::from_parts(parts, Body::new(TrackedBody { inner, end })))
+        self.0.call(http::Request::from_parts(
+            parts,
+            Body::new(TrackedBody { inner, end }),
+        ))
     }
 }
 
@@ -133,9 +136,16 @@ mod tests {
         }
     }
 
-    async fn server() -> (FlightServiceClient<tonic::transport::Channel>, mpsc::UnboundedReceiver<bool>) {
+    async fn server() -> (
+        FlightServiceClient<tonic::transport::Channel>,
+        mpsc::UnboundedReceiver<bool>,
+    ) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         tokio::spawn(
             tonic::transport::Server::builder()
                 .add_service(TrackUploadEnd(Probe(tx)))
@@ -153,13 +163,18 @@ mod tests {
     }
 
     fn message() -> FlightData {
-        FlightData { data_body: vec![7u8; 1000].into(), ..Default::default() }
+        FlightData {
+            data_body: vec![7u8; 1000].into(),
+            ..Default::default()
+        }
     }
 
     #[tokio::test]
     async fn a_finished_upload_is_complete() {
         let (mut client, mut ended) = server().await;
-        let _ = client.do_put(futures::stream::iter(vec![message(), message()])).await;
+        let _ = client
+            .do_put(futures::stream::iter(vec![message(), message()]))
+            .await;
         assert!(ended.recv().await.unwrap());
     }
 

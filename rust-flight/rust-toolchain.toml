@@ -1,0 +1,6 @@
+# Stable: nothing here needs nightly. rust-flight/Dockerfile builds with the same
+# version; CI fails when the two differ (CAT-82).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

@@ -64,7 +64,10 @@ async fn executor() -> (Arc<super::QueryExecutor>, Catalog) {
         tokens: Arc::default(),
     };
     let app = Router::new()
-        .route("/v1/catalyst/namespaces/{ns}/tables/{table}", get(load_table))
+        .route(
+            "/v1/catalyst/namespaces/{ns}/tables/{table}",
+            get(load_table),
+        )
         .route(
             "/bucket/{*key}",
             get(|| async { serde_json::to_vec(&metadata()).unwrap() }),
@@ -78,7 +81,10 @@ async fn executor() -> (Arc<super::QueryExecutor>, Catalog) {
     // Not `from_config_and_env`: a service token in the environment would
     // replace the callers' own.
     let client = Arc::new(crate::catalog::RestCatalogClient::new(&config.catalog).unwrap());
-    (Arc::new(super::QueryExecutor::new(client, &config).unwrap()), catalog)
+    (
+        Arc::new(super::QueryExecutor::new(client, &config).unwrap()),
+        catalog,
+    )
 }
 
 async fn query_all(
@@ -116,7 +122,10 @@ async fn concurrent_first_queries_all_find_the_table() {
 
     let mut asked = catalog.tokens.lock().unwrap().clone();
     asked.sort();
-    assert_eq!(asked, tokens, "each caller loads with its own credential, once");
+    assert_eq!(
+        asked, tokens,
+        "each caller loads with its own credential, once"
+    );
     assert_eq!(ex.registered_table_ids(), ["cat.ns.t"]);
 }
 

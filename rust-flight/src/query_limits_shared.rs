@@ -63,7 +63,13 @@ pub trait SharedCounters: Send + Sync + std::fmt::Debug {
 #[cfg(test)]
 /// Pure sliding-window-counter rule, mirrored by the Lua script.
 /// Returns `None` when a hit is admitted, else the retry-after in seconds.
-pub fn window_decision(prev: u64, curr: u64, limit: u64, win_ms: u64, elapsed_ms: u64) -> Option<u64> {
+pub fn window_decision(
+    prev: u64,
+    curr: u64,
+    limit: u64,
+    win_ms: u64,
+    elapsed_ms: u64,
+) -> Option<u64> {
     let frac = elapsed_ms as f64 / win_ms as f64;
     let estimate = prev as f64 * (1.0 - frac) + curr as f64;
     if estimate + 1.0 <= limit as f64 + 1e-9 {
@@ -108,16 +114,23 @@ impl SharedCounters for InMemoryShared {
     async fn hit(&self, principal: &str, limits: Limits) -> Result<Decision, StoreError> {
         let now = *self.now_ms.lock().expect("clock mutex");
         let mut buckets = self.buckets.lock().expect("bucket mutex");
-        let windows = [('m', MINUTE_MS, limits.per_minute), ('h', HOUR_MS, limits.per_hour)];
+        let windows = [
+            ('m', MINUTE_MS, limits.per_minute),
+            ('h', HOUR_MS, limits.per_hour),
+        ];
         let mut slots = Vec::new();
         for (tag, win, limit) in windows {
             let id = now / win;
             let get = |b: &HashMap<(String, char, u64), u64>, i: u64| {
-                b.get(&(principal.to_string(), tag, i)).copied().unwrap_or(0)
+                b.get(&(principal.to_string(), tag, i))
+                    .copied()
+                    .unwrap_or(0)
             };
             let (prev, curr) = (get(&buckets, id.wrapping_sub(1)), get(&buckets, id));
             if let Some(retry) = window_decision(prev, curr, limit as u64, win, now - id * win) {
-                return Ok(Decision::Limited(RateLimited { retry_after_secs: retry }));
+                return Ok(Decision::Limited(RateLimited {
+                    retry_after_secs: retry,
+                }));
             }
             slots.push((principal.to_string(), tag, id));
         }
@@ -174,14 +187,23 @@ pub struct ValkeyShared {
 
 impl std::fmt::Debug for ValkeyShared {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ValkeyShared").field("prefix", &self.prefix).finish_non_exhaustive()
+        f.debug_struct("ValkeyShared")
+            .field("prefix", &self.prefix)
+            .finish_non_exhaustive()
     }
 }
 
 impl ValkeyShared {
     pub fn new(url: &str, prefix: String, timeout: Duration) -> Result<Self, StoreError> {
-        let client = redis::Client::open(url).map_err(|e| StoreError(format!("invalid {VALKEY_URL_ENV}: {e}")))?;
-        Ok(Self { client, conn: OnceCell::new(), script: redis::Script::new(LUA), prefix, timeout })
+        let client = redis::Client::open(url)
+            .map_err(|e| StoreError(format!("invalid {VALKEY_URL_ENV}: {e}")))?;
+        Ok(Self {
+            client,
+            conn: OnceCell::new(),
+            script: redis::Script::new(LUA),
+            prefix,
+            timeout,
+        })
     }
 
     /// `None` when `VALKEY_URL` is unset/empty (in-process limiting only).
@@ -209,9 +231,11 @@ impl ValkeyShared {
             .set_response_timeout(self.timeout)
             .set_number_of_retries(0);
         self.conn
-            .get_or_try_init(|| redis::aio::ConnectionManager::new_with_config(self.client.clone(), cfg))
+            .get_or_try_init(|| {
+                redis::aio::ConnectionManager::new_with_config(self.client.clone(), cfg)
+            })
             .await
-            .map(Clone::clone)
+            .cloned()
             .map_err(|e| StoreError(e.to_string()))
     }
 }
@@ -233,7 +257,9 @@ impl SharedCounters for ValkeyShared {
             Ok(if allowed == 1 {
                 Decision::Allowed
             } else {
-                Decision::Limited(RateLimited { retry_after_secs: retry.max(1) })
+                Decision::Limited(RateLimited {
+                    retry_after_secs: retry.max(1),
+                })
             })
         };
         tokio::time::timeout(self.timeout, work)
@@ -270,7 +296,9 @@ mod tests {
     #[test]
     fn from_lookup_reads_url_prefix_and_timeout() {
         assert!(ValkeyShared::from_lookup(|_| None).is_none());
-        assert!(ValkeyShared::from_lookup(|k| (k == VALKEY_URL_ENV).then(|| "  ".into())).is_none());
+        assert!(
+            ValkeyShared::from_lookup(|k| (k == VALKEY_URL_ENV).then(|| "  ".into())).is_none()
+        );
         let s = ValkeyShared::from_lookup(|k| match k {
             VALKEY_URL_ENV => Some("redis://valkey:6379/2".into()),
             TIMEOUT_MS_ENV => Some("999999".into()), // out of range -> default
@@ -279,14 +307,20 @@ mod tests {
         .unwrap();
         assert_eq!(s.prefix, DEFAULT_KEY_PREFIX);
         assert_eq!(s.timeout, Duration::from_millis(DEFAULT_TIMEOUT_MS));
-        assert!(ValkeyShared::from_lookup(|k| (k == VALKEY_URL_ENV).then(|| "not a url".into())).is_none());
+        assert!(
+            ValkeyShared::from_lookup(|k| (k == VALKEY_URL_ENV).then(|| "not a url".into()))
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn in_memory_store_counts_across_callers_and_rolls() {
         let s = InMemoryShared::default();
         s.set_now_ms(10 * HOUR_MS);
-        let l = Limits { per_minute: 2, per_hour: 100 };
+        let l = Limits {
+            per_minute: 2,
+            per_hour: 100,
+        };
         assert_eq!(s.hit("u", l).await.unwrap(), Decision::Allowed);
         assert_eq!(s.hit("u", l).await.unwrap(), Decision::Allowed);
         assert!(matches!(s.hit("u", l).await.unwrap(), Decision::Limited(_)));
@@ -303,10 +337,17 @@ mod tests {
         let prefix = format!("flightqrl-test-{}:", std::process::id());
         let mk = || ValkeyShared::new(&url, prefix.clone(), Duration::from_millis(500)).unwrap();
         let (a, b) = (mk(), mk()); // two "replicas"
-        let l = Limits { per_minute: 5, per_hour: 100 };
+        let l = Limits {
+            per_minute: 5,
+            per_hour: 100,
+        };
         let mut allowed = 0;
         for i in 0..8 {
-            let r = if i % 2 == 0 { a.hit("p", l).await } else { b.hit("p", l).await };
+            let r = if i % 2 == 0 {
+                a.hit("p", l).await
+            } else {
+                b.hit("p", l).await
+            };
             if r.unwrap() == Decision::Allowed {
                 allowed += 1;
             }
@@ -322,7 +363,10 @@ mod tests {
         let r = limited.expect("must be limited within a few more hits");
         assert!((1..=121).contains(&r.retry_after_secs));
         assert_eq!(a.hit("other", l).await.unwrap(), Decision::Allowed);
-        let big = Limits { per_minute: 1_000_000, per_hour: 1_000_000 };
+        let big = Limits {
+            per_minute: 1_000_000,
+            per_hour: 1_000_000,
+        };
         let start = std::time::Instant::now();
         for _ in 0..500 {
             a.hit("lat", big).await.unwrap();

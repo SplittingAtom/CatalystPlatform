@@ -7,14 +7,14 @@ use anyhow::{Context, Result};
 use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use datafusion::prelude::*;
 use datafusion::common::tree_node::TreeNodeRecursion;
-use datafusion::execution::context::{SQLOptions, SessionContext};
-use datafusion::logical_expr::LogicalPlan;
-use datafusion::execution::memory_pool::FairSpillPool;
-use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::datasource::listing::ListingOptions;
 use datafusion::datasource::memory::MemTable;
+use datafusion::execution::context::{SQLOptions, SessionContext};
+use datafusion::execution::memory_pool::FairSpillPool;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::logical_expr::LogicalPlan;
+use datafusion::prelude::*;
 use iceberg::arrow::schema_to_arrow_schema;
 use iceberg::io::{FileIO, FileIOBuilder};
 use iceberg::table::Table as IcebergTable;
@@ -35,16 +35,15 @@ use std::sync::{Arc, Mutex};
 use tracing::{debug, info, warn};
 use url::Url;
 
-use crate::catalog::{RestCatalogClient, rest::S3Credentials};
+use crate::catalog::{rest::S3Credentials, RestCatalogClient};
 use crate::config::Config;
 use crate::flight::introspection::Principal;
 use crate::groups::GroupResolver;
-use crate::policy::ShieldClient;
-use crate::policy::models::{MaskingDirective, RowFilterDirective};
 use crate::policy::masking::check_hash_salt;
+use crate::policy::models::{MaskingDirective, RowFilterDirective};
+use crate::policy::ShieldClient;
 use crate::query::policy_view::{self, PolicyError};
 use crate::storage::read_cache;
-use crate::storage::S3StorageConfig;
 
 /// Planner options for every caller-supplied statement: queries only.
 ///
@@ -67,15 +66,18 @@ pub fn read_only_sql_options() -> SQLOptions {
 /// True when `err` (formatted with `{:#}` so the cause chain is included) is a
 /// refusal from [`read_only_sql_options`].
 pub fn is_read_only_violation(err: &str) -> bool {
-    ["DDL not supported", "DML not supported", "Statement not supported"]
-        .iter()
-        .any(|m| err.contains(m))
+    [
+        "DDL not supported",
+        "DML not supported",
+        "Statement not supported",
+    ]
+    .iter()
+    .any(|m| err.contains(m))
 }
 
 /// The caller-facing message of a table-reference refusal (see
 /// [`session_name_reference`] and [`unchecked_scans`]).
-pub const TABLE_REFERENCE_REFUSAL: &str =
-    "Tables must be referenced as catalog.namespace.table";
+pub const TABLE_REFERENCE_REFUSAL: &str = "Tables must be referenced as catalog.namespace.table";
 
 /// True when `err` is a table-reference refusal.
 pub fn is_table_reference_violation(err: &str) -> bool {
@@ -93,9 +95,15 @@ fn session_name(table_ref: &str) -> String {
 /// `catalog_ns_table`. Shield evaluates, and the row-filter rewrite matches,
 /// only `catalog.namespace.table`, so a direct reference to a session name
 /// would skip deny rules, row filters and masking (security review).
-fn session_name_reference<'a>(sql: &str, names: impl IntoIterator<Item = &'a String>) -> Option<String> {
+fn session_name_reference<'a>(
+    sql: &str,
+    names: impl IntoIterator<Item = &'a String>,
+) -> Option<String> {
     let lower = sql.to_lowercase();
-    names.into_iter().find(|name| contains_identifier(&lower, name)).cloned()
+    names
+        .into_iter()
+        .find(|name| contains_identifier(&lower, name))
+        .cloned()
 }
 
 /// Whether `haystack` contains `ident` as a whole identifier token.
@@ -249,8 +257,8 @@ pub async fn load_iceberg_table(
         .read()
         .await
         .context("Failed to read metadata file from S3")?;
-    let table_metadata: iceberg::spec::TableMetadata = serde_json::from_slice(&metadata_bytes)
-        .context("Failed to parse Iceberg metadata JSON")?;
+    let table_metadata: iceberg::spec::TableMetadata =
+        serde_json::from_slice(&metadata_bytes).context("Failed to parse Iceberg metadata JSON")?;
     build_iceberg_table(file_io, table_metadata, table_ident, metadata_location)
 }
 
@@ -369,13 +377,13 @@ impl QueryExecutor {
         self.group_resolver = Some(resolver);
     }
 
-    /// Execute a SQL query and return results as Arrow RecordBatches.
-    pub async fn execute_sql(&self, sql: &str) -> Result<Vec<RecordBatch>> {
-        self.execute_sql_with_token(sql, None).await
-    }
-
     /// Execute a SQL query with explicit authentication token.
-    pub async fn execute_sql_with_token(&self, sql: &str, token: Option<&str>) -> Result<Vec<RecordBatch>> {
+    #[cfg(test)]
+    pub async fn execute_sql_with_token(
+        &self,
+        sql: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<RecordBatch>> {
         self.execute_sql_as(sql, token, None).await
     }
 
@@ -414,7 +422,9 @@ impl QueryExecutor {
         debug!("Found table references: {:?}", table_refs);
         self.refuse_session_name_references(sql, &table_refs)?;
 
-        let (masks, row_filters) = self.evaluate_policies(&table_refs, token, principal).await?;
+        let (masks, row_filters) = self
+            .evaluate_policies(&table_refs, token, principal)
+            .await?;
 
         // C0-F2: metadata-only count(*) fast-path. A bare `SELECT count(*) FROM t`
         // is answered from the Iceberg snapshot's total-records summary instead of
@@ -438,7 +448,9 @@ impl QueryExecutor {
         }
         debug!("Transformed SQL: {}", transformed_sql);
 
-        let ctx = self.request_context(&table_refs, token, &masks, &row_filters).await?;
+        let ctx = self
+            .request_context(&table_refs, token, &masks, &row_filters)
+            .await?;
 
         // Execute the transformed query
         let df = ctx
@@ -564,7 +576,10 @@ impl QueryExecutor {
         token: Option<&str>,
     ) -> Option<RecordBatch> {
         let (count_table, output_col) = parse_metadata_count(sql, table_refs)?;
-        match self.try_metadata_count(&count_table, &output_col, token).await {
+        match self
+            .try_metadata_count(&count_table, &output_col, token)
+            .await
+        {
             Ok(Some(batch)) => Some(batch),
             Ok(None) => {
                 debug!("count(*) fast-path unavailable for {count_table}, scanning");
@@ -602,7 +617,12 @@ impl QueryExecutor {
                 continue;
             };
             policy_view::register_policy_table(
-                &ctx, &session_name(table_ref), table_ref, raw, masks, row_filters,
+                &ctx,
+                &session_name(table_ref),
+                table_ref,
+                raw,
+                masks,
+                row_filters,
             )?;
         }
         Ok(ctx)
@@ -651,18 +671,15 @@ impl QueryExecutor {
             .read()
             .await
             .context("Failed to read metadata file from S3")?;
-        let table_metadata: iceberg::spec::TableMetadata =
-            serde_json::from_slice(&metadata_bytes)
-                .context("Failed to parse Iceberg metadata JSON")?;
+        let table_metadata: iceberg::spec::TableMetadata = serde_json::from_slice(&metadata_bytes)
+            .context("Failed to parse Iceberg metadata JSON")?;
 
         let count: i64 = match table_metadata.current_snapshot() {
             None => 0,
-            Some(snapshot) => {
-                match live_records(&snapshot.summary().additional_properties) {
-                    Some(n) => n,
-                    None => return Ok(None),
-                }
-            }
+            Some(snapshot) => match live_records(&snapshot.summary().additional_properties) {
+                Some(n) => n,
+                None => return Ok(None),
+            },
         };
 
         let schema = Arc::new(Schema::new(vec![Field::new(
@@ -679,11 +696,6 @@ impl QueryExecutor {
         Ok(Some(batch))
     }
 
-    /// Register a table with DataFusion using REST Catalog metadata.
-    async fn register_table(&self, table_id: &str) -> Result<()> {
-        self.register_table_with_token(table_id, None).await
-    }
-
     /// Register a table with explicit authentication token.
     ///
     /// Attempts native Iceberg manifest-based registration first for partition
@@ -692,9 +704,8 @@ impl QueryExecutor {
         debug!("Registering table: {}", table_id);
 
         // Parse table identifier
-        let (namespace, table_name) =
-            RestCatalogClient::parse_table_identifier(table_id)
-                .context("Invalid table identifier")?;
+        let (namespace, table_name) = RestCatalogClient::parse_table_identifier(table_id)
+            .context("Invalid table identifier")?;
 
         // Load table metadata from REST catalog
         let table_response = self
@@ -723,7 +734,8 @@ impl QueryExecutor {
                 tracing::error!(
                     "Iceberg registration failed for {}: {:#} — FLIGHT_ALLOW_GLOB_FALLBACK=true, \
                      falling back to Parquet glob scan (results may include deleted files)",
-                    table_id, e
+                    table_id,
+                    e
                 );
                 self.register_parquet_table(table_id, table_location, &creds)
                     .await?;
@@ -732,11 +744,10 @@ impl QueryExecutor {
             Err(e) => {
                 tracing::error!(
                     "Iceberg registration failed for {}: {:#} (glob fallback disabled)",
-                    table_id, e
+                    table_id,
+                    e
                 );
-                return Err(e.context(format!(
-                    "Failed to register Iceberg table {table_id}"
-                )));
+                return Err(e.context(format!("Failed to register Iceberg table {table_id}")));
             }
         };
 
@@ -754,7 +765,7 @@ impl QueryExecutor {
         }
         if let Some(handle) = &handle {
             self.ctx
-                .register_table(&session_name(table_id), handle.clone())
+                .register_table(session_name(table_id), handle.clone())
                 .context("Failed to register Iceberg table with DataFusion")?;
         }
         tables.insert(
@@ -799,7 +810,10 @@ impl QueryExecutor {
             Some(entry) => {
                 if let Err(e) = self.refresh_table(table_id, &entry, token).await {
                     // Keep serving the current snapshot; retry after the interval.
-                    warn!("Refresh of {} failed, serving cached snapshot: {:#}", table_id, e);
+                    warn!(
+                        "Refresh of {} failed, serving cached snapshot: {:#}",
+                        table_id, e
+                    );
                 }
                 Ok(())
             }
@@ -849,7 +863,10 @@ impl QueryExecutor {
             current.metadata_location = latest.clone();
             current.credentials_expire_at_ms = latest_expiry;
         }
-        info!("Refreshed table {} to {} (credential renewal: {})", table_id, latest, renew);
+        info!(
+            "Refreshed table {} to {} (credential renewal: {})",
+            table_id, latest, renew
+        );
         Ok(())
     }
 
@@ -894,7 +911,10 @@ impl QueryExecutor {
             .await
             .context("Failed to create IcebergStaticTableProvider")?;
 
-        debug!("Built Iceberg provider for {} from metadata {}", table_id, metadata_location);
+        debug!(
+            "Built Iceberg provider for {} from metadata {}",
+            table_id, metadata_location
+        );
         Ok(Arc::new(provider))
     }
 
@@ -915,7 +935,9 @@ impl QueryExecutor {
 
         // Parse the S3 URL to get bucket name
         let url = Url::parse(&data_path).context("Invalid S3 URL")?;
-        let bucket = url.host_str().ok_or_else(|| anyhow::anyhow!("No bucket in S3 URL"))?;
+        let bucket = url
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("No bucket in S3 URL"))?;
 
         // Build S3 object store with credentials
         // Note: MinIO requires path-style access (virtual_hosted_style_request = false)
@@ -926,13 +948,15 @@ impl QueryExecutor {
             .with_secret_access_key(&creds.secret_access_key)
             .with_endpoint(&creds.endpoint)
             .with_allow_http(true)
-            .with_virtual_hosted_style_request(false)  // Required for MinIO
+            .with_virtual_hosted_style_request(false) // Required for MinIO
             .build()
             .context("Failed to build S3 object store")?;
 
         // Register the object store with the session context
         let s3_url = Url::parse(&format!("s3://{}/", bucket)).context("Invalid bucket URL")?;
-        self.ctx.runtime_env().register_object_store(&s3_url, Arc::new(s3_store));
+        self.ctx
+            .runtime_env()
+            .register_object_store(&s3_url, Arc::new(s3_store));
 
         info!("Registered S3 object store for bucket: {}", bucket);
 
@@ -956,7 +980,10 @@ impl QueryExecutor {
             .await
             .context("Failed to register listing table")?;
 
-        info!("Registered table {} as {} from {}", table_id, safe_table_id, data_path);
+        info!(
+            "Registered table {} as {} from {}",
+            table_id, safe_table_id, data_path
+        );
 
         Ok(())
     }
@@ -984,7 +1011,10 @@ impl QueryExecutor {
         let (evaluable, mut denied): (Vec<String>, HashSet<String>) = {
             let (ok, bad): (Vec<&String>, Vec<&String>) =
                 table_ids.iter().partition(|t| t.split('.').count() == 3);
-            (ok.into_iter().cloned().collect(), bad.into_iter().cloned().collect())
+            (
+                ok.into_iter().cloned().collect(),
+                bad.into_iter().cloned().collect(),
+            )
         };
         if !evaluable.is_empty() {
             let (results, _, _) = shield
@@ -1003,7 +1033,12 @@ impl QueryExecutor {
                 .filter(|r| r.allowed)
                 .map(|r| r.table.as_str())
                 .collect();
-            denied.extend(evaluable.iter().filter(|t| !allowed.contains(t.as_str())).cloned());
+            denied.extend(
+                evaluable
+                    .iter()
+                    .filter(|t| !allowed.contains(t.as_str()))
+                    .cloned(),
+            );
         }
         Ok(denied)
     }
@@ -1100,19 +1135,6 @@ impl QueryExecutor {
                 (None, vec![], false)
             }
         }
-    }
-
-    /// Get the DataFusion session context.
-    pub fn context(&self) -> &SessionContext {
-        &self.ctx
-    }
-
-    /// Clear registered tables (useful for testing).
-    pub fn clear_tables(&self) {
-        self.registered_tables
-            .lock()
-            .expect("registered_tables mutex poisoned")
-            .clear();
     }
 
     /// Reset the session by creating a fresh DataFusion `SessionContext`.
@@ -1232,7 +1254,10 @@ mod tests {
     #[tokio::test]
     async fn read_only_allows_queries_and_explain() {
         assert_eq!(plan_err("SELECT 1 AS x").await, None);
-        assert_eq!(plan_err("WITH t AS (SELECT 1 AS x) SELECT x FROM t").await, None);
+        assert_eq!(
+            plan_err("WITH t AS (SELECT 1 AS x) SELECT x FROM t").await,
+            None
+        );
         assert_eq!(plan_err("EXPLAIN SELECT 1").await, None);
     }
 
@@ -1245,8 +1270,13 @@ mod tests {
             "COPY (SELECT 1) TO '/tmp/out.csv' STORED AS CSV",
             "SET datafusion.execution.batch_size = 1",
         ] {
-            let err = plan_err(sql).await.unwrap_or_else(|| panic!("allowed: {sql}"));
-            assert!(is_read_only_violation(&err), "{sql}: unexpected error {err}");
+            let err = plan_err(sql)
+                .await
+                .unwrap_or_else(|| panic!("allowed: {sql}"));
+            assert!(
+                is_read_only_violation(&err),
+                "{sql}: unexpected error {err}"
+            );
         }
     }
 
@@ -1254,9 +1284,13 @@ mod tests {
     fn session_name_references_are_found_as_whole_identifiers() {
         let names = vec!["sales_raw_orders".to_string()];
         assert!(super::session_name_reference("SELECT * FROM sales_raw_orders", &names).is_some());
-        assert!(super::session_name_reference("select * from \"SALES_RAW_ORDERS\" o", &names).is_some());
+        assert!(
+            super::session_name_reference("select * from \"SALES_RAW_ORDERS\" o", &names).is_some()
+        );
         assert!(super::session_name_reference("SELECT * FROM sales.raw.orders", &names).is_none());
-        assert!(super::session_name_reference("SELECT sales_raw_orders_x FROM t", &names).is_none());
+        assert!(
+            super::session_name_reference("SELECT sales_raw_orders_x FROM t", &names).is_none()
+        );
     }
 
     #[tokio::test]
@@ -1265,14 +1299,27 @@ mod tests {
         let ctx = ReadOnlyCtx::new_with_config(
             datafusion::prelude::SessionConfig::new().with_information_schema(true),
         );
-        ctx.sql("CREATE TABLE a_b_ok AS VALUES (1)").await.unwrap().collect().await.unwrap();
-        ctx.sql("CREATE TABLE a_b_other AS VALUES (2)").await.unwrap().collect().await.unwrap();
+        ctx.sql("CREATE TABLE a_b_ok AS VALUES (1)")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        ctx.sql("CREATE TABLE a_b_other AS VALUES (2)")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
         let allowed: HashSet<String> = ["a_b_ok".to_string()].into();
         let scans = |sql: &'static str| {
             let ctx = ctx.clone();
             let allowed = allowed.clone();
             async move {
-                let df = ctx.sql_with_options(sql, read_only_sql_options()).await.unwrap();
+                let df = ctx
+                    .sql_with_options(sql, read_only_sql_options())
+                    .await
+                    .unwrap();
                 super::unchecked_scans(df.logical_plan(), &allowed).unwrap()
             }
         };
@@ -1282,7 +1329,9 @@ mod tests {
             scans("SELECT * FROM a_b_ok WHERE column1 IN (SELECT column1 FROM a_b_other)").await,
             vec!["a_b_other"]
         );
-        assert!(!scans("SELECT * FROM information_schema.tables").await.is_empty());
+        assert!(!scans("SELECT * FROM information_schema.tables")
+            .await
+            .is_empty());
     }
 
     #[tokio::test]
@@ -1294,7 +1343,7 @@ mod tests {
                 read_only_sql_options(),
             )
             .await;
-        assert!(ctx.table_exist("leak").unwrap() == false);
+        assert!(!ctx.table_exist("leak").unwrap());
     }
 
     use super::parse_metadata_count;
@@ -1313,7 +1362,8 @@ mod tests {
             is_super_admin: false,
             group_ids: vec!["g1".into()],
             group_names: vec!["analysts".into()],
-            token_type: "service_key".into(), permissions: Default::default(),
+            token_type: "service_key".into(),
+            permissions: Default::default(),
         };
         let ctx = ShieldUserContext::from_principal(&p);
         assert_eq!(ctx.user_id, "catalyst-user-id");
@@ -1333,7 +1383,9 @@ mod tests {
         // Enabled, fail-closed Shield pointing nowhere: reaching it would error
         // differently from the identity denial asserted below.
         ex.set_shield_client(std::sync::Arc::new(crate::policy::ShieldClient::new(
-            "http://127.0.0.1:1", true, false,
+            "http://127.0.0.1:1",
+            true,
+            false,
         )));
         ex
     }
@@ -1346,7 +1398,11 @@ mod tests {
                 .execute_sql_as("SELECT * FROM cat.ns.t", token, None)
                 .await
                 .unwrap_err();
-            assert_eq!(err.to_string(), super::NO_IDENTITY_DENIAL, "token {token:?}");
+            assert_eq!(
+                err.to_string(),
+                super::NO_IDENTITY_DENIAL,
+                "token {token:?}"
+            );
         }
     }
 
@@ -1365,19 +1421,25 @@ mod tests {
         use axum::{routing::post, Json, Router};
         let app = Router::new().route(
             "/evaluate",
-            post(|Json(req): Json<crate::policy::models::EvalRequest>| async move {
-                let results = req
-                    .tables
-                    .iter()
-                    .map(|t| crate::policy::models::EvalResult {
-                        table: format!("{}.{}.{}", t.catalog, t.namespace, t.table),
-                        allowed: t.table != "secret",
-                        matched_policy: None,
-                        denial_reason: None,
+            post(
+                |Json(req): Json<crate::policy::models::EvalRequest>| async move {
+                    let results = req
+                        .tables
+                        .iter()
+                        .map(|t| crate::policy::models::EvalResult {
+                            table: format!("{}.{}.{}", t.catalog, t.namespace, t.table),
+                            allowed: t.table != "secret",
+                            matched_policy: None,
+                            denial_reason: None,
+                        })
+                        .collect();
+                    Json(crate::policy::models::EvalResponse {
+                        results,
+                        masking: vec![],
+                        row_filters: vec![],
                     })
-                    .collect();
-                Json(crate::policy::models::EvalResponse { results, masking: vec![], row_filters: vec![] })
-            }),
+                },
+            ),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1387,8 +1449,14 @@ mod tests {
 
     fn user(sub: &str) -> Principal {
         Principal {
-            sub: sub.into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
+            sub: sub.into(),
+            principal_type: "user".into(),
+            email: String::new(),
+            is_super_admin: false,
+            group_ids: vec![],
+            group_names: vec![],
+            token_type: "jwt".into(),
+            permissions: Default::default(),
         }
     }
 
@@ -1396,13 +1464,23 @@ mod tests {
     async fn shield_denied_tables_reports_denied_and_unevaluable_ids() {
         let mut ex = shield_executor(None);
         ex.set_shield_client(std::sync::Arc::new(crate::policy::ShieldClient::new(
-            &mock_shield().await, true, false,
+            &mock_shield().await,
+            true,
+            false,
         )));
-        let ids: Vec<String> = ["c.n.public", "c.n.secret", "bare.table"].map(String::from).to_vec();
-        let denied = ex.shield_denied_tables(None, Some(&user("u-1")), &ids).await.unwrap();
+        let ids: Vec<String> = ["c.n.public", "c.n.secret", "bare.table"]
+            .map(String::from)
+            .to_vec();
+        let denied = ex
+            .shield_denied_tables(None, Some(&user("u-1")), &ids)
+            .await
+            .unwrap();
         let mut denied: Vec<String> = denied.into_iter().collect();
         denied.sort();
-        assert_eq!(denied, vec!["bare.table".to_string(), "c.n.secret".to_string()]);
+        assert_eq!(
+            denied,
+            vec!["bare.table".to_string(), "c.n.secret".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -1422,7 +1500,10 @@ mod tests {
             crate::catalog::RestCatalogClient::from_config_and_env(&config.catalog).unwrap(),
         );
         let ex = super::QueryExecutor::new(catalog, &config).unwrap();
-        let denied = ex.shield_denied_tables(None, None, &["c.n.secret".to_string()]).await.unwrap();
+        let denied = ex
+            .shield_denied_tables(None, None, &["c.n.secret".to_string()])
+            .await
+            .unwrap();
         assert!(denied.is_empty());
     }
 
@@ -1430,8 +1511,14 @@ mod tests {
     async fn identified_principal_reaches_shield() {
         let ex = shield_executor(None);
         let p = Principal {
-            sub: "u-1".into(), principal_type: "user".into(), email: String::new(),
-            is_super_admin: false, group_ids: vec![], group_names: vec![], token_type: "jwt".into(), permissions: Default::default(),
+            sub: "u-1".into(),
+            principal_type: "user".into(),
+            email: String::new(),
+            is_super_admin: false,
+            group_ids: vec![],
+            group_names: vec![],
+            token_type: "jwt".into(),
+            permissions: Default::default(),
         };
         let err = ex
             .execute_sql_as("SELECT * FROM cat.ns.t", None, Some(&p))
@@ -1452,12 +1539,20 @@ mod tests {
             "sub": "u-1", "exp": chrono::Utc::now().timestamp() + 3600,
             "user_metadata": {"is_super_admin": true},
         });
-        let token = encode(&Header::default(), &claims, &EncodingKey::from_secret(secret.as_bytes())).unwrap();
+        let token = encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap();
         let (uid, groups, is_super_admin) =
             super::QueryExecutor::extract_user_context(Some(&token), &config);
         assert_eq!(uid.as_deref(), Some("u-1"));
         assert!(groups.is_empty());
-        assert!(!is_super_admin, "user_metadata must never grant super-admin");
+        assert!(
+            !is_super_admin,
+            "user_metadata must never grant super-admin"
+        );
     }
 
     #[test]
@@ -1467,11 +1562,17 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.auth.jwt_secret = Some(secret.into());
         let mk = |aud: Option<&str>| {
-            let mut claims = serde_json::json!({"sub": "u-1", "exp": chrono::Utc::now().timestamp() + 3600});
+            let mut claims =
+                serde_json::json!({"sub": "u-1", "exp": chrono::Utc::now().timestamp() + 3600});
             if let Some(a) = aud {
                 claims["aud"] = serde_json::json!(a);
             }
-            encode(&Header::default(), &claims, &EncodingKey::from_secret(secret.as_bytes())).unwrap()
+            encode(
+                &Header::default(),
+                &claims,
+                &EncodingKey::from_secret(secret.as_bytes()),
+            )
+            .unwrap()
         };
         let aud = config.auth.jwt_audience.clone();
         let uid = |t: &str| super::QueryExecutor::extract_user_context(Some(t), &config).0;
@@ -1483,25 +1584,40 @@ mod tests {
     #[test]
     fn metadata_count_is_used_only_without_delete_files() {
         let live = |props: &[(&str, &str)]| {
-            super::live_records(&props.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
+            super::live_records(
+                &props
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            )
         };
-        assert_eq!(live(&[("total-records", "100"), ("total-delete-files", "0")]), Some(100));
+        assert_eq!(
+            live(&[("total-records", "100"), ("total-delete-files", "0")]),
+            Some(100)
+        );
         // 100 rows written, some of them deleted since
-        assert_eq!(live(&[("total-records", "100"), ("total-delete-files", "3")]), None);
+        assert_eq!(
+            live(&[("total-records", "100"), ("total-delete-files", "3")]),
+            None
+        );
         // the writer did not say
         assert_eq!(live(&[("total-records", "100")]), None);
         assert_eq!(live(&[("total-delete-files", "0")]), None);
-        assert_eq!(live(&[("total-records", "x"), ("total-delete-files", "0")]), None);
+        assert_eq!(
+            live(&[("total-records", "x"), ("total-delete-files", "0")]),
+            None
+        );
     }
 
     #[test]
     fn test_metadata_count_bare_with_alias() {
         let refs = vec!["bench.bench_tpch.lineitem".to_string()];
-        let got = parse_metadata_count(
-            "SELECT count(*) AS n FROM bench.bench_tpch.lineitem",
-            &refs,
+        let got =
+            parse_metadata_count("SELECT count(*) AS n FROM bench.bench_tpch.lineitem", &refs);
+        assert_eq!(
+            got,
+            Some(("bench.bench_tpch.lineitem".to_string(), "n".to_string()))
         );
-        assert_eq!(got, Some(("bench.bench_tpch.lineitem".to_string(), "n".to_string())));
     }
 
     #[test]
@@ -1515,20 +1631,38 @@ mod tests {
     fn test_metadata_count_rejects_filtered_grouped_joined() {
         let refs = vec!["a.b.c".to_string()];
         // WHERE / GROUP BY / extra columns must NOT use the fast-path.
-        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c WHERE x > 1", &refs), None);
-        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c GROUP BY x", &refs), None);
-        assert_eq!(parse_metadata_count("SELECT x, count(*) FROM a.b.c", &refs), None);
-        assert_eq!(parse_metadata_count("SELECT count(x) FROM a.b.c", &refs), None);
+        assert_eq!(
+            parse_metadata_count("SELECT count(*) FROM a.b.c WHERE x > 1", &refs),
+            None
+        );
+        assert_eq!(
+            parse_metadata_count("SELECT count(*) FROM a.b.c GROUP BY x", &refs),
+            None
+        );
+        assert_eq!(
+            parse_metadata_count("SELECT x, count(*) FROM a.b.c", &refs),
+            None
+        );
+        assert_eq!(
+            parse_metadata_count("SELECT count(x) FROM a.b.c", &refs),
+            None
+        );
     }
 
     #[test]
     fn test_metadata_count_rejects_multi_table_and_mismatch() {
         // More than one referenced table (e.g. a join) → not a bare count.
         let two = vec!["a.b.c".to_string(), "a.b.d".to_string()];
-        assert_eq!(parse_metadata_count("SELECT count(*) FROM a.b.c", &two), None);
+        assert_eq!(
+            parse_metadata_count("SELECT count(*) FROM a.b.c", &two),
+            None
+        );
         // FROM target differs from the extracted ref → reject.
         let refs = vec!["a.b.c".to_string()];
-        assert_eq!(parse_metadata_count("SELECT count(*) FROM x.y.z", &refs), None);
+        assert_eq!(
+            parse_metadata_count("SELECT count(*) FROM x.y.z", &refs),
+            None
+        );
     }
 
     #[test]
@@ -1545,9 +1679,7 @@ mod tests {
         assert!(tables.contains(&"baseball.mlb.players".to_string()));
 
         // With WHERE clause
-        let tables = extract_table_references(
-            "SELECT * FROM mydb.myns.mytable WHERE x > 10",
-        );
+        let tables = extract_table_references("SELECT * FROM mydb.myns.mytable WHERE x > 10");
         assert!(tables.contains(&"mydb.myns.mytable".to_string()));
         assert!(!tables.contains(&"WHERE".to_string()));
     }

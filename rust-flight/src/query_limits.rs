@@ -83,7 +83,10 @@ impl RateConfig {
     }
 
     pub fn limits_for(&self, principal: &str) -> Limits {
-        self.overrides.get(principal).copied().unwrap_or(self.default)
+        self.overrides
+            .get(principal)
+            .copied()
+            .unwrap_or(self.default)
     }
 }
 
@@ -103,7 +106,12 @@ fn parse_limit(raw: Option<String>, default: usize, name: &str) -> usize {
 /// Parse `id=per_min/per_hour` pairs; malformed entries are skipped.
 pub fn parse_overrides(raw: Option<&str>) -> HashMap<String, Limits> {
     let mut out = HashMap::new();
-    for entry in raw.unwrap_or("").split(',').map(str::trim).filter(|e| !e.is_empty()) {
+    for entry in raw
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
         let parsed = entry.split_once('=').and_then(|(id, limits)| {
             let (min, hour) = limits.split_once('/')?;
             let id = id.trim();
@@ -112,7 +120,15 @@ pub fn parse_overrides(raw: Option<&str>) -> HashMap<String, Limits> {
             let ok = !id.is_empty()
                 && (1..=MAX_LIMIT).contains(&per_minute)
                 && (1..=MAX_LIMIT).contains(&per_hour);
-            ok.then(|| (id.to_string(), Limits { per_minute, per_hour }))
+            ok.then(|| {
+                (
+                    id.to_string(),
+                    Limits {
+                        per_minute,
+                        per_hour,
+                    },
+                )
+            })
         });
         match parsed {
             Some((id, limits)) => {
@@ -200,7 +216,11 @@ impl QueryRateLimiter {
     }
 
     /// Count one query for `principal` unless the API already admitted it.
-    pub async fn check(&self, principal: &str, admitted_header: Option<&str>) -> Result<(), RateLimited> {
+    pub async fn check(
+        &self,
+        principal: &str,
+        admitted_header: Option<&str>,
+    ) -> Result<(), RateLimited> {
         let (now, unix) = (Instant::now(), unix_now());
         if self.admitted(principal, admitted_header, unix) {
             return Ok(());
@@ -237,7 +257,8 @@ impl QueryRateLimiter {
             }
             Err(e) => {
                 let down_until = now_ms + SHARED_RETRY_AFTER.as_millis() as u64;
-                self.shared_down_until_ms.store(down_until, Ordering::Relaxed);
+                self.shared_down_until_ms
+                    .store(down_until, Ordering::Relaxed);
                 self.log_shared_failure(&e.to_string(), now_ms);
                 None
             }
@@ -247,7 +268,12 @@ impl QueryRateLimiter {
     fn log_shared_failure(&self, reason: &str, now_ms: u64) {
         let last = self.last_shared_log_ms.load(Ordering::Relaxed);
         let due = last == 0 || now_ms + 1 >= last + SHARED_LOG_EVERY.as_millis() as u64;
-        if due && self.last_shared_log_ms.compare_exchange(last, now_ms + 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        if due
+            && self
+                .last_shared_log_ms
+                .compare_exchange(last, now_ms + 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
             error!("{reason}; query rate limit falls back to per-replica counters");
         }
     }
@@ -270,12 +296,21 @@ impl QueryRateLimiter {
         };
     }
 
-    fn count_local(&self, principal: &str, limits: Limits, now: Instant) -> Result<(), RateLimited> {
+    fn count_local(
+        &self,
+        principal: &str,
+        limits: Limits,
+        now: Instant,
+    ) -> Result<(), RateLimited> {
         let mut windows = self.windows.lock().expect("rate limiter mutex poisoned");
         if self.checks.fetch_add(1, Ordering::Relaxed) % CLEANUP_EVERY == CLEANUP_EVERY - 1 {
             prune_idle(&mut windows, now);
         }
-        record_hit(windows.entry(principal.to_string()).or_default(), limits, now)
+        record_hit(
+            windows.entry(principal.to_string()).or_default(),
+            limits,
+            now,
+        )
     }
 
     /// Local-only check (the pre-CAT-286 behaviour); used by tests and as the fallback.
@@ -300,7 +335,11 @@ impl QueryRateLimiter {
             allowed_total: self.allowed.load(Ordering::Relaxed),
             limited_total: self.limited.load(Ordering::Relaxed),
             admitted_bypass_total: self.bypassed.load(Ordering::Relaxed),
-            tracked_principals: self.windows.lock().expect("rate limiter mutex poisoned").len(),
+            tracked_principals: self
+                .windows
+                .lock()
+                .expect("rate limiter mutex poisoned")
+                .len(),
             shared_total: self.shared_ok.load(Ordering::Relaxed),
             fallback_total: self.fallbacks.load(Ordering::Relaxed),
         }
@@ -333,7 +372,11 @@ const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// Record a hit if within both windows; otherwise report when to retry.
-fn record_hit(hits: &mut VecDeque<Instant>, limits: Limits, now: Instant) -> Result<(), RateLimited> {
+fn record_hit(
+    hits: &mut VecDeque<Instant>,
+    limits: Limits,
+    now: Instant,
+) -> Result<(), RateLimited> {
     while hits.front().is_some_and(|t| now.duration_since(*t) >= HOUR) {
         hits.pop_front();
     }
@@ -354,7 +397,9 @@ fn record_hit(hits: &mut VecDeque<Instant>, limits: Limits, now: Instant) -> Res
 
 fn retry(oldest: Instant, window: Duration, now: Instant) -> RateLimited {
     let remaining = window.saturating_sub(now.duration_since(oldest));
-    RateLimited { retry_after_secs: remaining.as_secs() + 1 }
+    RateLimited {
+        retry_after_secs: remaining.as_secs() + 1,
+    }
 }
 
 fn prune_idle(windows: &mut HashMap<String, VecDeque<Instant>>, now: Instant) {
@@ -362,7 +407,10 @@ fn prune_idle(windows: &mut HashMap<String, VecDeque<Instant>>, now: Instant) {
 }
 
 fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -381,18 +429,28 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     }
     let ipad: Vec<u8> = block.iter().map(|b| b ^ 0x36).collect();
     let opad: Vec<u8> = block.iter().map(|b| b ^ 0x5c).collect();
-    let inner = Sha256::new().chain_update(&ipad).chain_update(message).finalize();
-    Sha256::new().chain_update(&opad).chain_update(inner).finalize().into()
+    let inner = Sha256::new()
+        .chain_update(&ipad)
+        .chain_update(message)
+        .finalize();
+    Sha256::new()
+        .chain_update(&opad)
+        .chain_update(inner)
+        .finalize()
+        .into()
 }
 
 fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
-/// Build the header value the API sends (also used by tests).
+/// Build the header value the API sends.
+#[cfg(test)]
 pub fn sign_admission(secret: &[u8], principal: &str, unix_ts: u64) -> String {
     let mac = hmac_sha256(secret, format!("{principal}.{unix_ts}").as_bytes());
     format!("{unix_ts}.{}", to_hex(&mac))
@@ -406,10 +464,14 @@ pub fn verify_admission(secret: &[u8], principal: &str, token: &str, now_unix: u
     let Ok(ts) = ts_raw.parse::<u64>() else {
         return false;
     };
-    let fresh = ts <= now_unix + ADMISSION_SKEW_SECS && now_unix.saturating_sub(ts) <= ADMISSION_TTL_SECS;
+    let fresh =
+        ts <= now_unix + ADMISSION_SKEW_SECS && now_unix.saturating_sub(ts) <= ADMISSION_TTL_SECS;
     // Always compute the MAC and compare in constant time, even when stale.
     let expected = to_hex(&hmac_sha256(secret, format!("{principal}.{ts}").as_bytes()));
-    let mac_matches: bool = expected.as_bytes().ct_eq(mac_hex.to_ascii_lowercase().as_bytes()).into();
+    let mac_matches: bool = expected
+        .as_bytes()
+        .ct_eq(mac_hex.to_ascii_lowercase().as_bytes())
+        .into();
     fresh && mac_matches
 }
 
@@ -419,7 +481,10 @@ mod tests {
 
     fn limiter(per_min: usize, per_hour: usize, secret: Option<&str>) -> QueryRateLimiter {
         let config = RateConfig {
-            default: Limits { per_minute: per_min, per_hour },
+            default: Limits {
+                per_minute: per_min,
+                per_hour,
+            },
             overrides: HashMap::new(),
         };
         QueryRateLimiter::new(config, secret.map(String::from))
@@ -451,7 +516,13 @@ mod tests {
     #[test]
     fn defaults_are_20_per_minute_200_per_hour() {
         let c = RateConfig::from_lookup(|_| None);
-        assert_eq!(c.default, Limits { per_minute: 20, per_hour: 200 });
+        assert_eq!(
+            c.default,
+            Limits {
+                per_minute: 20,
+                per_hour: 200
+            }
+        );
         assert!(c.overrides.is_empty());
     }
 
@@ -460,15 +531,33 @@ mod tests {
         let c = RateConfig::from_lookup(|k| match k {
             PER_MINUTE_ENV => Some("5".into()),
             PER_HOUR_ENV => Some("50".into()),
-            OVERRIDES_ENV => Some(
-                "bench=60000/1000000, bad, x=0/5, y=a/b, =1/1 ,svc=100/1000".into(),
-            ),
+            OVERRIDES_ENV => {
+                Some("bench=60000/1000000, bad, x=0/5, y=a/b, =1/1 ,svc=100/1000".into())
+            }
             _ => None,
         });
-        assert_eq!(c.default, Limits { per_minute: 5, per_hour: 50 });
+        assert_eq!(
+            c.default,
+            Limits {
+                per_minute: 5,
+                per_hour: 50
+            }
+        );
         assert_eq!(c.overrides.len(), 2);
-        assert_eq!(c.limits_for("bench"), Limits { per_minute: 60000, per_hour: 1_000_000 });
-        assert_eq!(c.limits_for("svc"), Limits { per_minute: 100, per_hour: 1000 });
+        assert_eq!(
+            c.limits_for("bench"),
+            Limits {
+                per_minute: 60000,
+                per_hour: 1_000_000
+            }
+        );
+        assert_eq!(
+            c.limits_for("svc"),
+            Limits {
+                per_minute: 100,
+                per_hour: 1000
+            }
+        );
         assert_eq!(c.limits_for("someone"), c.default);
     }
 
@@ -487,9 +576,13 @@ mod tests {
         for _ in 0..3 {
             assert!(l.check_at("u", None, t0, 0).is_ok());
         }
-        let err = l.check_at("u", None, t0 + Duration::from_secs(10), 0).unwrap_err();
+        let err = l
+            .check_at("u", None, t0 + Duration::from_secs(10), 0)
+            .unwrap_err();
         assert_eq!(err.retry_after_secs, 51);
-        assert!(l.check_at("u", None, t0 + Duration::from_secs(61), 0).is_ok());
+        assert!(l
+            .check_at("u", None, t0 + Duration::from_secs(61), 0)
+            .is_ok());
     }
 
     #[test]
@@ -497,9 +590,13 @@ mod tests {
         let l = limiter(100, 4, None);
         let t0 = Instant::now();
         for i in 0..4 {
-            assert!(l.check_at("u", None, t0 + Duration::from_secs(i * 120), 0).is_ok());
+            assert!(l
+                .check_at("u", None, t0 + Duration::from_secs(i * 120), 0)
+                .is_ok());
         }
-        let err = l.check_at("u", None, t0 + Duration::from_secs(600), 0).unwrap_err();
+        let err = l
+            .check_at("u", None, t0 + Duration::from_secs(600), 0)
+            .unwrap_err();
         assert_eq!(err.retry_after_secs, 3000 + 1);
     }
 
@@ -515,9 +612,21 @@ mod tests {
     #[test]
     fn override_principal_gets_its_own_limits() {
         let mut overrides = HashMap::new();
-        overrides.insert("bench".to_string(), Limits { per_minute: 50, per_hour: 500 });
+        overrides.insert(
+            "bench".to_string(),
+            Limits {
+                per_minute: 50,
+                per_hour: 500,
+            },
+        );
         let l = QueryRateLimiter::new(
-            RateConfig { default: Limits { per_minute: 1, per_hour: 10 }, overrides },
+            RateConfig {
+                default: Limits {
+                    per_minute: 1,
+                    per_hour: 10,
+                },
+                overrides,
+            },
             None,
         );
         let t = Instant::now();
@@ -557,16 +666,41 @@ mod tests {
         let good = sign_admission(secret, "u", now);
         assert!(verify_admission(secret, "u", &good, now));
         // 60s still valid, 61s expired.
-        assert!(verify_admission(secret, "u", &sign_admission(secret, "u", now - 60), now));
-        assert!(!verify_admission(secret, "u", &sign_admission(secret, "u", now - 61), now));
+        assert!(verify_admission(
+            secret,
+            "u",
+            &sign_admission(secret, "u", now - 60),
+            now
+        ));
+        assert!(!verify_admission(
+            secret,
+            "u",
+            &sign_admission(secret, "u", now - 61),
+            now
+        ));
         // Slightly ahead is skew; far ahead is not.
-        assert!(verify_admission(secret, "u", &sign_admission(secret, "u", now + 5), now));
-        assert!(!verify_admission(secret, "u", &sign_admission(secret, "u", now + 6), now));
+        assert!(verify_admission(
+            secret,
+            "u",
+            &sign_admission(secret, "u", now + 5),
+            now
+        ));
+        assert!(!verify_admission(
+            secret,
+            "u",
+            &sign_admission(secret, "u", now + 6),
+            now
+        ));
         // Wrong principal, wrong secret, tampered timestamp, junk.
         assert!(!verify_admission(secret, "other", &good, now));
         assert!(!verify_admission(b"wrong", "u", &good, now));
         let (_, mac) = good.split_once('.').unwrap();
-        assert!(!verify_admission(secret, "u", &format!("{}.{mac}", now - 1), now));
+        assert!(!verify_admission(
+            secret,
+            "u",
+            &format!("{}.{mac}", now - 1),
+            now
+        ));
         for junk in ["", ".", "abc", "1.zz", &format!("{now}.")] {
             assert!(!verify_admission(secret, "u", junk, now), "{junk:?}");
         }
@@ -641,7 +775,10 @@ mod tests {
         let l = shared_limiter(2, down.clone());
         assert!(l.check("u", None).await.is_ok());
         assert!(l.check("u", None).await.is_ok());
-        assert!(l.check("u", None).await.is_err(), "local limit still enforced");
+        assert!(
+            l.check("u", None).await.is_err(),
+            "local limit still enforced"
+        );
         // Only the first request paid for the failing store; the rest were in back-off.
         assert_eq!(down.calls.load(Ordering::SeqCst), 1);
         let s = l.stats();
@@ -657,9 +794,13 @@ mod tests {
         let l = shared_limiter(100, down.clone());
         let t0 = Instant::now();
         let _ = l.try_shared("u", l.config.default, t0).await;
-        let _ = l.try_shared("u", l.config.default, t0 + Duration::from_secs(1)).await;
+        let _ = l
+            .try_shared("u", l.config.default, t0 + Duration::from_secs(1))
+            .await;
         assert_eq!(down.calls.load(Ordering::SeqCst), 1);
-        let _ = l.try_shared("u", l.config.default, t0 + Duration::from_secs(6)).await;
+        let _ = l
+            .try_shared("u", l.config.default, t0 + Duration::from_secs(6))
+            .await;
         assert_eq!(down.calls.load(Ordering::SeqCst), 2);
     }
 
@@ -680,9 +821,21 @@ mod tests {
         let store = Arc::new(InMemoryShared::default());
         store.set_now_ms(5 * HOUR_MS);
         let mut overrides = HashMap::new();
-        overrides.insert("bench".to_string(), Limits { per_minute: 50, per_hour: 500 });
+        overrides.insert(
+            "bench".to_string(),
+            Limits {
+                per_minute: 50,
+                per_hour: 500,
+            },
+        );
         let l = QueryRateLimiter::new(
-            RateConfig { default: Limits { per_minute: 1, per_hour: 10 }, overrides },
+            RateConfig {
+                default: Limits {
+                    per_minute: 1,
+                    per_hour: 10,
+                },
+                overrides,
+            },
             Some("s3cret".into()),
         )
         .with_shared(store);
@@ -709,17 +862,38 @@ mod tests {
             let _ = l.check("u", None).await;
         }
         // The in-memory store bounds the limiter's own overhead: well under 50us per check.
-        assert!(start.elapsed() < Duration::from_millis(50), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[tokio::test]
     async fn slow_store_cost_is_bounded_by_the_call_timeout() {
         use crate::query_limits_shared::ValkeyShared;
         // Unroutable address: connect must give up within the 50ms budget (+ slack).
-        let v = ValkeyShared::new("redis://10.255.255.1:6379/2", "t:".into(), Duration::from_millis(50)).unwrap();
+        let v = ValkeyShared::new(
+            "redis://10.255.255.1:6379/2",
+            "t:".into(),
+            Duration::from_millis(50),
+        )
+        .unwrap();
         let start = Instant::now();
-        let r = v.hit("u", Limits { per_minute: 1, per_hour: 1 }).await;
+        let r = v
+            .hit(
+                "u",
+                Limits {
+                    per_minute: 1,
+                    per_hour: 1,
+                },
+            )
+            .await;
         assert!(r.is_err());
-        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

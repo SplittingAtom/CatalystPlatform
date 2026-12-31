@@ -59,12 +59,17 @@ pub struct CallerCatalog {
 impl std::fmt::Debug for CallerCatalog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never print the credential.
-        f.debug_struct("CallerCatalog").field("target", &self.target).finish_non_exhaustive()
+        f.debug_struct("CallerCatalog")
+            .field("target", &self.target)
+            .finish_non_exhaustive()
     }
 }
 
 fn unsupported<T>() -> Result<T> {
-    Err(Error::new(ErrorKind::FeatureUnsupported, "not used by uploads"))
+    Err(Error::new(
+        ErrorKind::FeatureUnsupported,
+        "not used by uploads",
+    ))
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -110,8 +115,10 @@ impl CallerCatalog {
         put_id: Uuid,
     ) -> std::result::Result<i64, CommitError> {
         let metadata = table.metadata();
-        *lock(&self.layout) =
-            Some((metadata.current_schema_id(), metadata.default_partition_spec_id()));
+        *lock(&self.layout) = Some((
+            metadata.current_schema_id(),
+            metadata.default_partition_spec_id(),
+        ));
 
         let rejected = |e: Error| CommitError::Rejected(e.to_string());
         let tx = Transaction::new(table);
@@ -164,10 +171,15 @@ impl CallerCatalog {
 impl Catalog for CallerCatalog {
     async fn load_table(&self, _: &TableIdent) -> Result<Table> {
         let table = self.load().await.map_err(|e| {
-            Error::new(ErrorKind::Unexpected, format!("Cannot reload the table: {e}"))
+            Error::new(
+                ErrorKind::Unexpected,
+                format!("Cannot reload the table: {e}"),
+            )
         })?;
-        let now =
-            (table.metadata().current_schema_id(), table.metadata().default_partition_spec_id());
+        let now = (
+            table.metadata().current_schema_id(),
+            table.metadata().default_partition_spec_id(),
+        );
         if lock(&self.layout).is_some_and(|written_for| written_for != now) {
             let why = "The table's schema or partitioning changed during the upload";
             lock(&self.attempt).failure = Some(CommitError::Conflict(why.into()));
@@ -183,7 +195,10 @@ impl Catalog for CallerCatalog {
             TableUpdate::AddSnapshot { snapshot } => Some(snapshot.snapshot_id()),
             _ => None,
         });
-        *lock(&self.attempt) = Attempt { snapshot_id, failure: None };
+        *lock(&self.attempt) = Attempt {
+            snapshot_id,
+            failure: None,
+        };
 
         let d = &self.target;
         let body = serde_json::json!({
@@ -206,9 +221,11 @@ impl Catalog for CallerCatalog {
                 .ok_or_else(|| Error::new(ErrorKind::Unexpected, "commit without a loaded table")),
             Err(failure) => {
                 let (failure, kind, retry) = match failure {
-                    CommitFailure::Conflict(m) => {
-                        (CommitError::Conflict(m), ErrorKind::CatalogCommitConflicts, true)
-                    }
+                    CommitFailure::Conflict(m) => (
+                        CommitError::Conflict(m),
+                        ErrorKind::CatalogCommitConflicts,
+                        true,
+                    ),
                     CommitFailure::Denied(m) => {
                         (CommitError::Denied(m), ErrorKind::PreconditionFailed, false)
                     }

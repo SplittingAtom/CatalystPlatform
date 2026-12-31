@@ -26,7 +26,8 @@ const MAX_DESCRIPTOR_BYTES: usize = 4096;
 fn is_plain_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 impl PutDescriptor {
@@ -44,7 +45,9 @@ impl PutDescriptor {
             serde_json::from_slice(cmd).map_err(|e| format!("Invalid DoPut descriptor: {e}"))?;
         let namespace: Vec<&str> = parsed.namespace.split('.').collect();
         if namespace.len() != 2 || !namespace.iter().all(|p| is_plain_name(p)) {
-            return Err("Invalid DoPut descriptor: namespace must be catalog.namespace".to_string());
+            return Err(
+                "Invalid DoPut descriptor: namespace must be catalog.namespace".to_string(),
+            );
         }
         if !is_plain_name(&parsed.table) {
             return Err("Invalid DoPut descriptor: table must be a plain table name".to_string());
@@ -84,8 +87,15 @@ mod tests {
     #[test]
     fn names_that_could_change_the_catalog_url_are_refused() {
         for (ns, t) in [
-            ("a", "t"), ("a.b.c", "t"), ("a.", "t"), ("a.b", ""), ("a.b", "t/../x"),
-            ("a.b", "t?x=1"), ("a.b/c", "t"), ("a.b", "t%2f"), ("a.b", "x.y"),
+            ("a", "t"),
+            ("a.b.c", "t"),
+            ("a.", "t"),
+            ("a.b", ""),
+            ("a.b", "t/../x"),
+            ("a.b", "t?x=1"),
+            ("a.b/c", "t"),
+            ("a.b", "t%2f"),
+            ("a.b", "x.y"),
         ] {
             let cmd = serde_json::json!({"namespace": ns, "table": t, "mode": "append"});
             assert!(parse(&cmd.to_string()).is_err(), "{ns} {t}");

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::env;
 
 /// Server configuration loaded from environment variables.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct Config {
     /// Flight server configuration
     pub flight: FlightConfig,
@@ -19,6 +19,7 @@ pub struct Config {
     pub catalog: CatalogConfig,
 
     /// S3 storage configuration (fallback)
+    #[allow(dead_code)]
     pub s3: S3Config,
 
     /// Authentication configuration
@@ -60,7 +61,8 @@ pub struct CatalogConfig {
     /// Iceberg REST Catalog URI (Python API)
     pub rest_uri: String,
 
-    /// Catalog prefix (e.g., "catalyst")
+    /// Catalog prefix (e.g., "catalyst"); part of `rest_uri`, not read on its own
+    #[allow(dead_code)]
     pub prefix: String,
 
     /// Request timeout in seconds
@@ -68,6 +70,7 @@ pub struct CatalogConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[allow(dead_code)] // settings that exist, but the catalog supplies the values
 pub struct S3Config {
     /// S3 endpoint URL (for fallback)
     pub endpoint: String,
@@ -237,20 +240,6 @@ impl Default for GroupConfig {
     }
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            flight: FlightConfig::default(),
-            http: HttpConfig::default(),
-            catalog: CatalogConfig::default(),
-            s3: S3Config::default(),
-            shield: ShieldConfig::default(),
-            auth: AuthConfig::default(),
-            groups: GroupConfig::default(),
-        }
-    }
-}
-
 impl Config {
     /// Load configuration from environment variables.
     pub fn from_env() -> Result<Self> {
@@ -296,8 +285,7 @@ impl Config {
                 region: env::var("S3_REGION").unwrap_or_else(|_| "us-east-1".to_string()),
             },
             shield: ShieldConfig {
-                url: env::var("SHIELD_URL")
-                    .unwrap_or_else(|_| "http://localhost:8818".to_string()),
+                url: env::var("SHIELD_URL").unwrap_or_else(|_| "http://localhost:8818".to_string()),
                 enabled: env::var("SHIELD_ENABLED")
                     .unwrap_or_else(|_| "false".to_string())
                     .parse()
@@ -422,7 +410,10 @@ mod tests {
 
     #[test]
     fn test_auth_mode_parse() {
-        assert_eq!(AuthMode::parse("introspection").unwrap(), AuthMode::Introspection);
+        assert_eq!(
+            AuthMode::parse("introspection").unwrap(),
+            AuthMode::Introspection
+        );
         assert_eq!(AuthMode::parse(" Local_JWT ").unwrap(), AuthMode::LocalJwt);
         assert!(AuthMode::parse("none").is_err());
         assert!(AuthMode::parse("").is_err());

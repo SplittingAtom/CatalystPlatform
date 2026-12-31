@@ -4,7 +4,7 @@
 # ============================================================================
 # Build Stage
 # ============================================================================
-# Pinned stable toolchain (reproducible). MSRV: datafusion 54.2 = 1.88, iceberg 0.11 = 1.95.
+# Pinned stable toolchain (reproducible); the same version as rust-toolchain.toml, which CI checks. MSRV: datafusion 54.2 = 1.88, iceberg 0.11 = 1.95.
 FROM rust:1.100.1-bookworm AS builder
 
 WORKDIR /build
@@ -24,8 +24,9 @@ WORKDIR /build/catalyst-flight
 # Copy Cargo files first for better layer caching
 COPY Cargo.toml Cargo.lock* ./
 
-# Build dependencies only (this layer will be cached)
-RUN cargo build --release || true
+# Build dependencies only (this layer will be cached). A dependency that does
+# not build fails here, not later in the build of the real source (CAT-82).
+RUN cargo build --release
 
 # Remove dummy source AND binary to force rebuild with real source
 RUN rm -rf src target/release/catalyst-flight target/release/deps/catalyst*

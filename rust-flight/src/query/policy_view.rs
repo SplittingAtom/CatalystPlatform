@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use arrow::datatypes::{DataType, Field};
-use datafusion::catalog::TableProvider;
 use datafusion::catalog::view::ViewTable;
+use datafusion::catalog::TableProvider;
 use datafusion::common::tree_node::TreeNode;
 use datafusion::common::{Column, DFSchema, ScalarValue};
 use datafusion::datasource::provider_as_source;
@@ -68,10 +68,14 @@ pub fn register_policy_table(
     masks: &[MaskingDirective],
     row_filters: &[RowFilterDirective],
 ) -> Result<()> {
-    let masks: Vec<&MaskingDirective> =
-        masks.iter().filter(|d| d.table.eq_ignore_ascii_case(table_id)).collect();
-    let filters: Vec<&RowFilterDirective> =
-        row_filters.iter().filter(|d| d.table.eq_ignore_ascii_case(table_id)).collect();
+    let masks: Vec<&MaskingDirective> = masks
+        .iter()
+        .filter(|d| d.table.eq_ignore_ascii_case(table_id))
+        .collect();
+    let filters: Vec<&RowFilterDirective> = row_filters
+        .iter()
+        .filter(|d| d.table.eq_ignore_ascii_case(table_id))
+        .collect();
     let provider = if masks.is_empty() && filters.is_empty() {
         raw
     } else {
@@ -113,7 +117,9 @@ fn policy_view(
         .context("Failed to plan table scan")?;
     let schema = builder.schema().as_ref().clone();
     let builder = match row_filter_predicate(ctx, &schema, filters)? {
-        Some(predicate) => builder.filter(predicate).map_err(policy_err("row filter"))?,
+        Some(predicate) => builder
+            .filter(predicate)
+            .map_err(policy_err("row filter"))?,
         None => builder,
     };
     let projection = masked_projection(&schema, masks)?;
@@ -138,7 +144,9 @@ fn row_filter_predicate(
 ) -> Result<Option<Expr>> {
     let mut predicate: Option<Expr> = None;
     for f in filters {
-        let expr = ctx.parse_sql_expr(&f.expression, schema).map_err(policy_err("row filter"))?;
+        let expr = ctx
+            .parse_sql_expr(&f.expression, schema)
+            .map_err(policy_err("row filter"))?;
         if reads_other_tables(&expr) {
             return Err(PolicyError(
                 "Data policy row filter reads another table; not supported. Ask an admin to rewrite it."
@@ -156,7 +164,10 @@ fn row_filter_predicate(
 
 fn reads_other_tables(expr: &Expr) -> bool {
     expr.exists(|e| {
-        Ok(matches!(e, Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)))
+        Ok(matches!(
+            e,
+            Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_)
+        ))
     })
     .unwrap_or(true)
 }
@@ -167,7 +178,10 @@ fn masked_projection(schema: &DFSchema, masks: &[&MaskingDirective]) -> Result<V
         .iter()
         .map(|(qualifier, field)| {
             let column = Expr::Column(Column::from((qualifier, field)));
-            match masks.iter().find(|d| d.column.eq_ignore_ascii_case(field.name())) {
+            match masks
+                .iter()
+                .find(|d| d.column.eq_ignore_ascii_case(field.name()))
+            {
                 Some(d) => Ok(mask_expr(d, column, field.data_type())?.alias(field.name())),
                 None => Ok(column),
             }
@@ -215,7 +229,9 @@ impl MaskUdf {
 
 impl std::fmt::Debug for MaskUdf {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MaskUdf").field("name", &self.name).finish_non_exhaustive()
+        f.debug_struct("MaskUdf")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
     }
 }
 
@@ -249,13 +265,15 @@ impl ScalarUDFImpl for MaskUdf {
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> DfResult<ColumnarValue> {
         let rows = args.number_rows;
-        let arg = args
-            .args
-            .into_iter()
-            .next()
-            .ok_or_else(|| DataFusionError::Internal(format!("{} takes one argument", self.name)))?;
+        let arg = args.args.into_iter().next().ok_or_else(|| {
+            DataFusionError::Internal(format!("{} takes one argument", self.name))
+        })?;
         let array = arg.into_array(rows)?;
-        Ok(ColumnarValue::Array(mask_column(&array, &self.function, &self.config)))
+        Ok(ColumnarValue::Array(mask_column(
+            &array,
+            &self.function,
+            &self.config,
+        )))
     }
 }
 

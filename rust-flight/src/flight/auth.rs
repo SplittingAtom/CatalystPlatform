@@ -3,8 +3,8 @@
 //! This module validates JWT tokens using the shared SUPABASE_JWT_SECRET,
 //! enabling seamless authentication between the Python API and Rust Flight server.
 
-use anyhow::{Context, Result};
-use jsonwebtoken::{decode, DecodingKey, Validation, Algorithm};
+use anyhow::Result;
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
@@ -112,29 +112,13 @@ impl JwtValidator {
         debug!("Token validated successfully for user: {}", claims.sub);
         Ok(claims)
     }
-
-    /// Extract user ID from a validated token.
-    pub fn get_user_id(&self, token: &str) -> Result<String> {
-        let claims = self.validate(token)?;
-        Ok(claims.sub)
-    }
-
-    /// Check if a token is valid (convenience method).
-    pub fn is_valid(&self, token: &str) -> bool {
-        self.validate(token).is_ok()
-    }
-}
-
-/// Extract Bearer token from Authorization header.
-pub fn extract_bearer_token(auth_header: &str) -> Option<&str> {
-    auth_header.strip_prefix("Bearer ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jsonwebtoken::{encode, EncodingKey, Header};
     use chrono::Utc;
+    use jsonwebtoken::{encode, EncodingKey, Header};
 
     fn create_test_token(secret: &str, exp_offset: i64) -> String {
         let now = Utc::now().timestamp();
@@ -176,16 +160,30 @@ mod tests {
         if let Some(a) = aud {
             claims["aud"] = a;
         }
-        encode(&Header::default(), &claims, &EncodingKey::from_secret(secret.as_bytes())).unwrap()
+        encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(secret.as_bytes()),
+        )
+        .unwrap()
     }
 
     #[test]
     fn aud_present_but_wrong_is_rejected_absent_is_accepted() {
         let secret = "super-secret-jwt-key-for-testing-purposes";
         let v = JwtValidator::new(secret, "authenticated").unwrap();
-        assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!("other")))).is_err());
-        assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!(["x", "y"])))).is_err());
-        assert!(v.validate(&token_with_aud(secret, Some(serde_json::json!("authenticated")))).is_ok());
+        assert!(v
+            .validate(&token_with_aud(secret, Some(serde_json::json!("other"))))
+            .is_err());
+        assert!(v
+            .validate(&token_with_aud(secret, Some(serde_json::json!(["x", "y"]))))
+            .is_err());
+        assert!(v
+            .validate(&token_with_aud(
+                secret,
+                Some(serde_json::json!("authenticated"))
+            ))
+            .is_ok());
         assert!(v.validate(&token_with_aud(secret, None)).is_ok());
     }
 
@@ -193,21 +191,34 @@ mod tests {
     fn aud_present_but_empty_or_null_is_rejected() {
         let secret = "super-secret-jwt-key-for-testing-purposes";
         let v = JwtValidator::new(secret, "authenticated").unwrap();
-        for aud in [serde_json::json!(""), serde_json::json!([]), serde_json::Value::Null] {
-            assert!(v.validate(&token_with_aud(secret, Some(aud.clone()))).is_err(), "aud {aud}");
+        for aud in [
+            serde_json::json!(""),
+            serde_json::json!([]),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                v.validate(&token_with_aud(secret, Some(aud.clone())))
+                    .is_err(),
+                "aud {aud}"
+            );
         }
     }
 
     #[test]
     fn decode_checked_applies_the_same_rule_to_any_claims_type() {
         #[derive(serde::Deserialize)]
-        struct C { sub: String }
+        struct C {
+            sub: String,
+        }
         let secret = "super-secret-jwt-key-for-testing-purposes";
         let key = DecodingKey::from_secret(secret.as_bytes());
         let bad = token_with_aud(secret, Some(serde_json::json!("other")));
         assert!(decode_checked::<C>(&bad, &key, "authenticated").is_err());
         let ok = token_with_aud(secret, Some(serde_json::json!(["authenticated"])));
-        assert_eq!(decode_checked::<C>(&ok, &key, "authenticated").unwrap().sub, "u");
+        assert_eq!(
+            decode_checked::<C>(&ok, &key, "authenticated").unwrap().sub,
+            "u"
+        );
         assert!(decode_checked::<C>(&token_with_aud(secret, None), &key, "authenticated").is_ok());
     }
 
@@ -231,18 +242,5 @@ mod tests {
         let token = create_test_token(secret, 3600);
 
         assert!(validator.validate(&token).is_err());
-    }
-
-    #[test]
-    fn test_extract_bearer_token() {
-        assert_eq!(
-            extract_bearer_token("Bearer abc123"),
-            Some("abc123")
-        );
-        assert_eq!(
-            extract_bearer_token("bearer abc123"),
-            None // Case sensitive
-        );
-        assert_eq!(extract_bearer_token("abc123"), None);
     }
 }
