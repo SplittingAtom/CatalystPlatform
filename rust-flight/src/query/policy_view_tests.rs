@@ -335,7 +335,7 @@ async fn per_request_contexts_do_not_share_policies() {
     let sql = format!("SELECT email FROM {T_NAME}");
     assert_no_raw_email(&masked, &sql).await;
     assert!(leaks_raw_email(&all_text(&open, &sql).await));
-    assert!(base.table_exist(T_NAME).unwrap() == false);
+    assert!(!base.table_exist(T_NAME).unwrap());
 }
 
 #[tokio::test]

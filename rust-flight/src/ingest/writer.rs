@@ -54,7 +54,7 @@ type Files =
     DataFileWriterBuilder<ParquetWriterBuilder, RecordingLocations, DefaultFileNameGenerator>;
 
 enum Sink {
-    Plain(UnpartitionedWriter<Files>),
+    Plain(Box<UnpartitionedWriter<Files>>),
     Partitioned {
         writer: Box<FanoutWriter<Files>>,
         splitter: Box<RecordBatchPartitionSplitter>,
@@ -130,7 +130,7 @@ impl UploadWriter {
 
         let (sink, max_bytes) = if spec.is_unpartitioned() {
             (
-                Sink::Plain(UnpartitionedWriter::new(files)),
+                Sink::Plain(Box::new(UnpartitionedWriter::new(files))),
                 config.max_bytes,
             )
         } else {

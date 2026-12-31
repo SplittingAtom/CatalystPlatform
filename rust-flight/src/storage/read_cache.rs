@@ -146,13 +146,12 @@ impl ReadCache {
         self.ranges
             .try_get_with(key.clone(), async move { fetch().await })
             .await
-            .map(|bytes| {
+            .inspect(|bytes| {
                 // Whole-file reads only learn their size after the fact.
                 if bytes.len() as u64 > max_entry {
                     let ranges = self.ranges.clone();
                     tokio::spawn(async move { ranges.invalidate(&key).await });
                 }
-                bytes
             })
             .map_err(|e: Arc<IcebergError>| {
                 IcebergError::new(ErrorKind::Unexpected, format!("cached read failed: {e}"))
