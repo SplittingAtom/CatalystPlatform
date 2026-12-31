@@ -12,6 +12,20 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: repoRoot,
   },
+  // No page may render inside another site's frame, where a click could be
+  // stolen (CAT-363). The portal frames Runtimes, which are on their own hosts;
+  // nothing frames the portal.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+        ],
+      },
+    ];
+  },
 };
 
 export default nextConfig;

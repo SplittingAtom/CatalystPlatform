@@ -176,7 +176,8 @@ def _encrypt_token(plaintext: str, key: str) -> str:
 
     If no key is configured, falls back to base64 encoding with a warning
     — OK for development. Production deployments MUST set
-    ``COMPUTE_TOKEN_ENCRYPTION_KEY``.
+    ``COMPUTE_TOKEN_ENCRYPTION_KEY``. A key that does not work raises: the
+    token is never stored readable when encryption was asked for (CAT-424).
     """
     if not key:
         logger.warning(
@@ -184,14 +185,12 @@ def _encrypt_token(plaintext: str, key: str) -> str:
             "stored un-encrypted. Set a Fernet key for production use."
         )
         return "plain:" + base64.urlsafe_b64encode(plaintext.encode("utf-8")).decode("ascii")
+    from cryptography.fernet import Fernet
     try:
-        from cryptography.fernet import Fernet  # type: ignore
-        return "fernet:" + Fernet(key.encode("utf-8")).encrypt(
-            plaintext.encode("utf-8")
-        ).decode("ascii")
-    except Exception as e:  # pragma: no cover - optional dep
-        logger.error("Fernet encryption failed: %s; falling back to plaintext", e)
-        return "plain:" + base64.urlsafe_b64encode(plaintext.encode("utf-8")).decode("ascii")
+        fernet = Fernet(key.encode("utf-8"))
+    except ValueError:
+        raise ValueError("COMPUTE_TOKEN_ENCRYPTION_KEY is not a Fernet key") from None
+    return "fernet:" + fernet.encrypt(plaintext.encode("utf-8")).decode("ascii")
 
 
 def _decrypt_token(stored: str, key: str) -> str:
