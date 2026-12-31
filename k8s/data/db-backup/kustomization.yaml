@@ -4,6 +4,7 @@ kind: Kustomization
 namespace: catalyst
 resources:
   - cronjob.yaml
+  - rbac.yaml
 configMapGenerator:
   - name: db-backup-script
     files:

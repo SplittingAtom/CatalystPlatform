@@ -267,80 +267,21 @@ docker logs catalyst-supabase-db --tail 100
 
 ## Backup and Restore
 
-### Using the UI
+The CronJob `db-backup` backs up the Iceberg catalog, Forgejo's database and the application
+database every night, encrypts the backup and stores it in S3. See
+[Database backups](operations/database-backups.md) for its setup, its alerts and how to restore.
 
-Navigate to **Configurations > Databases** and click the **Backups** button for any database:
-
-1. **Create Backup**: Click "Create Backup" to generate a new pg_dump backup
-2. **View Backups**: See all available backups with timestamps and sizes
-3. **Restore**: Click the upload icon to restore from a backup (confirmation required)
-4. **Delete**: Remove old backups to free up disk space
-
-Backups are stored in the `backups/` directory at the project root.
-
-### API Endpoints
+**Configurations > Databases** shows super admins the schedule, the last success and the recent runs,
+and **Back up now** starts a run. One run covers all databases, runs outside the API, and is not
+affected by a restart of the API.
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/databases/{db_id}/backups` | GET | List available backups |
-| `/databases/{db_id}/backup` | POST | Create a new backup |
-| `/databases/{db_id}/restore` | POST | Restore from a backup file |
-| `/databases/{db_id}/backups/{filename}` | DELETE | Delete a backup file |
+| `/databases/backups` | GET | Schedule, last success and recent runs |
+| `/databases/backups` | POST | Start a backup now; 409 while one is running |
 
-**Create Backup:**
-```bash
-curl -X POST http://localhost:8000/databases/iceberg_catalog/backup
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "backup": {
-    "filename": "iceberg_catalog_20260125_201500.sql",
-    "database_id": "iceberg_catalog",
-    "database_name": "Iceberg Catalog",
-    "created_at": "2026-01-25T20:15:00Z",
-    "size_bytes": 2770,
-    "size_formatted": "2.71 KB"
-  },
-  "duration_seconds": 0.14
-}
-```
-
-**Restore from Backup:**
-```bash
-curl -X POST http://localhost:8000/databases/iceberg_catalog/restore \
-  -H "Content-Type: application/json" \
-  -d '{"filename": "iceberg_catalog_20260125_201500.sql"}'
-```
-
-### Manual Backup Commands
-
-If needed, you can also use pg_dump/psql directly:
-
-**Iceberg Catalog DB:**
-```bash
-# Backup
-pg_dump -h localhost -p 5432 -U catalyst iceberg_catalog > iceberg_catalog_backup.sql
-
-# Restore
-psql -h localhost -p 5432 -U catalyst -d iceberg_catalog < iceberg_catalog_backup.sql
-```
-
-**Application DB:**
-```bash
-# Backup
-pg_dump -h localhost -p 5433 -U supabase supabase > app_db_backup.sql
-
-# Restore
-psql -h localhost -p 5433 -U supabase -d supabase < app_db_backup.sql
-```
-
-### Requirements
-
-- PostgreSQL client tools (`pg_dump`, `psql`) must be installed
-- Install on Debian/Ubuntu: `sudo apt-get install postgresql-client`
+There is no restore in the panel: a restore replaces the platform's data and needs its services
+stopped, so it is a procedure for an administrator with access to the cluster.
 
 ---
 

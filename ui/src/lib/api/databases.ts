@@ -1,12 +1,11 @@
 /**
- * API client for database status and backup/restore endpoints.
+ * API client for database status and backup endpoints.
  */
 
 import type {
   DatabaseStatusResponse,
-  BackupListResponse,
-  BackupCreateResponse,
-  RestoreResponse,
+  BackupRun,
+  BackupStatusResponse,
 } from "@/types/databases";
 import { getAuthToken } from "./client";
 
@@ -15,6 +14,16 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 interface ApiResponse<T> {
   data?: T;
   error?: string;
+}
+
+/** The API's own message, not the JSON around it. */
+function errorMessage(text: string): string {
+  try {
+    const detail = JSON.parse(text)?.detail;
+    return typeof detail === "string" ? detail : text;
+  } catch {
+    return text;
+  }
 }
 
 async function fetchApi<T>(
@@ -40,8 +49,8 @@ async function fetchApi<T>(
     });
 
     if (!response.ok) {
-      const error = await response.text();
-      return { error: error || `HTTP ${response.status}` };
+      const text = await response.text();
+      return { error: errorMessage(text) || `HTTP ${response.status}` };
     }
 
     const data = await response.json();
@@ -59,43 +68,15 @@ export async function getDatabaseStatus(): Promise<ApiResponse<DatabaseStatusRes
 }
 
 /**
- * List available backups for a database.
+ * Get the backup schedule and its recent runs. A run covers all platform databases.
  */
-export async function listBackups(dbId: string): Promise<ApiResponse<BackupListResponse>> {
-  return fetchApi<BackupListResponse>(`/databases/${dbId}/backups`);
+export async function getBackupStatus(): Promise<ApiResponse<BackupStatusResponse>> {
+  return fetchApi<BackupStatusResponse>("/databases/backups");
 }
 
 /**
- * Create a backup of a database.
+ * Start a backup of all platform databases now.
  */
-export async function createBackup(dbId: string): Promise<ApiResponse<BackupCreateResponse>> {
-  return fetchApi<BackupCreateResponse>(`/databases/${dbId}/backup`, {
-    method: "POST",
-  });
-}
-
-/**
- * Restore a database from a backup file.
- */
-export async function restoreBackup(
-  dbId: string,
-  filename: string
-): Promise<ApiResponse<RestoreResponse>> {
-  return fetchApi<RestoreResponse>(`/databases/${dbId}/restore`, {
-    method: "POST",
-    body: JSON.stringify({ filename }),
-  });
-}
-
-/**
- * Delete a backup file.
- */
-export async function deleteBackup(
-  dbId: string,
-  filename: string
-): Promise<ApiResponse<{ success: boolean; message: string }>> {
-  return fetchApi<{ success: boolean; message: string }>(
-    `/databases/${dbId}/backups/${encodeURIComponent(filename)}`,
-    { method: "DELETE" }
-  );
+export async function startBackup(): Promise<ApiResponse<BackupRun>> {
+  return fetchApi<BackupRun>("/databases/backups", { method: "POST" });
 }

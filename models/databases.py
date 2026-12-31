@@ -59,54 +59,35 @@ class DatabaseStatusResponse(BaseModel):
 
 
 # ============================================================================
-# Backup/Restore Models
+# Backup Models (CAT-375)
 # ============================================================================
 
 
-class BackupInfo(BaseModel):
-    """Information about a database backup file."""
+class BackupRunStatus(str, Enum):
+    """State of one backup run."""
 
-    filename: str = Field(..., description="Backup filename")
-    database_id: str = Field(..., description="Database ID (iceberg_catalog, app_db)")
-    database_name: str = Field(..., description="Database display name")
-    created_at: datetime = Field(..., description="When backup was created")
-    size_bytes: int = Field(..., description="Backup file size in bytes")
-    size_formatted: str = Field(..., description="Human-readable size")
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
 
 
-class BackupListResponse(BaseModel):
-    """Response model for listing backups."""
+class BackupRun(BaseModel):
+    """One run of the backup job. It covers all platform databases."""
 
-    backups: list[BackupInfo] = Field(..., description="List of available backups")
-    total: int = Field(..., description="Total number of backups")
-    backup_dir: str = Field(..., description="Backup directory path")
-
-
-class BackupCreateRequest(BaseModel):
-    """Request model for creating a backup."""
-
-    pass  # No additional parameters needed for now
+    name: str = Field(..., description="Name of the Kubernetes Job")
+    status: BackupRunStatus
+    manual: bool = Field(..., description="Started by a person, not by the schedule")
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
 
 
-class BackupCreateResponse(BaseModel):
-    """Response model for backup creation."""
+class BackupStatusResponse(BaseModel):
+    """The backup schedule and its recent runs."""
 
-    success: bool = Field(..., description="Whether backup was successful")
-    backup: Optional[BackupInfo] = Field(None, description="Backup info if successful")
-    error: Optional[str] = Field(None, description="Error message if failed")
-    duration_seconds: float = Field(..., description="Time taken for backup")
-
-
-class RestoreRequest(BaseModel):
-    """Request model for restoring from backup."""
-
-    filename: str = Field(..., description="Backup filename to restore from")
-
-
-class RestoreResponse(BaseModel):
-    """Response model for restore operation."""
-
-    success: bool = Field(..., description="Whether restore was successful")
-    message: str = Field(..., description="Status message")
-    error: Optional[str] = Field(None, description="Error message if failed")
-    duration_seconds: float = Field(..., description="Time taken for restore")
+    available: bool = Field(..., description="False when this installation has no backup job")
+    reason: Optional[str] = Field(None, description="Why backups are not available")
+    schedule: Optional[str] = Field(None, description="Cron expression")
+    time_zone: Optional[str] = None
+    suspended: bool = False
+    last_success_at: Optional[datetime] = None
+    runs: list[BackupRun] = Field(default_factory=list, description="Newest first")

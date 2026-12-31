@@ -45,34 +45,25 @@ export interface DatabaseStatusResponse {
 }
 
 // ============================================================================
-// Backup/Restore Types
+// Backup Types
 // ============================================================================
 
-export interface BackupInfo {
-  filename: string;
-  database_id: string;
-  database_name: string;
-  created_at: string;
-  size_bytes: number;
-  size_formatted: string;
+export type BackupRunStatus = "running" | "succeeded" | "failed";
+
+export interface BackupRun {
+  name: string;
+  status: BackupRunStatus;
+  manual: boolean;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
-export interface BackupListResponse {
-  backups: BackupInfo[];
-  total: number;
-  backup_dir: string;
-}
-
-export interface BackupCreateResponse {
-  success: boolean;
-  backup: BackupInfo | null;
-  error: string | null;
-  duration_seconds: number;
-}
-
-export interface RestoreResponse {
-  success: boolean;
-  message: string;
-  error: string | null;
-  duration_seconds: number;
+export interface BackupStatusResponse {
+  available: boolean;
+  reason: string | null;
+  schedule: string | null;
+  time_zone: string | null;
+  suspended: boolean;
+  last_success_at: string | null;
+  runs: BackupRun[];
 }
