@@ -6,6 +6,7 @@ import { RefreshCw, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { getDatabaseStatus } from "@/lib/databases-api";
 import { DatabaseStatusCard } from "./database-status-card";
+import { BackupCard } from "./backup-card";
 import { DatabaseList } from "./database-list";
 import type { DatabaseStatusResponse } from "@/types/databases";
 
@@ -87,6 +88,8 @@ export function DatabasesTab() {
 
           {/* Database Details Table */}
           <DatabaseList databases={data.databases} />
+
+          <BackupCard />
 
           {/* Last checked timestamp */}
           <p className="text-xs text-muted-foreground text-right">

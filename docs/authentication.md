@@ -172,7 +172,7 @@ Endpoint access is controlled by module-level permissions. Each endpoint require
 | any signed-in caller | `GET /config/v2/flags/{key}` (one flag by name; pages use it to decide what to show) |
 | `reader` | every other `GET /config/*`; `GET /health-monitor/*`, `GET /databases/status`, `GET /reactors`, `GET /reactors/{id}`; the storage reads not listed under catalog (browsing a bucket, its history, overrides, logs and unstructured config) |
 | `contributor` | `POST`, `PUT` and `DELETE /config/*`, feature flags included; changing or running a health monitor; every change under `/storage/*`, connection tests and Iceberg scans included |
-| super admin | `/databases/{id}/*`: list, create, restore and delete backups |
+| super admin | `/databases/backups`: see and start database backups |
 | super admin | creating, changing, toggling or deleting a flag that switches a security control: `auth_enabled`, `dev_super_admin_bypass`, `data_policies`, `query_engine_gbac_enforced`, `route_permissions_enforced`, `mcp_sign_in_enabled`, `web_sign_in_enabled`, `mcp_dynamic_registration_enabled` |
 
 Stored secrets are never returned: the value of an item marked secret is masked in the item, its history, its versions and the audit log, and `GET /config/env` masks passwords, keys, tokens and connection URIs.

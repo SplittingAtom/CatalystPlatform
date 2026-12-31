@@ -1,8 +1,6 @@
 "use client";
 
-import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -17,8 +15,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { AlertCircle, HardDrive } from "lucide-react";
-import { BackupDialog } from "./backup-dialog";
+import { AlertCircle } from "lucide-react";
 import type { DatabaseInfo, DatabaseStatus } from "@/types/databases";
 
 interface DatabaseListProps {
@@ -100,83 +97,56 @@ function ConnectionsCell({
 }
 
 export function DatabaseList({ databases }: DatabaseListProps) {
-  const [selectedDatabase, setSelectedDatabase] = useState<DatabaseInfo | null>(null);
-  const [backupDialogOpen, setBackupDialogOpen] = useState(false);
-
-  const handleOpenBackups = (db: DatabaseInfo) => {
-    setSelectedDatabase(db);
-    setBackupDialogOpen(true);
-  };
-
   return (
-    <>
-      <div className="overflow-x-auto rounded-md border">
-        <Table className="min-w-[600px]">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Database</TableHead>
-              <TableHead>Role</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Connections</TableHead>
-              <TableHead>Size</TableHead>
-              <TableHead>Tables</TableHead>
-              <TableHead className="text-right">Actions</TableHead>
+    <div className="overflow-x-auto rounded-md border">
+      <Table className="min-w-[600px]">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Database</TableHead>
+            <TableHead>Role</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Connections</TableHead>
+            <TableHead>Size</TableHead>
+            <TableHead>Tables</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {databases.map((db) => (
+            <TableRow key={db.id}>
+              <TableCell>
+                <div>
+                  <p className="font-medium">{db.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {db.host}:{db.port}/{db.database}
+                  </p>
+                </div>
+              </TableCell>
+              <TableCell className="text-muted-foreground text-sm">
+                {db.role}
+              </TableCell>
+              <TableCell>
+                <StatusBadge status={db.status} error={db.error} />
+              </TableCell>
+              <TableCell>
+                <ConnectionsCell
+                  active={db.metrics?.active_connections ?? null}
+                  max={db.metrics?.max_connections ?? null}
+                />
+              </TableCell>
+              <TableCell>
+                {db.metrics?.database_size_formatted || (
+                  <span className="text-muted-foreground">N/A</span>
+                )}
+              </TableCell>
+              <TableCell>
+                {db.metrics?.tables_count ?? (
+                  <span className="text-muted-foreground">N/A</span>
+                )}
+              </TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {databases.map((db) => (
-              <TableRow key={db.id}>
-                <TableCell>
-                  <div>
-                    <p className="font-medium">{db.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {db.host}:{db.port}/{db.database}
-                    </p>
-                  </div>
-                </TableCell>
-                <TableCell className="text-muted-foreground text-sm">
-                  {db.role}
-                </TableCell>
-                <TableCell>
-                  <StatusBadge status={db.status} error={db.error} />
-                </TableCell>
-                <TableCell>
-                  <ConnectionsCell
-                    active={db.metrics?.active_connections ?? null}
-                    max={db.metrics?.max_connections ?? null}
-                  />
-                </TableCell>
-                <TableCell>
-                  {db.metrics?.database_size_formatted || (
-                    <span className="text-muted-foreground">N/A</span>
-                  )}
-                </TableCell>
-                <TableCell>
-                  {db.metrics?.tables_count ?? (
-                    <span className="text-muted-foreground">N/A</span>
-                  )}
-                </TableCell>
-                <TableCell className="text-right">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => handleOpenBackups(db)}
-                  >
-                    <HardDrive className="h-4 w-4 mr-1.5" />
-                    Backups
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-
-      <BackupDialog
-        database={selectedDatabase}
-        open={backupDialogOpen}
-        onOpenChange={setBackupDialogOpen}
-      />
-    </>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
   );
 }

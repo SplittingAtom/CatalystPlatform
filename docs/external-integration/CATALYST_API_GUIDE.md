@@ -24,7 +24,7 @@ Interactive references served by the live API:
 
 ## 2. Generate a typed client from the OpenAPI spec
 
-The spec (`catalyst-openapi.json`, 416 paths) is the source of truth for request/response shapes. Generate a typed TypeScript client instead of hand-writing calls:
+The spec (`catalyst-openapi.json`, 413 paths) is the source of truth for request/response shapes. Generate a typed TypeScript client instead of hand-writing calls:
 
 ```bash
 # Lightweight: just types
@@ -172,7 +172,7 @@ function toRows(r: { schema: {name:string}[]; data: Record<string, unknown[]>; r
 
 ## 6. Endpoint map
 
-The API has 416 paths across ~40 route groups. The ones an extension is most likely to use:
+The API has 413 paths across ~40 route groups. The ones an extension is most likely to use:
 
 | Group | Path prefix | What it does |
 |-------|-------------|--------------|
@@ -280,4 +280,4 @@ Store the user's API key in VS Code **`SecretStorage`**, never in `settings.json
 
 ---
 
-*Generated from Catalyst Platform `main` branch. Spec snapshot: `catalyst-openapi.json` (title "Catalyst AI Datalake API", version 0.1.0, 416 paths). Re-pull the spec from `/openapi.json` to stay current.*
+*Generated from Catalyst Platform `main` branch. Spec snapshot: `catalyst-openapi.json` (title "Catalyst AI Datalake API", version 0.1.0, 413 paths). Re-pull the spec from `/openapi.json` to stay current.*

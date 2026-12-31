@@ -45,6 +45,9 @@ mail password in the Secret `catalyst-alert-email`. An alert rule that aggregate
    sudo kubectl logs -n catalyst -f job/db-backup-first -c store
    ```
 
+A super admin can also start it, and see its recent runs, under **Configurations > Databases** in the
+console. The API holds neither the key of the backup store nor the passphrase.
+
 ## Get a backup
 
 Anywhere with Python, `boto3`, `cryptography` and the values of the Secret in the environment:

@@ -1,0 +1,30 @@
+# The Databases panel shows the backup job and starts it by hand (CAT-375). The
+# API may already read and create Jobs; this lets it read this one CronJob.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: db-backup-panel
+  labels:
+    app.kubernetes.io/name: db-backup
+    app.kubernetes.io/part-of: catalyst
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    resourceNames: ["db-backup"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: db-backup-panel
+  labels:
+    app.kubernetes.io/name: db-backup
+    app.kubernetes.io/part-of: catalyst
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: db-backup-panel
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-compute-controller
+    namespace: catalyst
