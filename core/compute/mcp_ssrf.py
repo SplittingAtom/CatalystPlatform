@@ -38,8 +38,9 @@ class SsrfError(ValueError):
 
 
 def is_blocked_address(ip: ipaddress._BaseAddress) -> bool:
-    """Loopback, private, link-local (incl. 169.254.169.254), multicast, reserved, unspecified."""
-    return bool(ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+    """Loopback, private, link-local (incl. 169.254.169.254), multicast, reserved, unspecified,
+    and anything else that is not public, such as the shared range 100.64.0.0/10 (CAT-362)."""
+    return bool(not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
 
 
 def is_always_blocked_address(ip: ipaddress._BaseAddress) -> bool:

@@ -149,6 +149,36 @@ sudo kubectl get deploy,sts -n catalyst -o json | jq -r '.items[]
   | "\(.kind)/\(.metadata.name)"'
 ```
 
+### The key of the Runtime tokens
+
+`COMPUTE_TOKEN_ENCRYPTION_KEY` encrypts the access token of each Runtime in
+`compute.compute_workspaces.access_token_enc`. Without it the tokens are stored readable, and api and
+compute log a warning.
+
+To set it on an installation that has none, in this order, so that no pod ever meets a token it
+cannot read:
+
+1. Back up: `sudo kubectl create job --from=cronjob/db-backup db-backup-token-key -n catalyst`.
+2. Add the key. The value goes from one command to the next and is not shown:
+
+   ```bash
+   python3 -c "import base64,os,json; k=base64.urlsafe_b64encode(os.urandom(32)).decode(); print(json.dumps({'stringData':{'COMPUTE_TOKEN_ENCRYPTION_KEY':k}}))" \
+     | sudo kubectl patch secret catalyst-secrets -n catalyst --type merge --patch-file /dev/stdin
+   ```
+
+3. Restart `api` and `compute` and wait for both rollouts. Both read old tokens as well.
+4. Encrypt the stored tokens. The first command only counts:
+
+   ```bash
+   sudo kubectl exec deploy/compute -n catalyst -- python -m core.compute.encrypt_tokens
+   sudo kubectl exec deploy/compute -n catalyst -- python -m core.compute.encrypt_tokens --apply
+   ```
+
+5. Open a JupyterLab Runtime from the portal: it must open without asking for a token.
+
+Keep a copy of the key with the backups' passphrase. If it is lost, a Runtime gets a new token when it
+is started again; until then JupyterLab asks for a token.
+
 ### Catalog database logins
 
 | Login | Key in `catalyst-secrets` | Used by |

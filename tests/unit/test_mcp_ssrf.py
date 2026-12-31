@@ -39,6 +39,19 @@ def test_rejects_public_name_that_resolves_to_a_blocked_address():
         ssrf.validate_mcp_url("https://evil.example.com/mcp", resolve=_resolver({"evil.example.com": ["1.2.3.4", "169.254.169.254"]}))
 
 
+@pytest.mark.parametrize("ip", ["100.64.0.1", "100.100.100.200", "100.127.255.254"])
+def test_shared_address_space_needs_the_allow_list(ip):
+    """CAT-362: RFC 6598 addresses are neither private nor public to ``ipaddress``."""
+    with pytest.raises(ssrf.SsrfError):
+        ssrf.validate_mcp_url(f"https://{ip}/mcp", resolve=_resolver({}))
+    named = _resolver({"mcp.example.com": [ip]})
+    with pytest.raises(ssrf.SsrfError):
+        ssrf.validate_mcp_url("https://mcp.example.com/mcp", resolve=named)
+    assert ssrf.validate_mcp_url("https://mcp.example.com/mcp", resolve=named, allowed_hosts=("mcp.example.com",))
+    for neighbour in ("100.63.255.255", "100.128.0.1"):
+        assert ssrf.validate_mcp_url(f"https://{neighbour}/mcp", resolve=_resolver({}))
+
+
 def test_rejects_unresolvable_host():
     with pytest.raises(ssrf.SsrfError, match="resolve"):
         ssrf.validate_mcp_url("https://nope.example.com/mcp", resolve=_resolver({}))

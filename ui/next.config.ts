@@ -7,18 +7,23 @@ const nextConfig: NextConfig = {
   // repo root so the standalone output includes workspace packages.
   transpilePackages: ["@catalyst/ui"],
   outputFileTracingRoot: path.join(__dirname, ".."),
-  // The MCP sign-in consent page (CAT-356) carries an "Allow" button that
-  // hands an application access to a person's data: it must never render
-  // inside another site's frame, or a click could be stolen.
+  // No page may render inside another site's frame, where a click could be
+  // stolen (CAT-363). Nothing embeds the console, so no origin is let in; one
+  // that has to is named here.
   async headers() {
     return [
       {
-        source: "/oauth/:path*",
+        source: "/:path*",
         headers: [
           { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
           { key: "X-Frame-Options", value: "DENY" },
-          { key: "Referrer-Policy", value: "no-referrer" },
         ],
+      },
+      // The MCP sign-in consent page (CAT-356): its address carries the
+      // request of the application that asks for access.
+      {
+        source: "/oauth/:path*",
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
       },
     ];
   },
