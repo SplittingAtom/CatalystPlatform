@@ -12,7 +12,7 @@ Complete list of all files created or modified during the k3s migration.
 | `k8s/Makefile` | Build and deploy automation (179 lines) |
 | `k8s/registry/deployment.yaml` | In-cluster container registry |
 | `k8s/registry/service.yaml` | Registry NodePort service (30500) |
-| `k8s/registry/pvc.yaml` | Registry Longhorn PVC (10Gi) |
+| `k8s/registry/pvc.yaml` | Registry Longhorn PVC (40Gi) |
 | `k8s/secrets/catalyst-secrets.yaml.template` | Secret template (not committed with real values) |
 | `k8s/secrets/README.md` | Secret setup instructions |
 | `k8s/configmaps/prometheus-config.yaml` | Prometheus scrape config + alert rules (k8s targets) |
