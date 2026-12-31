@@ -116,6 +116,8 @@ func listRuntimes(ctx context.Context, req *mcp.CallToolRequest, d Deps, in list
 			out.Truncated = true
 			break
 		}
+		// Where a Secret goes is detail: get_runtime has it.
+		rt.SecretNamespace, rt.SecretNames = "", nil
 		out.Runtimes = append(out.Runtimes, withAppURL(rt, d.AppsBaseDomain))
 	}
 	out.Count = len(out.Runtimes)

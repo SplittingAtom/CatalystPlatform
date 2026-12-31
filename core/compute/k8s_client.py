@@ -690,6 +690,19 @@ class K8sClient:
             if e.status != 404:
                 raise
 
+    async def read_secret_type(self, namespace: str, name: str) -> Optional[str]:
+        """The type of a Secret, ``None`` if it does not exist."""
+        if self._settings.dry_run:
+            return None
+        await self.load()
+        try:
+            sec = await self._core().read_namespaced_secret(name=name, namespace=namespace)
+        except ApiException as e:
+            if e.status == 404:
+                return None
+            raise
+        return sec.type or "Opaque"
+
     async def read_secret_data(self, namespace: str, name: str) -> dict[str, str]:
         """Base64-decoded ``data`` of a Secret; ``{}`` if it doesn't exist."""
         if self._settings.dry_run:

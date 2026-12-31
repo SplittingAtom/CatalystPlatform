@@ -30,15 +30,14 @@ const (
 		"Mutations are limited per caller (by default 2 at a time and 10 a minute); past that the call fails " +
 		"with a retryable error."
 	descCreateRuntime = "Create (provision) a development or application Runtime for a Project.\n\n" +
-		"project_ref (required) is a repository in workspace_ref, cloned into the Runtime; the Runtime is named " +
-		"<workspace>-<project>--<label> (label, else name slugged) so it shows on the portal's Project page. " +
-		"container_id is a Container from list_containers. Compute clones the Project into the Runtime " +
-		"with a short-lived read-only token minted for your Foundry identity; you need read access to the repository. " +
-		"Your workspace membership is checked first (a non-member gets compute's refusal and nothing is " +
-		"created); compute then checks your module permission and per-type running caps (see get_quota), " +
-		"passing its refusals, quota (429) included, through. Returns the new Runtime (pending or provisioning). Agent and " +
-		"model Runtimes cannot be created here. Mutations are limited per caller (by default 2 at a time and " +
-		"10 a minute)."
+		"project_ref (required) is a repository in workspace_ref, cloned into the Runtime with a short-lived " +
+		"read-only token of your Foundry identity. The Runtime is named <workspace>-<project>--<label> (label, else " +
+		"name slugged). container_id comes from list_containers. A non-member of the workspace is refused and " +
+		"nothing is created; compute then checks your module permission and running caps (get_quota) and its " +
+		"refusals, quota (429) included, pass through. secret_names gives an application a credential nobody " +
+		"handles: pass names only, never a password. Another tool, such as Isotope's, writes those Secrets into " +
+		"the returned secret_namespace, and the application waits for them. Returns the new Runtime (pending or " +
+		"provisioning). Agent and model Runtimes cannot be created here. Limited per caller (2 at a time, 10 a minute)."
 	descCreateWorkspace = "Create a Foundry workspace.\n\n" +
 		"name is the workspace's slug: 2-40 characters, lower case letters, digits and '-', starting with a " +
 		"letter. Compute decides whether you may and whether the name is free (its refusals, such as a taken " +
@@ -91,9 +90,12 @@ const (
 		"refusals are passed through. Returns the version id and number and whether the volume was retained; " +
 		"image references are never returned. A Runtime outside workspace_ref, or an Agent Runtime, is not " +
 		"found. Mutations are limited per caller (by default 2 at a time and 10 a minute)."
-	descUpdateRuntime = "Change a Runtime's start command, port, health path or sizing.\n\n" +
+	descUpdateRuntime = "Change a Runtime's start command, port, health path, Secrets or sizing.\n\n" +
 		"Give at least one of app_command (at most 4000 characters), app_port (1-65535), app_health_path " +
-		"(starts with /), cpus (above 0, at most 64), memory_mb (128-262144); only the fields given change. " +
+		"(starts with /), cpus (above 0, at most 64), memory_mb (128-262144), secret_names (applications: the whole " +
+		"list of Secret names it reads as environment variables, never values; write the Secret into the " +
+		"application's secret_namespace first, see get_runtime); only the fields given change. A changed Secret " +
+		"is read at the next start. " +
 		"Compute decides whether you may (the Runtime's owner or a super-admin) and whether the pod is " +
 		"re-rolled now or the values apply on next start (rolled). Returns the Runtime. A Runtime outside " +
 		"workspace_ref, or an Agent Runtime, is not found. Mutations are limited per caller (by default 2 " +

@@ -623,6 +623,9 @@ async def create_workspace(
     if _scope_problem:
         raise HTTPException(status_code=400, detail=_scope_problem)
 
+    if payload.secret_names and effective_type != "application":
+        raise HTTPException(status_code=400, detail="secret_names applies to Application Runtimes only")
+
     # Public apps are DOUBLE-gated (D9): the Helm apps.allow_public flag AND a
     # Workspace admin. This is the Helm-side gate; super-admins bypass.
     if (effective_type == "application"
@@ -680,6 +683,7 @@ async def create_workspace(
                 model_pull_token=payload.model_pull_token,
                 model_version_label=payload.model_version_label,
                 workspace_ref=payload.workspace_ref,
+                secret_names=payload.secret_names,
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e

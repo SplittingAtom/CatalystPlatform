@@ -19,7 +19,8 @@ const (
 
 // runtimeFields is the allow-list of upstream Runtime keys, from the list
 // serializer (runtimes.py:104-127) and the detail model (models/compute.py
-// Workspace). Everything else (credential ids, URLs, namespace, ssh port,
+// Workspace). namespace is read for applications only (secret_namespace).
+// Everything else (credential ids, URLs, ssh port,
 // owner id, app command, smuggled extras) is never read.
 var runtimeFields = []string{
 	// list and detail
@@ -31,6 +32,8 @@ var runtimeFields = []string{
 	"runtime_name", "runtime_id", "runtime_slug", "package_name", "description", "provision_phase",
 	"init_progress", "effective_access", "always_on", "idle_timeout_minutes", "updated_at", "ready_at",
 	"last_started_at", "last_stopped_at",
+	// applications: where a Secret for them goes, and which they read (CAT-327)
+	"namespace", "secret_names",
 }
 
 // healthFields is the allow-list of GET /runtimes/{id}/health.
@@ -72,6 +75,9 @@ type Runtime struct {
 	ReadyAt       string   `json:"ready_at,omitempty"`
 	LastStartedAt string   `json:"last_started_at,omitempty"`
 	LastStoppedAt string   `json:"last_stopped_at,omitempty"`
+	// Applications only (CAT-327).
+	SecretNamespace string   `json:"secret_namespace,omitempty" jsonschema:"applications only: the Kubernetes namespace a Secret for this application must be written to"`
+	SecretNames     []string `json:"secret_names,omitempty" jsonschema:"applications only: names of the Secrets it reads as environment variables, never their values"`
 	// Detail only (get_runtime).
 	Description        string        `json:"description,omitempty"`
 	ProvisionPhase     string        `json:"provision_phase,omitempty"`
@@ -119,6 +125,12 @@ func projectRuntime(row map[string]any) (Runtime, bool) {
 		ProvisionPhase: text(m, "provision_phase", maxLabelRunes), InitProgress: initProgress(m["init_progress"]),
 		EffectiveAccess: token(m, "effective_access"), AlwaysOn: boolean(m, "always_on"),
 		IdleTimeoutMinutes: integer(m, "idle_timeout_minutes"),
+	}
+	if r.Type == "application" {
+		if ns, _ := m["namespace"].(string); namespacePattern.MatchString(ns) {
+			r.SecretNamespace = ns
+		}
+		r.SecretNames = secretNames(m["secret_names"])
 	}
 	// A teammate's name is not the caller's to learn: owner_name survives only
 	// on rows the list route marks mine=true. The detail route has no mine

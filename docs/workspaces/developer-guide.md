@@ -70,6 +70,34 @@ AutoML Studio has no lake access. It gets `CATALYST_DEPLOY_KEY` instead, which c
 only create, deploy and promote models in its own project and read a deployment's
 status.
 
+## A database or another credential, by Secret name
+
+An application can read a Kubernetes Secret that another product wrote for it, for example the
+connection details of an Isotope database. You give Foundry the **name** of the Secret. The value is
+never shown to you or your agent, and Foundry does not store or log it.
+
+1. Create the application. The answer of `create_runtime` and `get_runtime` (Foundry MCP) has
+   `secret_namespace`, the namespace the Secret has to be in; over REST it is the Runtime's `namespace`.
+2. Have the Secret written there. Isotope does it when it issues a credential for that namespace:
+   application namespaces carry the label `isotope.splittingatom.io/accept-credentials: "true"`,
+   which is its permission to do so. Development and model Runtimes do not carry it.
+3. Name the Secret in `secret_names`: `update_runtime`, or `PATCH /runtimes/{id}/settings`. The list
+   replaces the one before, and `[]` removes every reference. A running application restarts.
+
+You can also name it at step 1, when you already know what it will be called. The application then
+waits, with the Secret's name in its status message, and starts within a minute or two of the
+Secret being written. After 10 minutes or so the status turns to error; it still starts by itself
+once the Secret is there.
+
+- Every key of the Secret becomes an environment variable. When a key is also set as a Project or
+  Workspace variable, the Secret wins. Variables Foundry sets itself always win.
+- A changed Secret, such as a rotated password, is read at the application's next start.
+- At most 10 Secrets, applications only. The platform's own Secrets in the namespace (certificates,
+  registry login, `ws-token-*`, `envvars-*`) are refused.
+- Administrators: with `network.restrict_model_egress` on, applications may reach Isotope's project
+  namespaces on port 5432 and no other database. The rule is written at `helm upgrade`, so run it
+  again after creating an application.
+
 ## Python: `catalyst_lake` (preinstalled in JupyterLab & Marimo)
 
 ```python

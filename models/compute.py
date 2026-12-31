@@ -12,6 +12,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from core.compute.secret_refs import check_secret_names
+
 
 # ============================================================================
 # Enums
@@ -343,6 +345,16 @@ class WorkspaceCreate(BaseModel):
     app_port: Optional[int] = Field(default=None, ge=1, le=65535)
     app_health_path: Optional[str] = Field(default=None, max_length=512)
     access_tier: Optional[AccessTier] = None
+    secret_names: list[str] = Field(
+        default_factory=list,
+        description="Applications only: existing Secrets of the Runtime's namespace whose keys "
+                    "become environment variables. The application waits for one that does not exist yet.",
+    )
+
+    @field_validator("secret_names")
+    @classmethod
+    def _secret_names(cls, v: list[str]) -> list[str]:
+        return check_secret_names(v)
 
     workspace_ref: Optional[str] = Field(
         default=None, max_length=63, pattern=r"^[a-z0-9][a-z0-9._-]{0,62}$",
@@ -481,6 +493,8 @@ class Workspace(BaseModel):
     # Tables an application declared in foundry.yaml (CAT-384). NULL on an
     # application: it still runs with its owner's lake key.
     lake_tables: Optional[list[str]] = None
+    # Existing Secrets the application reads as env, by name (CAT-327).
+    secret_names: list[str] = Field(default_factory=list)
     model_key_id: Optional[UUID] = None
     serving_token_id: Optional[UUID] = None
     locked: bool

@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from api.middleware.auth import get_current_user
 from api.routes import workspaces as ws_routes
 from api.routes.workspaces import require_workspaces_enabled
+from core.compute.secret_refs import check_secret_names
 from models.auth import CurrentUser
 from models.compute import WorkspaceStatus
 from services.compute.deployment_access import Action
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/runtimes", tags=["runtimes"])
 
-RUN_FIELDS = ("app_command", "app_port", "app_health_path")
+RUN_FIELDS = ("app_command", "app_port", "app_health_path", "secret_names")
 EDITABLE_TYPES = {"application", "development"}
 # Only a READY Runtime is re-rolled: PROVISIONING is a half-built workload and
 # PAUSED carries state a stop+start would silently discard (review 2026-11-07).
@@ -51,6 +52,13 @@ class RuntimeSettingsUpdate(BaseModel):
     app_health_path: Optional[str] = Field(default=None, max_length=512)
     cpus: Optional[float] = Field(default=None, gt=0, le=64)
     memory_mb: Optional[int] = Field(default=None, ge=128, le=262144)
+    # The whole list; [] removes every reference (CAT-327).
+    secret_names: Optional[list[str]] = None
+
+    @field_validator("secret_names")
+    @classmethod
+    def _secret_names(cls, v: Optional[list[str]]) -> Optional[list[str]]:
+        return None if v is None else check_secret_names(v)
 
     @field_validator("app_command")
     @classmethod

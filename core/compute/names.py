@@ -155,6 +155,19 @@ def runtime_labels(
     return workspace_labels(slug, extra=extra)
 
 
+# Isotope writes a database credential only into a namespace that carries this
+# label (CAT-327). Applications carry it; other Runtimes do not.
+ACCEPT_CREDENTIALS_LABEL = "isotope.splittingatom.io/accept-credentials"
+
+
+def namespace_labels(labels: dict[str, str], runtime_type: str) -> dict[str, str]:
+    """Labels of a Runtime's namespace: its identity labels, and for an
+    application the consent to receive credentials."""
+    if str(runtime_type) != "application":
+        return dict(labels)
+    return {**labels, ACCEPT_CREDENTIALS_LABEL: "true"}
+
+
 def workspace_selector_labels(slug: str) -> dict[str, str]:
     """Minimal, STABLE label set for the Deployment selector (immutable once
     created). Keeps volatile identity labels out of the selector while the pod
