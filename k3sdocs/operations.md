@@ -141,14 +141,35 @@ sudo kubectl get deploy,sts -n catalyst -o json | jq -r '.items[]
   | "\(.kind)/\(.metadata.name)"'
 ```
 
-### Catalog database password (`POSTGRES_PASSWORD`)
+### Catalog database logins
 
-Postgres takes this value from the environment only when it creates its data directory. Later the
-password has to be changed in Postgres too. Run on compute1. Nothing here prints the password or
-puts it in a command's arguments:
+| Login | Key in `catalyst-secrets` | Used by |
+|---|---|---|
+| `catalog_app` | `CATALOG_APP_PASSWORD` | api, compute, duckdb-query, scheduler-worker, serving. Owns `iceberg_catalog`, cannot open Forgejo's database |
+| `catalog_monitor` | `CATALOG_MONITOR_PASSWORD` | postgres-exporter-catalog. Statistics only |
+| `catalyst` (superuser) | `POSTGRES_PASSWORD` | the nightly backup and administrators. No running service |
+
+`scripts/db/catalog-roles.sh` creates the first two, makes a password for each key that is missing or
+empty, and sets owners and rights. It can be run again at any time and restarts nothing. It needs
+`catalog-roles.sql` next to it and runs on compute1. Run it on a new installation before the
+services start, and after restoring the server.
+
+**Change the services' password** (the same for `CATALOG_MONITOR_PASSWORD` and its exporter):
 
 ```bash
-NEW=$(openssl rand -base64 64 | tr -dc 'A-Za-z0-9' | head -c 32)   # letters and digits: it goes in a URL
+sudo kubectl patch secret catalyst-secrets -n catalyst --type merge -p '{"data":{"CATALOG_APP_PASSWORD":""}}'
+./catalog-roles.sh
+sudo kubectl rollout restart -n catalyst deployment/api deployment/scheduler-worker \
+  deployment/compute deployment/duckdb-query deployment/serving
+```
+
+Until the restarts are done, open connections keep working and new ones fail.
+
+**Change the superuser's password.** Postgres takes `POSTGRES_PASSWORD` from the environment only when
+it creates its data directory, so it has to be changed in Postgres too. Nothing restarts:
+
+```bash
+NEW=$(openssl rand -base64 64 | tr -dc 'A-Za-z0-9' | head -c 32)
 
 printf '{"data":{"POSTGRES_PASSWORD":"%s"}}' "$(printf %s "$NEW" | base64 -w0)" |
   sudo kubectl patch secret catalyst-secrets -n catalyst --type merge --patch-file /dev/stdin
@@ -156,14 +177,9 @@ printf '{"data":{"POSTGRES_PASSWORD":"%s"}}' "$(printf %s "$NEW" | base64 -w0)" 
 printf "SET log_min_error_statement=panic; ALTER ROLE catalyst PASSWORD '%s';\n" "$NEW" |
   sudo kubectl exec -i postgres-0 -n catalyst -- psql -v ON_ERROR_STOP=1 -U catalyst -d iceberg_catalog -q
 unset NEW
-
-sudo kubectl rollout restart -n catalyst deployment/api deployment/scheduler-worker \
-  deployment/compute deployment/duckdb-query deployment/serving deployment/postgres-exporter-catalog
 ```
 
-Between the second command and the end of the restarts, open connections keep working and new ones
-fail (39 seconds on 2026-12-29). `postgres` itself does not restart. If it goes wrong, set the
-password again: Postgres accepts local connections inside its pod without one.
+If it goes wrong, set the password again: Postgres accepts local connections inside its pod without one.
 
 The secret's `kubectl.kubernetes.io/last-applied-configuration` annotation keeps the old value until
 it is updated as well.

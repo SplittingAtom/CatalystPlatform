@@ -69,6 +69,7 @@ phase1: ## Phase 1: Deploy databases
 	$(KUBECTL) wait --for=condition=ready pod -l app.kubernetes.io/name=postgres -n $(NAMESPACE) --timeout=120s
 	$(KUBECTL) wait --for=condition=ready pod -l app.kubernetes.io/name=supabase-db -n $(NAMESPACE) --timeout=120s
 	$(KUBECTL) wait --for=condition=ready pod -l app.kubernetes.io/name=valkey -n $(NAMESPACE) --timeout=120s
+	KUBECTL="$(KUBECTL)" $(ROOT)/scripts/db/catalog-roles.sh
 	@echo "All databases are ready."
 
 # =============================================================================

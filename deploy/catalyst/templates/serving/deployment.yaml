@@ -87,12 +87,12 @@ spec:
             - name: CATALOG_PG_DATABASE
               value: iceberg_catalog
             - name: CATALOG_PG_USER
-              value: catalyst
+              value: catalog_app
             - name: CATALOG_PG_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ $s.platformSecret }}
-                  key: POSTGRES_PASSWORD
+                  key: CATALOG_APP_PASSWORD
             - name: SERVING_LOG_RETENTION_DAYS
               value: {{ $s.logRetentionDays | default 90 | quote }}
             # Artifact store (MinIO; sole writer — D5).

@@ -44,13 +44,13 @@ spec:
             - containerPort: 9187
               name: metrics
           env:
-            - name: POSTGRES_PASSWORD
+            - name: MONITOR_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: catalyst-secrets
-                  key: POSTGRES_PASSWORD
+                  key: CATALOG_MONITOR_PASSWORD
             - name: DATA_SOURCE_NAME
-              value: "postgresql://catalyst:$(POSTGRES_PASSWORD)@postgres:5432/iceberg_catalog?sslmode=disable"
+              value: "postgresql://catalog_monitor:$(MONITOR_PASSWORD)@postgres:5432/iceberg_catalog?sslmode=disable"
           resources:
             requests:
               memory: 32Mi

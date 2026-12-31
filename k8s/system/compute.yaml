@@ -76,12 +76,12 @@ spec:
         - name: CATALOG_PG_DATABASE
           value: iceberg_catalog
         - name: CATALOG_PG_USER
-          value: catalyst
+          value: catalog_app
         - name: CATALOG_PG_PASSWORD
           valueFrom:
             secretKeyRef:
               name: catalyst-secrets
-              key: POSTGRES_PASSWORD
+              key: CATALOG_APP_PASSWORD
         - name: APP_DB_HOST
           value: supabase-db
         - name: APP_DB_PORT
