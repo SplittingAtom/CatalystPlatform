@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: bff
-          image: localhost:30500/catalyst/workspaces-bff@sha256:1ea18b708c3dabf7fecf206ce6bcce9a2ecb00426b63e12c544d138e91e5343c
+          image: localhost:30500/catalyst/workspaces-bff@sha256:a2bcecd8ae30663139c7e861d3ffaa790f406dd56fca75bf7c8e82e617c20eb4
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
