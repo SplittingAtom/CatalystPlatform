@@ -185,7 +185,7 @@ files could not all be removed, call it again: repeating is safe.
 | `list_projects`, `create_project` | find or create the project; `create_project` returns `clone_url` |
 | `get_runtime_logs` | an application's last log lines: `workspace_ref`, `runtime_id`, `tail` (at most 500). Owner only |
 | `start_runtime`, `stop_runtime` | start a stopped application; stop one (`confirm_self=true` for your own). Needed for a changed `lake_tables` |
-| `update_runtime` | change `app_command`, `app_port`, `app_health_path`, `cpus` or `memory_mb` of an existing application |
+| `update_runtime` | change `app_command`, `app_port`, `app_health_path`, `secret_names`, `cpus` or `memory_mb` of an existing application |
 | `get_quota` | how many more applications you may run |
 | `write_project_files` | a small text edit when you cannot push; never a model file |
 

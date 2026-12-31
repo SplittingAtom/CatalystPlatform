@@ -27,7 +27,7 @@ import shlex
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -55,6 +55,7 @@ from core.compute.repository import (
 )
 from core.compute.retained import is_deleted
 from core.compute.retired import refuse_if_retired
+from core.compute.secret_refs import check_secret_type
 from core.compute.ssh_keys import build_authorized_keys
 from models.compute import (
     PackageRequirement,
@@ -242,6 +243,8 @@ class ResolvedWorkspaceConfig:
     config_source: Optional[str] = None
     # Declared lake tables (CAT-384). None: the Runtime gets its owner's key.
     lake_tables: Optional[tuple[str, ...]] = None
+    # Existing Secrets of the namespace an application reads as env (CAT-327).
+    secret_names: tuple[str, ...] = ()
     always_on: bool = False
     # Model-type fields (spec fb278c86): artifact pull coordinates injected as
     # env for the MLServer entrypoint. The pull token is version-scoped.
@@ -431,6 +434,12 @@ class WorkspaceProvisioner:
             await self._k8s.delete_secret(namespace, secret_name)
 
         return cm_names, secret_names, sorted([*plain, *secret])
+
+    async def _check_referenced_secrets(self, namespace: str, secret_names: Sequence[str]) -> None:
+        """Refuse a referenced Secret that is a platform credential. One that
+        does not exist yet is fine: the container waits until it does."""
+        for name in secret_names:
+            check_secret_type(name, await self._k8s.read_secret_type(namespace, name))
 
     def _emit_injected(
         self, slug: str, workspace_id: UUID, owner_id: "UUID | None", keys: list[str]
@@ -776,6 +785,7 @@ class WorkspaceProvisioner:
         model_pull_token: Optional[str] = None,
         model_version_label: Optional[str] = None,
         workspace_ref: Optional[str] = None,
+        secret_names: Sequence[str] = (),
     ) -> ResolvedWorkspaceConfig:
         """Resolve a create-workspace request into concrete k8s inputs.
 
@@ -952,6 +962,7 @@ class WorkspaceProvisioner:
             access_tier=str(getattr(access_tier, "value", access_tier) or "workspace"),
             config_source=eff_config_source,
             lake_tables=eff_lake_tables,
+            secret_names=tuple(secret_names),
             # Model Deployments are always-on by default (D14); everything
             # else defaults off.
             always_on=bool(always_on) if always_on is not None else (req_type == "model"),
@@ -1144,6 +1155,7 @@ class WorkspaceProvisioner:
             access_tier=cfg.access_tier,
             config_source=cfg.config_source,
             lake_tables=cfg.lake_tables,
+            secret_names=cfg.secret_names,
             always_on=cfg.always_on,
             package_id=cfg.package_id,
             template_id=cfg.template_id,
@@ -1166,6 +1178,7 @@ class WorkspaceProvisioner:
                 "cpus": cfg.cpus,
                 "memory_mb": cfg.memory_mb,
                 "storage_gb": cfg.storage_gb,
+                **({"secret_names": list(cfg.secret_names)} if cfg.secret_names else {}),
             },
         )
 
@@ -1185,7 +1198,8 @@ class WorkspaceProvisioner:
                 project=(_proj.split("/", 1)[1] if _proj and "/" in _proj else _proj),
             )
 
-            await self._k8s.ensure_namespace(namespace, labels=labels)
+            await self._k8s.ensure_namespace(
+                namespace, labels=names.namespace_labels(labels, cfg.runtime_type))
 
             # Namespace-boundary guardrails (decisions 4-5): ResourceQuota =
             # Workspace quota, LimitRange defaults, NetworkPolicy isolation.
@@ -1332,12 +1346,14 @@ class WorkspaceProvisioner:
             pod_spec = self._build_pod_spec(
                 cfg, slug=slug, token=token, lake_key=lake_key,
                 model_key=model_key, serving_token=serving_token)
+            await self._check_referenced_secrets(namespace, cfg.secret_names)
             cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=namespace, slug=slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(slug, workspace.id, owner_id, injected)
             pod_spec = replace(
-                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
+                pod_spec, env_from_configmaps=cm_names,
+                env_from_secrets=[*secret_names, *cfg.secret_names],
                 app_command=cfg.app_command, app_health_path=cfg.app_health_path,
                 ingress_host=(ingress_host if is_app else None),
                 tls_secret_name=app_tls_secret,
@@ -1482,6 +1498,7 @@ class WorkspaceProvisioner:
                                     workspace.access_tier) or "workspace"),
             config_source=workspace.config_source,
             lake_tables=await self._lake_tables_on_start(workspace, runtime.slug),
+            secret_names=tuple(getattr(workspace, "secret_names", None) or ()),
             always_on=bool(getattr(workspace, "always_on", False)),
             **(await self._model_artifact(workspace_id) if is_model else {}),
         )
@@ -1517,7 +1534,8 @@ class WorkspaceProvisioner:
                 workspace=_org,
                 project=_proj,
             )
-            await self._k8s.ensure_namespace(workspace.namespace, labels=labels)
+            await self._k8s.ensure_namespace(
+                workspace.namespace, labels=names.namespace_labels(labels, _wtype))
             try:
                 await self._k8s.copy_secret(
                     source_namespace=self._settings.system_namespace,
@@ -1605,13 +1623,15 @@ class WorkspaceProvisioner:
             if git_rekey is not None:
                 pod_spec = replace(
                     pod_spec, init_containers=[*pod_spec.init_containers, git_rekey])
+            await self._check_referenced_secrets(workspace.namespace, cfg.secret_names)
             cm_names, secret_names, injected = await self._apply_env_injection(
                 namespace=workspace.namespace, slug=workspace.slug, workspace=ws_scope,
                 project_ref=project_ref, labels=labels, system_env=pod_spec.env_vars)
             self._emit_injected(workspace.slug, workspace.id, workspace.owner_id, injected)
             _resume_is_app = _wtype == "application" and bool(workspace.subdomain)
             pod_spec = replace(
-                pod_spec, env_from_configmaps=cm_names, env_from_secrets=secret_names,
+                pod_spec, env_from_configmaps=cm_names,
+                env_from_secrets=[*secret_names, *cfg.secret_names],
                 app_command=cfg.app_command, app_health_path=cfg.app_health_path,
                 ingress_host=(workspace.ingress_host if _resume_is_app else None),
                 tls_secret_name=(self._settings.apps_tls_secret_name if _resume_is_app else None),

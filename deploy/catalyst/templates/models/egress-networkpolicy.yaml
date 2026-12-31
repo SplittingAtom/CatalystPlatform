@@ -41,6 +41,16 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ $.Release.Namespace }}
+    # Isotope databases (CAT-327). Isotope's own policy on each database decides
+    # which application may connect.
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: isotope.splittingatom.io/project
+                operator: Exists
+      ports:
+        - protocol: TCP
+          port: 5432
 {{- end }}
 {{- end }}
 {{- end }}

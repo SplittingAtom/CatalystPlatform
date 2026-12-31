@@ -52,7 +52,8 @@ shared Supabase app DB.
 - `network.restrict_model_egress=true` — deny-with-allowlist egress
   NetworkPolicy in every workspace namespace (label
   `app.kubernetes.io/component=workspace`); allows DNS/kube-system,
-  intra-namespace, and the catalyst namespace (gateway included), denies
+  intra-namespace, the catalyst namespace (gateway included) and Isotope
+  databases (namespaces labelled `isotope.splittingatom.io/project`, port 5432), denies
   direct internet egress. Applied to namespaces existing at upgrade time
   (Helm `lookup`); creation-time stamping arrives with phase-2 compute
   integration.

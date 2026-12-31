@@ -60,6 +60,7 @@ type createRuntimeArgs struct {
 	AppCommand    string   `json:"app_command,omitempty" jsonschema:"application only: the command that starts the app (a repo-root foundry.yaml wins)"`
 	AppPort       *int64   `json:"app_port,omitempty" jsonschema:"application only: the port the app listens on, 1-65535"`
 	AppHealthPath string   `json:"app_health_path,omitempty" jsonschema:"application only: the app's health check path, starting with /"`
+	SecretNames   []string `json:"secret_names,omitempty" jsonschema:"application only: names (never values) of Secrets in the application's namespace whose keys become its environment variables, at most 10"`
 }
 
 // createRuntimeBody is the POST /runtimes body: an allow-list by
@@ -77,6 +78,7 @@ type createRuntimeBody struct {
 	AppCommand      string   `json:"app_command,omitempty"`
 	AppPort         *int64   `json:"app_port,omitempty"`
 	AppHealthPath   string   `json:"app_health_path,omitempty"`
+	SecretNames     []string `json:"secret_names,omitempty"`
 }
 
 // CreateRuntimeOutput is create_runtime's structuredContent.
@@ -103,6 +105,10 @@ func registerCreate(r *registrar, d Deps) {
 			out := CreateRuntimeOutput{WorkspaceRef: in.WorkspaceRef, Runtime: rt}
 			summary := fmt.Sprintf("Created %s Runtime %s for project %s/%s; status %s.",
 				rt.Type, rt.ID, in.WorkspaceRef, in.ProjectRef, rt.Status)
+			if len(rt.SecretNames) > 0 {
+				summary += fmt.Sprintf(" It starts once these Secrets exist in namespace %s: %s.",
+					rt.SecretNamespace, strings.Join(rt.SecretNames, ", "))
+			}
 			return textResult(summary, out), out, nil
 		})
 }
@@ -130,6 +136,12 @@ func buildCreateBody(in createRuntimeArgs, gitBase string) (createRuntimeBody, e
 	if err := checkCreateApp(in); err != nil {
 		return createRuntimeBody{}, err
 	}
+	if len(in.SecretNames) > 0 && in.Type != "application" {
+		return createRuntimeBody{}, invalidParams("secret_names applies to applications only")
+	}
+	if err := checkSecretNames(in.SecretNames); err != nil {
+		return createRuntimeBody{}, err
+	}
 	name, err := createName(in)
 	if err != nil {
 		return createRuntimeBody{}, err
@@ -138,6 +150,7 @@ func buildCreateBody(in createRuntimeArgs, gitBase string) (createRuntimeBody, e
 		CPUs: in.CPUs, MemoryMB: in.MemoryMB, StorageGB: in.StorageGB,
 		Subdomain: in.Subdomain, AppCommand: strings.TrimSpace(in.AppCommand), AppPort: in.AppPort,
 		AppHealthPath:   strings.TrimSpace(in.AppHealthPath),
+		SecretNames:     in.SecretNames,
 		ProjectCloneURL: projectCloneURL(gitBase, in.WorkspaceRef, in.ProjectRef)}
 	if gitBase == "" {
 		return createRuntimeBody{}, toolFailure{text: "create_runtime is not configured with a Git base URL; no Runtime can be created"}

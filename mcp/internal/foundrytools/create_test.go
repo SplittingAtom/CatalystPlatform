@@ -178,7 +178,8 @@ func TestCreateRuntimeNeverForwardsCredentials(t *testing.T) {
 		if !mutationTools[tool.Name] {
 			continue
 		}
-		schema := mustJSON(t, tool.InputSchema)
+		// secret_names carries names of Kubernetes Secrets, never a value (CAT-327).
+		schema := strings.ReplaceAll(mustJSON(t, tool.InputSchema), `"secret_names"`, `"names"`)
 		for _, bad := range []string{"token", "password", "secret", "api_key", "access_tier", "agent"} {
 			if strings.Contains(strings.ToLower(schema), `"`+bad) {
 				t.Errorf("%s input schema mentions %q: %s", tool.Name, bad, schema)

@@ -63,7 +63,7 @@ _WORKSPACE_COLUMNS = """
     w.always_on,
     w.runtime_id, w.package_id, w.template_id,
     w.cpus, w.memory_mb, w.storage_gb,
-    w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id, w.lake_tables,
+    w.namespace, w.ingress_host, w.ssh_nodeport, w.access_token_enc, w.lake_key_id, w.lake_tables, w.secret_names,
     w.model_key_id, w.serving_token_id, w.project_ref, w.workspace_ref,
     w.annotations, w.locked,
     w.owner_id,
@@ -162,6 +162,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         config_source: Optional[str] = None,
         always_on: bool = False,
         lake_tables: Optional[Sequence[str]] = None,
+        secret_names: Sequence[str] = (),
     ) -> Workspace:
         """Insert a new workspace row in ``pending`` status.
 
@@ -177,7 +178,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                 INSERT INTO compute_workspaces
                     (slug, name, description, status, type,
                      subdomain, app_command, app_port, app_health_path,
-                     access_tier, config_source, lake_tables,
+                     access_tier, config_source, lake_tables, secret_names,
                      always_on,
                      runtime_id, runtime_version_id,
                      package_id, template_id,
@@ -185,7 +186,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                      namespace, ingress_host, access_token_enc, owner_id)
                 VALUES (%s, %s, %s, 'pending', %s,
                         %s, %s, %s, %s,
-                        %s, %s, %s,
+                        %s, %s, %s, %s,
                         %s,
                         %s, %s,
                         %s, %s,
@@ -199,6 +200,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
                     subdomain, app_command, app_port, app_health_path,
                     str(getattr(access_tier, "value", access_tier) or "workspace"),
                     config_source, list(lake_tables) if lake_tables is not None else None,
+                    list(secret_names),
                     always_on,
                     str(runtime_id),
                     str(runtime_version_id) if runtime_version_id else None,
@@ -455,6 +457,7 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         app_health_path: Optional[str] = None,
         cpus: Optional[float] = None,
         memory_mb: Optional[int] = None,
+        secret_names: Optional[Sequence[str]] = None,
     ) -> None:
         """Update only the given run-setting / sizing columns (WS ba749f67).
 
@@ -464,7 +467,8 @@ class ComputeRepository(DeploymentsMixin, BaseRepository):
         """
         fields = {"app_command": app_command, "app_port": app_port,
                   "app_health_path": app_health_path, "cpus": cpus,
-                  "memory_mb": memory_mb}
+                  "memory_mb": memory_mb,
+                  "secret_names": list(secret_names) if secret_names is not None else None}
         given = {k: v for k, v in fields.items() if v is not None}
         if not given:
             return
@@ -1412,6 +1416,7 @@ def _row_to_workspace(row: dict[str, Any]) -> Workspace:
         workspace_ref=row.get("workspace_ref"),
         lake_key_id=row.get("lake_key_id"),
         lake_tables=row.get("lake_tables"),
+        secret_names=row.get("secret_names") or [],
         model_key_id=row.get("model_key_id"),
         serving_token_id=row.get("serving_token_id"),
         locked=bool(row["locked"]),

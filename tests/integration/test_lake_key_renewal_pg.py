@@ -232,3 +232,19 @@ def test_a_password_change_revokes_the_persons_keys_and_keeps_application_keys(w
     ((details,),) = world.cur.fetchall()
     assert details == {"reason": "password_change", "keys_revoked": 2, "changed_by": str(admin)}
     assert world.keys.revoke_all_user_keys(world.owner, reason="password_change") == 0
+
+
+def test_secret_names_are_stored_replaced_and_cleared(world):
+    """CAT-327. Here because this file has the compute schema on a real Postgres."""
+    ws = world.repo.create_workspace(
+        slug="s" + uuid4().hex[:8], name="app", description=None, runtime_id=world.image, package_id=None,
+        template_id=None, cpus=1, memory_mb=512, storage_gb=1, namespace="ns", ingress_host=None,
+        access_token_enc=None, owner_id=world.owner, runtime_type="application", access_tier="private",
+        secret_names=["notes-db"])
+    assert ws.secret_names == ["notes-db"]
+    world.repo.update_workspace_settings(ws.id, secret_names=["a", "b"])
+    assert world.repo.get_workspace(ws.id).secret_names == ["a", "b"]
+    world.repo.update_workspace_settings(ws.id, cpus=2.0)
+    assert world.repo.get_workspace(ws.id).secret_names == ["a", "b"]
+    world.repo.update_workspace_settings(ws.id, secret_names=[])
+    assert world.repo.get_workspace(ws.id).secret_names == []

@@ -84,6 +84,7 @@ def serialize_runtime_row(w: Any, user: Any) -> dict[str, Any]:
         "app_port": w.app_port,
         "app_health_path": w.app_health_path,
         "config_source": w.config_source,
+        "secret_names": list(getattr(w, "secret_names", None) or []),
         "ssh_nodeport": getattr(w, "ssh_nodeport", None),
     }
 

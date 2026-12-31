@@ -187,6 +187,7 @@ CREATE TABLE IF NOT EXISTS compute_workspaces (
     access_token_enc TEXT,
     lake_key_id UUID,  -- per-instance user-bound lake credential (WS 69a85b02)
     lake_tables TEXT[],  -- tables an application declared; NULL: owner's key (CAT-384)
+    secret_names TEXT[] NOT NULL DEFAULT '{}',  -- existing Secrets read as env, names only (CAT-327)
     model_key_id UUID,  -- per-instance Model Gateway virtual key (WS 29c90b93)
     serving_token_id UUID,  -- instance-bound serving token (spec fb278c86 phase 3)
     project_ref VARCHAR(512),  -- '{workspace}/{project}' scope for env-var injection (WS 2e20b90c)

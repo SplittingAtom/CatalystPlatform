@@ -18,6 +18,7 @@ type updateRuntimeArgs struct {
 	AppHealthPath string   `json:"app_health_path,omitempty" jsonschema:"application only: the health check path, starting with /"`
 	CPUs          *float64 `json:"cpus,omitempty" jsonschema:"CPU cores, more than 0 and at most 64"`
 	MemoryMB      *int64   `json:"memory_mb,omitempty" jsonschema:"memory in MiB, 128-262144"`
+	SecretNames   []string `json:"secret_names,omitempty" jsonschema:"application only: the whole list of Secret names (never values) it reads as environment variables, at most 10; an empty list removes them"`
 }
 
 // updateRuntimeBody is the PATCH body: only the fields the caller gave.
@@ -27,6 +28,8 @@ type updateRuntimeBody struct {
 	AppHealthPath *string  `json:"app_health_path,omitempty"`
 	CPUs          *float64 `json:"cpus,omitempty"`
 	MemoryMB      *int64   `json:"memory_mb,omitempty"`
+	// A pointer, so that an empty list is sent and clears the references.
+	SecretNames *[]string `json:"secret_names,omitempty"`
 }
 
 // UpdateRuntimeOutput is update_runtime's structuredContent.
@@ -66,8 +69,15 @@ func buildUpdateBody(in updateRuntimeArgs) (updateRuntimeBody, []string, error) 
 	if in.MemoryMB != nil {
 		changed = append(changed, "memory_mb")
 	}
+	if in.SecretNames != nil {
+		if err := checkSecretNames(in.SecretNames); err != nil {
+			return updateRuntimeBody{}, nil, err
+		}
+		body.SecretNames = &in.SecretNames
+		changed = append(changed, "secret_names")
+	}
 	if len(changed) == 0 {
-		return updateRuntimeBody{}, nil, invalidParams("give at least one of app_command, app_port, app_health_path, cpus, memory_mb")
+		return updateRuntimeBody{}, nil, invalidParams("give at least one of app_command, app_port, app_health_path, cpus, memory_mb, secret_names")
 	}
 	return body, changed, nil
 }
