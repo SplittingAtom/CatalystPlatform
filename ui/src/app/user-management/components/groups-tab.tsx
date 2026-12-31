@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { Loader2, MoreHorizontal, Pencil, Plus, Trash2, UserCheck, X } from "lucide-react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { Loader2, MoreHorizontal, Pencil, Plus, Trash2, UserCheck, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -67,6 +67,10 @@ export function GroupsTab() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadingMembers, setLoadingMembers] = useState(false);
+  // Saving replaces the group's members and permissions, so an existing group
+  // may only be saved once both were read.
+  const [detailsLoaded, setDetailsLoaded] = useState(false);
+  const openedGroup = useRef<string | null>(null);
   const [membersOnly, setMembersOnly] = useState(false);
   // user id -> provider display name, for memberships managed by Entra
   const [managedMembers, setManagedMembers] = useState<Record<string, string>>({});
@@ -93,6 +97,9 @@ export function GroupsTab() {
   }, [loadData]);
 
   const openCreateDialog = () => {
+    openedGroup.current = null;
+    setLoadingMembers(false);
+    setManagedMembers({});
     setEditingGroup(null);
     setMembersOnly(false);
     setFormData({ name: "", description: "", role_id: "", permissions: [], user_ids: [] });
@@ -101,6 +108,8 @@ export function GroupsTab() {
   };
 
   const openEditDialog = async (group: GroupSummary, onlyMembers = false) => {
+    openedGroup.current = group.id;
+    setDetailsLoaded(false);
     setEditingGroup(group);
     setMembersOnly(onlyMembers);
     setManagedMembers({});
@@ -114,65 +123,53 @@ export function GroupsTab() {
     setDialogOpen(true);
     setError(null);
 
-    // Fetch full group details to get members
+    // Fetch full group details to get members and permissions
     setLoadingMembers(true);
-    try {
-      const res = await getGroup(group.id);
-      if (res.data) {
-        const groupData = res.data;
-        setManagedMembers(
-          Object.fromEntries(
-            groupData.members
-              .filter((m: UserSummary) => m.managed_by_provider)
-              .map((m: UserSummary) => [m.id, m.managed_by_provider as string]),
-          ),
-        );
-        setFormData((prev) => ({
-          ...prev,
-          permissions: groupData.permissions || [],
-          user_ids: groupData.members.map((m: UserSummary) => m.id),
-        }));
-      }
-    } catch {
-      setError("Failed to load group members");
-    }
+    const res = await getGroup(group.id);
+    if (openedGroup.current !== group.id) return; // another group was opened meanwhile
     setLoadingMembers(false);
+    if (!res.data) {
+      setError(`Could not load this group, so it cannot be saved: ${adminErrorMessage(res.error)}`);
+      return;
+    }
+    const groupData = res.data;
+    setManagedMembers(
+      Object.fromEntries(
+        groupData.members
+          .filter((m: UserSummary) => m.managed_by_provider)
+          .map((m: UserSummary) => [m.id, m.managed_by_provider as string]),
+      ),
+    );
+    setFormData((prev) => ({
+      ...prev,
+      role_id: groupData.role_id || "",
+      permissions: groupData.permissions || [],
+      user_ids: groupData.members.map((m: UserSummary) => m.id),
+    }));
+    setDetailsLoaded(true);
   };
 
   const handleSave = async () => {
     setSaving(true);
     setError(null);
-    try {
-      if (editingGroup) {
-        if (membersOnly) {
-          // Only update members
-          await updateGroup(editingGroup.id, {
-            user_ids: formData.user_ids,
-          });
-        } else {
-          await updateGroup(editingGroup.id, {
-            name: formData.name,
-            description: formData.description || undefined,
-            role_id: formData.role_id || null,
-            permissions: formData.permissions,
-            user_ids: formData.user_ids,
-          });
-        }
-      } else {
-        await createGroup({
-          name: formData.name,
-          description: formData.description || undefined,
-          role_id: formData.role_id || null,
-          permissions: formData.permissions,
-          user_ids: formData.user_ids,
-        });
-      }
-      setDialogOpen(false);
-      loadData();
-    } catch {
-      setError("Failed to save group");
-    }
+    const details = {
+      name: formData.name,
+      role_id: formData.role_id || null,
+      permissions: formData.permissions,
+      user_ids: formData.user_ids,
+    };
+    const res = !editingGroup
+      ? await createGroup({ ...details, description: formData.description || undefined })
+      : membersOnly
+        ? await updateGroup(editingGroup.id, { user_ids: formData.user_ids })
+        : await updateGroup(editingGroup.id, { ...details, description: formData.description });
     setSaving(false);
+    if (res.error) {
+      setError(adminErrorMessage(res.error));
+      return;
+    }
+    setDialogOpen(false);
+    loadData();
   };
 
   const handleTakeOver = async (userId: string) => {
@@ -195,12 +192,12 @@ export function GroupsTab() {
 
   const handleDelete = async (groupId: string) => {
     if (!confirm("Are you sure you want to delete this group?")) return;
-    try {
-      await deleteGroup(groupId);
-      loadData();
-    } catch {
-      setError("Failed to delete group");
+    const res = await deleteGroup(groupId);
+    if (res.error) {
+      setError(adminErrorMessage(res.error));
+      return;
     }
+    loadData();
   };
 
   if (loading) {
@@ -221,7 +218,7 @@ export function GroupsTab() {
         </Button>
       </div>
 
-      {error && (
+      {error && !dialogOpen && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
         </Alert>
@@ -243,10 +240,19 @@ export function GroupsTab() {
               <TableRow
                 key={group.id}
                 className="cursor-pointer hover:bg-muted/50"
-                onClick={() => openEditDialog(group, true)}
+                onClick={() => openEditDialog(group)}
               >
                 <TableCell className="py-2">
-                  <div className="font-medium">{group.name}</div>
+                  <button
+                    type="button"
+                    className="font-medium text-left hover:underline"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEditDialog(group);
+                    }}
+                  >
+                    {group.name}
+                  </button>
                   {group.description && (
                     <div className="text-sm text-muted-foreground">{group.description}</div>
                   )}
@@ -274,7 +280,11 @@ export function GroupsTab() {
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={() => openEditDialog(group, false)}>
                         <Pencil className="h-4 w-4 mr-2" />
-                        Edit
+                        Edit role and permissions
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => openEditDialog(group, true)}>
+                        <Users className="h-4 w-4 mr-2" />
+                        Manage members
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         onClick={() => handleDelete(group.id)}
@@ -313,6 +323,11 @@ export function GroupsTab() {
                 : "Create a new group. Assign a role for base permissions, or use custom permissions only."}
             </DialogDescription>
           </DialogHeader>
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
           <div className="space-y-4 py-4">
             {!membersOnly && (
               <>
@@ -469,7 +484,7 @@ export function GroupsTab() {
             <Button variant="outline" onClick={() => setDialogOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={handleSave} disabled={saving || (!membersOnly && !formData.name)}>
+            <Button onClick={handleSave} disabled={saving || (!!editingGroup && !detailsLoaded) || (!membersOnly && !formData.name)}>
               {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               {membersOnly ? "Save Members" : editingGroup ? "Save Changes" : "Create Group"}
             </Button>
