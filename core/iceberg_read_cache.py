@@ -26,7 +26,12 @@ import pyarrow as pa
 from pyiceberg.io import InputFile, InputStream
 from pyiceberg.io.fsspec import FsspecFileIO
 
+from core import s3_compat
+
 logger = logging.getLogger(__name__)
+
+# Every catalog takes its FileIO from this module, so this runs before any S3 session is made.
+s3_compat.install()
 
 CACHE_MB_ENV = "ICEBERG_READ_CACHE_MB"
 MAX_FILE_MB_ENV = "ICEBERG_READ_CACHE_MAX_FILE_MB"
