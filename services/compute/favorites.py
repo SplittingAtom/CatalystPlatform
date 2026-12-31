@@ -22,6 +22,7 @@ repos the caller can no longer read, since Forgejo access lives there.
 from __future__ import annotations
 
 import logging
+import re
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -32,10 +33,14 @@ from api.routes.workspaces import get_repository, require_workspaces_enabled
 from config.settings import get_app_db_uri
 from core.favorites.repository import ENTITY_TYPES, FavoritesRepository
 from models.auth import CurrentUser
+from services.compute.workspace_membership import get_forgejo
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/favorites", tags=["favorites"])
+
+# Each part goes into the path of an admin-token request.
+_FORGE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 
 _repo: FavoritesRepository | None = None
 
@@ -186,14 +191,19 @@ async def purge_entity_favorites(entity_type: str, entity_id: str,
 
     Only projects are accepted: Workload stars are purged inside
     ``provisioner.delete_workspace``, at the single choke point every deletion
-    path already goes through. The caller's authority is established by the
-    delete that precedes this call — the BFF invokes it only after Forgejo has
-    confirmed the repo is gone (it 403s callers without admin).
+    path already goes through. Refused while the project exists (CAT-422): only
+    somebody who may delete it can make it go, and any signed-in person can
+    call this.
     """
     if entity_type != "project":
         raise HTTPException(
             status_code=400,
             detail="only project favorites are purged this way; workload purge is automatic")
+    names = entity_id.split("/")
+    if len(names) != 2 or not all(_FORGE_NAME.fullmatch(n) and n.strip(".") for n in names):
+        raise HTTPException(status_code=400, detail="project ref must be '{workspace}/{project}'")
+    if not await get_forgejo().repo_is_gone(*names):
+        raise HTTPException(status_code=403, detail="stars are cleared only once the project is deleted")
     await run_in_threadpool(purge_favorites, entity_type, entity_id)
 
 

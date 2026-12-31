@@ -187,7 +187,7 @@ So **`all=true` turns the query into the super-admin query for ANY authenticated
 every non-terminated Runtime of every user, with `owner_id`, `owner_name`, `status_message`,
 `namespace`, `ssh_nodeport`. The docstring (`:62-67`) says "the portal checks project access
 first". There is no server-side check. The BFF relies on that (`instances.py:90-94` filters by
-name prefix after fetching `all=true`; `compute_admin.py:147-151`; `apps_launcher.py:150`).
+`project_ref` after fetching `all=true` (by name prefix until CAT-422); `compute_admin.py:147-151`; `apps_launcher.py:150`).
 Terminated rows are always excluded (`include_terminated=False`, `:76`; `repository.py:225-226`).
 
 > **MCP rule**: never pass `all=true` on behalf of an end user without re-filtering by a

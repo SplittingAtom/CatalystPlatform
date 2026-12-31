@@ -14,13 +14,10 @@ import {
   createProject, createWorkspace, getAllWorkloads, getProjects, getWorkspaces,
   type Project, type Workspace,
 } from "@/lib/api";
-import { toWorkloads, type Workload } from "@/lib/workload";
+import { inProject, toWorkloads, type Workload } from "@/lib/workload";
 import { SessionError } from "@/lib/session";
 
 const RUNNING_STATES = new Set(["ready", "starting", "provisioning", "pending"]);
-function projectTag(owner: string, repo: string): string {
-  return `${owner}--${repo}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-}
 
 /**
  * Workspaces as a responsive tile grid (landing-page main column). Each tile
@@ -120,8 +117,7 @@ function WorkspaceTile({ name, instances, onError, onChanged }: {
   }, [name, onError]);
   useEffect(() => { loadProjects(); }, [loadProjects]);
 
-  const prefixes = (projects ?? []).map((p) => projectTag(name, p.name) + "--");
-  const mine = instances.filter((i) => prefixes.some((p) => i.name.startsWith(p)));
+  const mine = instances.filter((i) => (projects ?? []).some((p) => inProject(i, name, p.name)));
   const running = mine.filter((i) => RUNNING_STATES.has(i.status)).length;
   const hibernated = mine.filter((i) => i.status === "stopped").length;
   const totCpu = mine.reduce((s, i) => s + (i.cpus || 0), 0);

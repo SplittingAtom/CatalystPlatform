@@ -102,13 +102,26 @@ class ForgejoClient:
         return await self.sudo("DELETE", f"/orgs/{org}", sudo)
 
     async def list_org_repos(self, org: str, sudo: str) -> Any:
-        return await self._get_ok(f"/orgs/{org}/repos", sudo)
+        """Every one: deleting a Workspace works through this list."""
+        repos: list = []
+        for page in range(1, 41):
+            batch = await self._get_ok(f"/orgs/{org}/repos", sudo, {"page": page, "limit": 50})
+            repos.extend(batch)
+            if len(batch) < 50:
+                break
+        return repos
 
     # ── membership / collaborators (admin, since the sync owns forge state) ──
 
+    async def _admin_list(self, path: str) -> list:
+        """Every page (CAT-422), or nothing when the forge gives no answer."""
+        try:
+            return await self._admin_paginated(path)
+        except HTTPException:
+            return []
+
     async def org_teams(self, org: str) -> Any:
-        resp = await self.admin("GET", f"/orgs/{org}/teams")
-        return resp.body if resp.status_code == 200 else []
+        return await self._admin_list(f"/orgs/{org}/teams")
 
     async def _admin_says_yes(self, path: str, yes: int) -> bool:
         """``yes`` or 404 to an admin-token read; anything else is no answer."""
@@ -140,12 +153,10 @@ class ForgejoClient:
                 and bool(account.get("active", True)) and not account.get("prohibit_login"))
 
     async def org_members(self, org: str) -> Any:
-        resp = await self.admin("GET", f"/orgs/{org}/members")
-        return resp.body if resp.status_code == 200 else []
+        return await self._admin_list(f"/orgs/{org}/members")
 
     async def team_members(self, team_id: int) -> Any:
-        resp = await self.admin("GET", f"/teams/{team_id}/members")
-        return resp.body if resp.status_code == 200 else []
+        return await self._admin_list(f"/teams/{team_id}/members")
 
     async def is_team_member(self, team_id: int, username: str) -> bool:
         return await self._admin_says_yes(f"/teams/{team_id}/members/{username}", 200)

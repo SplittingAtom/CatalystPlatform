@@ -2,8 +2,8 @@
 (spec e9523fa8 D12 + D13, WS 2889b4f4 / 19bc35e4).
 
 The BFF is where a Project turns into a list of Runtime ids — Runtimes are
-associated with a Project by name prefix, and compute knows nothing about
-projects. It is also the layer that must NOT swallow compute's 409 reasons:
+associated with a Project by project_ref, and compute's list is not filtered
+by it. It is also the layer that must NOT swallow compute's 409 reasons:
 those refusals exist to explain themselves in a tooltip.
 """
 
@@ -51,20 +51,20 @@ def sse_spy(monkeypatch):
     return seen
 
 
-# The project tag COLLAPSES runs of non-alphanumerics, so alice + proj1
-# becomes "alice-proj1" (one dash), and a Workload is "<tag>--<label>".
-# Getting this wrong makes every name miss the prefix filter.
+# Which Project a Runtime belongs to is its project_ref, never its name (CAT-422).
 RUNTIMES = [
-    {"id": "aaaaaaaa-0000-0000-0000-000000000001", "name": "alice-proj1--dev"},
-    {"id": "aaaaaaaa-0000-0000-0000-000000000002", "name": "alice-proj1--notebook"},
-    {"id": "bbbbbbbb-0000-0000-0000-000000000003", "name": "alice-other--dev"},
+    {"id": "aaaaaaaa-0000-0000-0000-000000000001", "name": "alice-proj1--dev",
+     "project_ref": "alice/proj1"},
+    {"id": "aaaaaaaa-0000-0000-0000-000000000002", "name": "alice-proj1--notebook",
+     "project_ref": "alice/proj1"},
+    {"id": "bbbbbbbb-0000-0000-0000-000000000003", "name": "alice-other--dev",
+     "project_ref": "alice/proj10"},
 ]
 
 
 class TestProjectStreamResolution:
     def test_project_tag_collapses_repeated_separators(self):
-        # Pinned because the whole prefix filter rests on it: "alice" + "proj1"
-        # is "alice-proj1", NOT "alice--proj1".
+        # The names of Runtimes and their namespaces begin with it.
         assert instances._project_tag("alice", "proj1") == "alice-proj1"
         # Every run of non-alphanumerics collapses, the owner/repo separator
         # included — which is why a tag cannot be reversed to owner + repo.

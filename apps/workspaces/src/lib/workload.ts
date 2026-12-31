@@ -170,6 +170,12 @@ export function toWorkload(dto: RuntimeDTO): Workload {
 export const toWorkloads = (rows: RuntimeDTO[]): Workload[] =>
   rows.map(toWorkload);
 
+/** Does the Workload belong to this Project? By the stored reference: names say
+ *  the same, but `foo` begins `foobar`. Git names ignore case. Containers of
+ *  served models are counted on the Deployments page. */
+export const inProject = (w: Workload, workspace: string, project: string): boolean =>
+  w.type !== "model" && w.projectRef?.toLowerCase() === `${workspace}/${project}`.toLowerCase();
+
 /** Split a "{workspace}/{project}" ref into its parts, or nulls if absent. */
 export function splitProjectRef(ref: string | null | undefined):
   { workspace: string | null; project: string | null } {

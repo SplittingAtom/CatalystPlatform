@@ -12,6 +12,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ..auth import CatalystUser, forgejo_username_for, require_git_user, require_user
+from .favorites import purge_project_favorites
+from .instances import delete_own_runtimes
 
 router = APIRouter()
 
@@ -153,14 +155,10 @@ async def delete_workspace(org: str, request: Request, cascade: bool = False,
                             detail=f"workspace has {len(repos)} project(s); confirm to delete all")
     for r in repos:
         # tear down Runtimes for each repo, then delete it
-        from .instances import _compute, _project_tag
-        listed = await _compute(request, "GET", "/runtimes")
-        if listed.status_code == 200:
-            tag = _project_tag(org, r["name"])
-            for rt in listed.json():
-                if str(rt.get("name", "")).startswith(tag):
-                    await _compute(request, "DELETE", f"/runtimes/{rt['id']}")
-        await fj.delete_repo(org, r["name"], user.forgejo_username)
+        await delete_own_runtimes(request, org, r["name"])
+        gone = await fj.delete_repo(org, r["name"], user.forgejo_username)
+        if gone.status_code in (204, 404):
+            await purge_project_favorites(request, org, r["name"])
     resp = await fj.delete_org(org, user.forgejo_username)
     if resp.status_code not in (204, 404):
         raise HTTPException(status_code=502, detail=f"delete failed ({resp.status_code})")
@@ -187,7 +185,7 @@ async def _is_owner(request: Request, org: str, user: CatalystUser) -> bool:
     owners_id = await _team_id(request, org, "Owners")
     if owners_id is None:
         return False
-    return (any(m.get("login") == username for m in await fj.team_members(owners_id))
+    return (await fj.is_team_member(owners_id, username)
             and await fj.is_account_of(username, user.email))
 
 

@@ -65,7 +65,9 @@ async def test_is_org_owner_true(monkeypatch):
         monkeypatch,
         {
             "/orgs/acme/teams": (200, [{"id": 7, "name": "Owners"}, {"id": 8, "name": "members"}]),
-            "/teams/7/members": (200, [{"login": "al-ice"}, {"login": "bob"}]),
+            # Only the first page of the list; al-ice is on a later one.
+            "/teams/7/members/al-ice": (200, {"login": "al-ice"}),
+            "/teams/7/members": (200, [{"login": f"owner{i}"} for i in range(30)]),
         },
     )
     assert await fj.is_org_owner("acme", "al-ice") is True
@@ -77,7 +79,7 @@ async def test_is_org_owner_false_when_not_member(monkeypatch):
         monkeypatch,
         {
             "/orgs/acme/teams": (200, [{"id": 7, "name": "Owners"}]),
-            "/teams/7/members": (200, [{"login": "bob"}]),
+            "/teams/7/members/bob": (200, {"login": "bob"}),
         },
     )
     assert await fj.is_org_owner("acme", "al-ice") is False
@@ -87,6 +89,13 @@ async def test_is_org_owner_false_when_not_member(monkeypatch):
 async def test_is_org_owner_false_without_owners_team(monkeypatch):
     fj = _authz(monkeypatch, {"/orgs/acme/teams": (200, [{"id": 8, "name": "members"}])})
     assert await fj.is_org_owner("acme", "al-ice") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, gone", [(404, True), (200, False), (301, False), (500, False)])
+async def test_repo_is_gone_only_on_a_plain_404(monkeypatch, status, gone):
+    fj = _authz(monkeypatch, {"/repos/acme/web": (status, {})})
+    assert await fj.repo_is_gone("acme", "web") is gone
 
 
 @pytest.mark.asyncio

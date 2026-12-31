@@ -222,7 +222,35 @@ class TestWriteValidation:
         assert fav_repo.removed == [(USER_ID, "project", "acme/web")]
 
 
+class FakeForge:
+    def __init__(self, gone):
+        self.gone, self.asked = gone, []
+
+    async def repo_is_gone(self, owner, repo):
+        self.asked.append((owner, repo))
+        return self.gone
+
+
+@pytest.fixture
+def forge(monkeypatch):
+    fake = FakeForge(gone=True)
+    monkeypatch.setattr("services.compute.favorites.get_forgejo", lambda: fake)
+    return fake
+
+
 class TestPurge:
+    @pytest.mark.parametrize("ref, gone, code", [
+        ("acme/web", False, 403), ("acme/..", True, 400), ("acme/web/x", True, 400), ("acme", True, 400)])
+    async def test_stars_of_an_existing_project_stay(self, forge, ref, gone, code):
+        """CAT-422: anybody signed in can call this route."""
+        forge.gone = gone
+        fav_repo = FakeFavoritesRepo([])
+        with patch("services.compute.favorites.get_favorites_repo", return_value=fav_repo):
+            with pytest.raises(HTTPException) as e:
+                await purge_entity_favorites("project", ref, _user())
+        assert e.value.status_code == code and fav_repo.purged == []
+        assert forge.asked == ([("acme", "web")] if code == 403 else [])
+
     async def test_purge_refuses_workloads(self):
         # Workload stars are purged inside provisioner.delete_workspace, the
         # choke point every delete path goes through — exposing a second way in
@@ -231,13 +259,13 @@ class TestPurge:
             await purge_entity_favorites("workload", str(VISIBLE_ID), _user())
         assert e.value.status_code == 400
 
-    async def test_purge_drops_every_users_row_for_a_deleted_project(self):
+    async def test_purge_drops_every_users_row_for_a_deleted_project(self, forge):
         fav_repo = FakeFavoritesRepo([])
         with patch("services.compute.favorites.get_favorites_repo", return_value=fav_repo):
             await purge_entity_favorites("project", "acme/web", _user())
         assert fav_repo.purged == [("project", "acme/web")]
 
-    async def test_purge_never_raises_when_the_repo_is_down(self):
+    async def test_purge_never_raises_when_the_repo_is_down(self, forge):
         # A favorites problem must not block the deletion that triggered it.
         with patch("services.compute.favorites.get_favorites_repo",
                    side_effect=RuntimeError("db down")):
