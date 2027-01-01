@@ -1,7 +1,7 @@
 #!/bin/bash
 # Deploy the Compute (Workspaces) module to the k3s cluster.
 #
-# Runs in three phases on two hosts, because images are built on compute5 (the
+# Runs in three phases on two hosts, because images are built on compute7 (the
 # build host, large root disk) and kubectl only works on compute1 (the control
 # plane; agents have no kubeconfig). rsync the source to BOTH hosts first.
 # Every phase is idempotent — safe to re-run.
@@ -23,7 +23,7 @@
 #
 # Usage (from the dev machine, after rsync to ~/catalyst-src on both hosts):
 #   K=claude@compute1.atom.splittingatom.io   # kubectl
-#   B=claude@compute5.atom.splittingatom.io   # docker
+#   B=claude@compute7.atom.splittingatom.io   # docker
 #   ssh $K 'cd ~/catalyst-src && ./scripts/deploy-compute-module.sh prep'      # steps 1-3
 #   ANON_KEY=$(ssh $K "sudo kubectl get secret catalyst-secrets -n catalyst \
 #     -o jsonpath='{.data.SUPABASE_ANON_KEY}' | base64 -d")
@@ -46,7 +46,7 @@ REGISTRY="${RUNTIME_REGISTRY:-git.atom.splittingatom.io/catalyst-containers}"
 PHASE="${1:-}"
 case "$PHASE" in
   prep|build|rollout|all) ;;
-  *) echo "usage: $0 prep|build|rollout|all   (prep + rollout on compute1, build on compute5)" >&2; exit 2 ;;
+  *) echo "usage: $0 prep|build|rollout|all   (prep + rollout on compute1, build on compute7)" >&2; exit 2 ;;
 esac
 
 echo "==> Using source root: ${SRC_ROOT}"

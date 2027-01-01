@@ -60,7 +60,7 @@
 | data-valkey-0 | 2Gi | 2 | Rate limiting, sessions, cache (AOF + RDB) |
 | data-prometheus-0 | 15Gi | 1 | Metrics time-series (15d retention, rebuildable) |
 | alertmanager-data | 1Gi | 1 | Alert state (transient) |
-| registry-data | 10Gi | 1 | Container image layers (repushable) |
+| registry-data | 40Gi | 3 | Container image layers (repushable) |
 
 **Total:** 43Gi raw, ~60Gi with Longhorn replication.
 

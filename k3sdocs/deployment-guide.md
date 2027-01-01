@@ -5,7 +5,7 @@ Step-by-step instructions for deploying Catalyst to the k3s cluster from scratch
 ## Prerequisites
 
 - SSH access to all cluster nodes as `claude` user (with sudo)
-- Docker installed on compute5, the build host (compute1, the control plane, is not used for builds: its root disk is too small)
+- Docker installed on compute7, the build host (compute1, the control plane, is not used for builds: its root disk is too small)
 - k3s cluster running with Longhorn, Traefik, and cert-manager
 - Wildcard TLS cert for `*.atom.splittingatom.io` in `kube-system` namespace
 - DNS records pointing `catalyst*.atom.splittingatom.io` to a cluster node IP
@@ -123,7 +123,7 @@ Deploys supabase-auth, shield, and postgres exporters.
 
 ## Phase 3: Build and Push Images
 
-Sync the source code to compute5 (the build host) and build there. `make` and
+Sync the source code to compute7 (the build host) and build there. `make` and
 `kubectl` steps in the other phases still run on compute1, so sync the source
 there as well:
 
@@ -131,9 +131,9 @@ there as well:
 # From your development machine
 rsync -avz --exclude='node_modules' --exclude='.next' --exclude='.git' \
   --exclude='__pycache__' --exclude='.env' \
-  /path/to/CatalystPlatform/ claude@compute5.atom.splittingatom.io:~/catalyst-src/
+  /path/to/CatalystPlatform/ claude@compute7.atom.splittingatom.io:~/catalyst-src/
 
-# On compute5
+# On compute7
 cd ~/catalyst-src
 
 # Build all images

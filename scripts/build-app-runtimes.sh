@@ -10,9 +10,9 @@
 # to git.atom.splittingatom.io/catalyst-containers, which every node can pull
 # (matches core/compute/config.py COMPUTE_IMAGE_REGISTRY).
 #
-# Run on the build host, compute5, after rsync'ing the source there (it has
+# Run on the build host, compute7, after rsync'ing the source there (it has
 # the large root disk; do not build on compute1, the control plane):
-#   ssh claude@compute5.atom.splittingatom.io
+#   ssh claude@compute7.atom.splittingatom.io
 #   cd ~/catalyst-src
 #   # one-time: authenticate docker to the Forgejo registry
 #   #   sudo docker login git.atom.splittingatom.io
