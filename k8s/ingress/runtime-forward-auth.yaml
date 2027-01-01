@@ -1,0 +1,22 @@
+# Login check for development Runtimes at ws-<slug>.<domain> (CAT-426). Their
+# images run without a login of their own. The provisioner puts this on every
+# Ingress it makes on the compute host; the BFF asks compute whether the caller
+# may open that Runtime.
+#
+# Cookie and Authorization are in authResponseHeaders so that Traefik replaces
+# them with the BFF's answer, which leaves the caller's Catalyst session out:
+# without that, a shared Runtime would receive it.
+#
+# Apply this BEFORE a compute image that refers to it: Traefik does not route an
+# Ingress whose middleware is missing.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: runtime-forward-auth
+  namespace: catalyst
+spec:
+  forwardAuth:
+    address: http://workspaces-bff.catalyst.svc.cluster.local:8000/auth/forward-runtime
+    authResponseHeaders:
+      - Cookie
+      - Authorization

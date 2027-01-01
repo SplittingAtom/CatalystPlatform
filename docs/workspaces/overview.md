@@ -208,6 +208,15 @@ runs must declare that type in its `supported_types`:
 - **development** — interactive editor/notebook (JupyterLab, code-server,
   Marimo). Subject to the idle-hibernation reaper and the per-user
   running cap.
+  The images have no login of their own. Traefik forward-auth in front of
+  `ws-<slug>.<domain>` → BFF `/auth/forward-runtime` → compute
+  `GET /dev-runtimes/access` lets in whom the Open button lets in: the owner,
+  a super-admin, or a group the Runtime is shared with. It refuses requests
+  from another site's page, and takes the Catalyst session out of what the
+  Runtime receives. A yes is kept for 15 seconds, so an open page can outlive a
+  withdrawn share by that long; a WebSocket lasts until it closes. Manifest:
+  `k8s/ingress/runtime-forward-auth.yaml`, which must exist before a Runtime
+  starts: Traefik does not route to one without it.
 - **application** — a long-running service published at
   `<subdomain>.app.foundry.atom.splittingatom.io` behind a per-app **access
   tier** (`authenticated` / `workspace` / `private` / `public`, enforced by
