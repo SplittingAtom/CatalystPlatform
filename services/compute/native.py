@@ -16,6 +16,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Body, Depends, HTTPException, WebSocket
+from fastapi.concurrency import run_in_threadpool
 
 from api.middleware.auth import get_current_user
 from api.routes.workspaces import get_repository, require_workspaces_enabled
@@ -71,6 +72,25 @@ async def app_access(subdomain: str,
         "workspace": org,
         "status": _status_str(ws.status),
     }
+
+
+@router.get("/dev-runtimes/access")
+async def dev_runtime_access(slug: str,
+                             user: CurrentUser = Depends(get_current_user),
+                             _: None = Depends(require_workspaces_enabled)):
+    """May the caller open the Runtime at ``ws-<slug>``? Asked by the BFF's
+    /auth/forward-runtime for its Ingress (CAT-426). The same rule as
+    ``GET /runtimes/{id}/open-url``, which hands out that address."""
+    from api.routes import workspaces as ws_routes
+    from models.compute import WorkspaceAccessLevel
+
+    repo = get_repository()
+    ws = await run_in_threadpool(repo.get_workspace_by_slug, slug)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    await ws_routes._require_action(
+        user, ws, WorkspaceAccessLevel.READER, "inspect", repo)
+    return {"slug": ws.slug}
 
 
 @router.get("/containers")

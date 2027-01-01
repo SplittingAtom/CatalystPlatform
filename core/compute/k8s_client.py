@@ -1043,14 +1043,15 @@ class K8sClient:
 
         # ---- Ingress ----
         # Apps (v1.3) serve at their subdomain (spec.ingress_host) with the
-        # wildcard app cert + the access-tier middleware; development Runtimes
-        # keep the compute host + embed-headers middleware.
+        # wildcard app cert + the access-tier middleware. Everything else gets
+        # the compute host and the login check, also when a caller names no
+        # middleware: an open address must be asked for (CAT-426).
         host = spec.ingress_host or names.workspace_ingress_host(
             spec.slug, self._settings.ingress_domain)
         tls_secret = spec.tls_secret_name or self._settings.tls_secret_name
         middlewares = (spec.ingress_middlewares
                        if spec.ingress_middlewares is not None
-                       else "catalyst-ws-embed-headers@kubernetescrd")
+                       else names.dev_ingress_middlewares(self._settings.system_namespace))
         ingress = k8s.V1Ingress(
             metadata=k8s.V1ObjectMeta(
                 name=app_name,

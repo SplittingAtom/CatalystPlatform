@@ -70,6 +70,17 @@ def workspace_envvars_secret_name(slug: str) -> str:
     return f"envvars-{slug}"
 
 
+EMBED_HEADERS_MIDDLEWARE = "catalyst-ws-embed-headers@kubernetescrd"
+
+
+def dev_ingress_middlewares(system_namespace: str) -> str:
+    """Traefik middlewares of a Runtime on the compute host: the embed headers
+    and the login check (CAT-426). Names one that must exist: Traefik refuses a
+    router whose middleware is missing, so a cluster without it stays closed."""
+    return (f"{EMBED_HEADERS_MIDDLEWARE},"
+            f"{system_namespace}-runtime-forward-auth@kubernetescrd")
+
+
 def workspace_ingress_host(slug: str, domain: str) -> str:
     """Host used in the workspace's Ingress rule."""
     return f"ws-{slug}.{domain}"

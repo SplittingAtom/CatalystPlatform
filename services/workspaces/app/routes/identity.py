@@ -6,7 +6,11 @@ response headers onto the upstream request. Forgejo (reverse-proxy auth
 mode, auto-registration on) creates/logs in the shadow user.
 """
 
+import hashlib
 import logging
+import os
+import re
+import time
 
 import httpx
 import jwt as pyjwt
@@ -16,11 +20,14 @@ from pydantic import BaseModel, Field
 from ..auth import (
     RESERVED_FORGE_NAMES, CatalystUser, decode_token, forgejo_username_for, require_git_user,
     require_user)
-from ..catalyst_identity import catalyst_user_id
+from ..catalyst_identity import bearer_token, catalyst_user_id
+from ..http_client import get_client
 from .settings import require_may_see
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+COMPUTE_URL = os.getenv("COMPUTE_SERVICE_URL", "http://compute:8000").rstrip("/")
 
 
 @router.get("/auth/forward")
@@ -191,6 +198,76 @@ async def forward_auth_app(request: Request):
         "X-Catalyst-User": forgejo_username_for(email),
         "X-Catalyst-Email": email,
     })
+
+
+# A notebook or editor page makes hundreds of requests; a yes is kept this long.
+_RUNTIME_OK_SECONDS = 15.0
+_RUNTIME_OK_MAX = 2048
+_runtime_ok: dict[tuple[str, str], float] = {}
+_RUNTIME_HOST = re.compile(r"ws-([a-z0-9]+)\.")
+
+
+def _without_cookie(header: str, name: str) -> str:
+    return "; ".join(part.strip() for part in header.split(";")
+                     if part.strip() and part.split("=", 1)[0].strip() != name)
+
+
+@router.get("/auth/forward-runtime")
+async def forward_auth_runtime(request: Request):
+    """Forward-auth for development Runtimes at ``ws-<slug>.<domain>`` (CAT-426).
+
+    Their images run without a login, so this is the only thing between the
+    address and a shell. Compute decides, by the rule that also guards the Open
+    button: the owner, a super-admin, or a group the Runtime is shared with.
+
+    A request another origin's page makes is refused: the session cookie is sent
+    from every sibling host, published applications included. The session does
+    not reach the Runtime either, whose owner could read it: Traefik replaces
+    Cookie and Authorization with what is answered here.
+    """
+    settings = request.app.state.settings
+    authorization = request.headers.get("Authorization", "")
+    cookie = request.headers.get("Cookie", "")
+    bearer = bearer_token(authorization)
+    token = bearer or request.cookies.get(settings.auth_cookie_name, "")
+    if not token:
+        raise HTTPException(status_code=401, detail="Sign in to Catalyst to open this Runtime")
+    try:
+        payload = decode_token(token, settings.supabase_jwt_secret)
+    except pyjwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    if not payload.get("sub") or not payload.get("email"):
+        raise HTTPException(status_code=401, detail="token missing claims")
+
+    host = (request.headers.get("X-Forwarded-Host")
+            or request.headers.get("Host") or "").split(":", 1)[0].lower()
+    match = _RUNTIME_HOST.match(host)
+    if match is None:
+        raise HTTPException(status_code=400, detail="no runtime host")
+    origin = request.headers.get("Origin")
+    if origin is not None and origin.split("://", 1)[-1].split(":", 1)[0].lower() != host:
+        raise HTTPException(status_code=403, detail="request from another site")
+
+    key = (hashlib.sha256(token.encode()).hexdigest(), match.group(1))
+    now = time.monotonic()
+    if _runtime_ok.get(key, 0.0) <= now:
+        try:
+            r = await get_client().get(
+                f"{COMPUTE_URL}/dev-runtimes/access", params={"slug": match.group(1)},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=httpx.Timeout(10.0, connect=5.0))
+        except httpx.HTTPError:
+            raise HTTPException(status_code=502, detail="runtime lookup failed")
+        if r.status_code != 200:
+            # 403 for an unknown Runtime too: who may not open it learns nothing.
+            raise HTTPException(status_code=403, detail="not authorized for this runtime")
+        if len(_runtime_ok) >= _RUNTIME_OK_MAX:
+            _runtime_ok.clear()
+        _runtime_ok[key] = now + _RUNTIME_OK_SECONDS
+
+    passed = {"Cookie": _without_cookie(cookie, settings.auth_cookie_name),
+              "Authorization": "" if bearer else authorization}
+    return Response(status_code=200, headers={k: v for k, v in passed.items() if v})
 
 
 class WorkspaceCreate(BaseModel):

@@ -116,8 +116,8 @@ def _parse_memory_mib(value: str) -> int:
 
 # Runtimes whose auth accepts a URL query parameter (so we can inject the
 # workspace token into the Open URL and skip the login form entirely).
-# Anything not in this set runs with auth disabled and relies on slug
-# obscurity + Catalyst-level access control for protection.
+# Anything not in this set runs without a login of its own. What protects it,
+# and these too, is the login check on its Ingress (names.dev_ingress_middlewares).
 _RUNTIMES_SUPPORTING_URL_TOKEN = {"jupyterlab"}
 
 # Writes ~/.ssh/authorized_keys for the uid-1000 user from a base64 payload
@@ -1092,13 +1092,14 @@ class WorkspaceProvisioner:
             return ""
         return f"git -C /tmp/repo remote set-url origin {shlex.quote(url)} && "
 
-    def _app_middleware(self, access_tier: str) -> Optional[str]:
+    def _app_middleware(self, access_tier: str) -> str:
         """Traefik middleware ref for an app's access tier (D9). Public apps use
         no auth middleware (double-gated at provision); every other tier goes
-        through the shared app forward-auth (which enforces the tier per-app)."""
+        through the shared app forward-auth (which enforces the tier per-app).
+        Never None: that means the login check of a development Runtime."""
         tier = str(getattr(access_tier, "value", access_tier) or "workspace")
         if tier == "public":
-            return None
+            return names.EMBED_HEADERS_MIDDLEWARE
         return f"{self._settings.system_namespace}-app-forward-auth@kubernetescrd"
 
     # ------------------------------------------------------------------
