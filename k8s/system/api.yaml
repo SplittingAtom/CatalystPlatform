@@ -42,7 +42,7 @@ spec:
       serviceAccountName: catalyst-compute-controller
       containers:
         - name: api
-          image: localhost:30500/catalyst/api@sha256:3cc7911024a758a1bb386484f9131d671ff7eb07147ad7b94b10ea9f6abba56b
+          image: localhost:30500/catalyst/api@sha256:7546551b0bd194edc6895525c048f67cf67ff667da12c85ff7a8f6297357c9b3
           ports:
             - containerPort: 8000
               name: http
