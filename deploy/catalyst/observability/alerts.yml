@@ -2,13 +2,15 @@ groups:
   - name: catalyst-api
     rules:
       - alert: APIWorkerDown
-        expr: up{job="catalyst-api"} == 0
-        for: 30s
+        # absent(), not `== 0`: targets come from pod discovery, so with no API
+        # pod at all there is no `up` series to compare.
+        expr: absent(up{job="catalyst-api"} == 1)
+        for: 2m
         labels:
           severity: critical
         annotations:
           summary: "Catalyst API is down"
-          description: "The Catalyst API at {{ $labels.instance }} has been unreachable for more than 30 seconds."
+          description: "No Catalyst API pod has answered its metrics scrape for 2 minutes."
 
       - alert: HighErrorRate
         expr: |
@@ -50,29 +52,10 @@ groups:
           summary: "Slow API response times"
           description: "95th percentile response time is above 5 seconds."
 
-      - alert: APINoTraffic
-        expr: |
-          sum(rate(catalyst_http_requests_total[5m])) == 0
-          and
-          up{job="catalyst-api"} == 1
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "API receiving no traffic"
-          description: "The API is up but has received no requests in the last 10 minutes."
-
+  # Node rules for the in-chart Prometheus only. The shared stack has its own
+  # (group node-exporter), so this group is not in observability.shared.ruleGroups.
   - name: catalyst-infrastructure
     rules:
-      - alert: DatabasePoolExhausted
-        expr: up{job="catalyst-api"} == 1 and absent(catalyst_http_requests_total)
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Possible database pool exhaustion"
-          description: "API is up but not responding with metrics - possible resource exhaustion."
-
       - alert: HighMemoryUsage
         expr: |
           (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) > 0.9
@@ -106,22 +89,23 @@ groups:
   - name: catalyst-databases
     rules:
       - alert: IcebergCatalogDBDown
-        expr: pg_up{job="postgres-catalog"} == 0
-        for: 30s
+        # Also fires when the exporter itself is gone.
+        expr: absent(pg_up{job="postgres-catalog"} == 1)
+        for: 2m
         labels:
           severity: critical
         annotations:
           summary: "Iceberg catalog database is down"
-          description: "PostgreSQL for Iceberg catalog is unreachable."
+          description: "PostgreSQL for the Iceberg catalog, or its exporter, is unreachable."
 
       - alert: AppDBDown
-        expr: pg_up{job="postgres-app"} == 0
-        for: 30s
+        expr: absent(pg_up{job="postgres-app"} == 1)
+        for: 2m
         labels:
           severity: critical
         annotations:
           summary: "Application database is down"
-          description: "PostgreSQL for application data (Supabase) is unreachable."
+          description: "PostgreSQL for application data (Supabase), or its exporter, is unreachable."
 
       - alert: CatalogDBHighConnections
         expr: pg_stat_activity_count{job="postgres-catalog",datname="iceberg_catalog"} > 80
@@ -166,13 +150,14 @@ groups:
           description: "Application database cache hit ratio is below 90%."
 
       - alert: ValkeyDown
-        expr: redis_up{job="valkey"} == 0
-        for: 30s
+        # There is no Valkey exporter, so this reads the StatefulSet's readiness.
+        expr: absent(kube_statefulset_status_replicas_ready{namespace="catalyst", statefulset="valkey"} > 0)
+        for: 2m
         labels:
           severity: warning
         annotations:
           summary: "Valkey cache is down"
-          description: "Valkey (Redis) cache server is unreachable."
+          description: "StatefulSet catalyst/valkey has no ready pod."
 
   - name: catalyst-db-backup
     rules:

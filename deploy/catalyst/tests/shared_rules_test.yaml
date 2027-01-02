@@ -1,0 +1,62 @@
+# promtool unit tests for the rules Catalyst publishes to the shared Prometheus.
+# Run by shared_monitoring_test.sh, which renders rules.yaml first.
+rule_files: [rules.yaml]
+evaluation_interval: 30s
+tests:
+  - name: nothing is scraped at all
+    interval: 30s
+    input_series: []
+    alert_rule_test:
+      - &api_down
+        eval_time: 5m
+        alertname: APIWorkerDown
+        exp_alerts: [{exp_labels: {namespace: catalyst, severity: critical}}]
+      - eval_time: 5m
+        alertname: IcebergCatalogDBDown
+        exp_alerts: [{exp_labels: {namespace: catalyst, severity: critical}}]
+      - eval_time: 5m
+        alertname: AppDBDown
+        exp_alerts: [{exp_labels: {namespace: catalyst, severity: critical}}]
+      - eval_time: 5m
+        alertname: ValkeyDown
+        exp_alerts: [{exp_labels: {namespace: catalyst, severity: warning}}]
+  - name: services are present but down
+    interval: 30s
+    input_series:
+      - {series: 'up{job="catalyst-api", namespace="catalyst"}', values: '0x20'}
+      - {series: 'pg_up{job="postgres-catalog", namespace="catalyst"}', values: '0x20'}
+      - {series: 'kube_statefulset_status_replicas_ready{namespace="catalyst", statefulset="valkey"}', values: '0x20'}
+      # An absence shorter than two minutes stays quiet.
+      - {series: 'pg_up{job="postgres-app", namespace="catalyst"}', values: '1x5 0 0 1x12'}
+    alert_rule_test:
+      - *api_down
+      - eval_time: 5m
+        alertname: IcebergCatalogDBDown
+        exp_alerts: [{exp_labels: {namespace: catalyst, severity: critical}}]
+      - eval_time: 5m
+        alertname: ValkeyDown
+        exp_alerts: [{exp_labels: {namespace: catalyst, severity: warning}}]
+      - {eval_time: 4m, alertname: AppDBDown, exp_alerts: []}
+  - name: everything is healthy
+    interval: 30s
+    input_series:
+      - {series: 'up{job="catalyst-api", namespace="catalyst"}', values: '1x40'}
+      - {series: 'pg_up{job="postgres-catalog", namespace="catalyst"}', values: '1x40'}
+      - {series: 'pg_up{job="postgres-app", namespace="catalyst"}', values: '1x40'}
+      - {series: 'kube_statefulset_status_replicas_ready{namespace="catalyst", statefulset="valkey"}', values: '1x40'}
+      - {series: 'catalyst_http_requests_total{job="catalyst-api", status="200"}', values: '0+30x40'}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: APIWorkerDown, exp_alerts: []}
+      - {eval_time: 15m, alertname: IcebergCatalogDBDown, exp_alerts: []}
+      - {eval_time: 15m, alertname: AppDBDown, exp_alerts: []}
+      - {eval_time: 15m, alertname: ValkeyDown, exp_alerts: []}
+      - {eval_time: 15m, alertname: HighErrorRate, exp_alerts: []}
+  - name: an aggregated alert keeps the label Alertmanager routes on
+    interval: 30s
+    input_series:
+      - {series: 'catalyst_http_requests_total{job="catalyst-api", status="200"}', values: '0+10x40'}
+      - {series: 'catalyst_http_requests_total{job="catalyst-api", status="500"}', values: '0+10x40'}
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HighErrorRate
+        exp_alerts: [{exp_labels: {namespace: catalyst, severity: warning}}]

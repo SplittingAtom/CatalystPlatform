@@ -41,6 +41,7 @@ class ComputeSettings:
     workspace_namespace_prefix: str        # e.g. "catalyst-ws-" → catalyst-ws-<slug>
     build_namespace: str                   # Kaniko jobs live here
     system_namespace: str                  # Catalyst system namespace
+    monitoring_namespace: str              # The shared Prometheus lives here
 
     # Traefik entrypoint used for workspace ingress.
     traefik_entrypoint: str
@@ -252,6 +253,9 @@ def get_compute_settings() -> ComputeSettings:
         ),
         system_namespace=os.environ.get(
             "COMPUTE_SYSTEM_NAMESPACE", "catalyst"
+        ),
+        monitoring_namespace=os.environ.get(
+            "COMPUTE_MONITORING_NAMESPACE", "monitoring"
         ),
         traefik_entrypoint=os.environ.get(
             "COMPUTE_TRAEFIK_ENTRYPOINT", "websecure"

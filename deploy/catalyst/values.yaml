@@ -310,8 +310,11 @@ observability:
     enabled: false
     interval: 15s
     # Groups of observability/alerts.yml published as a PrometheusRule. The rest
-    # are evaluated only by the in-chart Prometheus.
+    # (node rules, which the shared stack brings itself) are evaluated only by
+    # the in-chart Prometheus.
     ruleGroups:
+      - catalyst-api
+      - catalyst-databases
       - catalyst-db-backup
       - catalyst-foundry
     # Email the warning and critical alerts labelled with this namespace, from

@@ -47,6 +47,11 @@ spec:
             - containerPort: 8000
               name: http
           env:
+            # Where this service reads metrics. Moves to
+            # http://prometheus.monitoring.svc:9090 at cutover (CAT-345).
+            - name: PROMETHEUS_URL
+              value: http://prometheus.catalyst.svc.cluster.local:9090
+
             # Fusion hot tier (CAT-174): container-writable path. Ephemeral —
             # a durable PVC is the follow-up before the fusion soak.
             - name: FUSION_HOT_TIER_PATH

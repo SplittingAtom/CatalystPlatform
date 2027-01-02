@@ -4,3 +4,6 @@ metadata:
   name: catalyst
   labels:
     app.kubernetes.io/part-of: catalyst
+    # Shared monitoring stack (deploy/observability/CONTRACT.md)
+    splittingatom.io/monitoring: "true"
+    splittingatom.io/metrics-reader: "true"
