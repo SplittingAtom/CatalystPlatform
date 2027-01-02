@@ -39,6 +39,9 @@ jobs:
       - name: Unit tests
         run: python -m pytest tests/unit -q
 
+      - name: Shared monitoring objects and alert rules
+        run: deploy/catalyst/tests/shared_monitoring_test.sh
+
       # MCP sign-in (CAT-354): the fresh-install SQL chain, the migration and
       # the OAuth repository (single-use codes, refresh rotation and reuse
       # detection, lifetimes, revocation) against the Postgres service above.

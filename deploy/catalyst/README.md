@@ -45,6 +45,22 @@ Ollama Cloud serves no embedding models). Raw Ollama Cloud model names pass
 through unchanged. State (virtual keys) lives in the `models` schema of the
 shared Supabase app DB.
 
+## Shared monitoring
+
+With `observability.shared.enabled=true` the chart publishes PodMonitors, dashboards and alert
+rules for the cluster's shared stack (`deploy/observability/CONTRACT.md`).
+
+- Rules are written once, in `observability/alerts.yml`; `observability.shared.ruleGroups` names
+  the groups to publish. Every published rule is labelled with the release namespace, because
+  the shared Alertmanager routes on it.
+- Alerts are sent by email (`observability.shared.email`). The older webhook
+  `/webhooks/alerts`, still configured in `k8s/configmaps/alertmanager-config.yaml`, has no
+  handler in the API and answers 401: nothing sent there is delivered.
+- Model servers are scraped in their workspace namespaces. A model deployed before its
+  `workspace-isolation` policy admitted the `monitoring` namespace needs a stop and start, or
+  that policy patched.
+- Test: `deploy/catalyst/tests/shared_monitoring_test.sh` (docker; touches no cluster).
+
 ## Hardening flags (both default off)
 
 - `cache.enabled=true` — LiteLLM exact-match response caching on the existing

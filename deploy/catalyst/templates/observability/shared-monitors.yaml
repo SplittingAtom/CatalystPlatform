@@ -10,9 +10,10 @@ The `job` values match the static jobs in observability/prometheus.yml, because
 dashboards, alert rules and the metrics proxy filter on them. Pod discovery on
 a fixed port number, as the static jobs do, so every replica is scraped.
 
-Not here yet: MLServer pods in workspace namespaces. Their `workspace-isolation`
-NetworkPolicy admits only the catalyst namespace, so a Prometheus elsewhere
-cannot reach them until the provisioner's policy changes.
+MLServer pods run in workspace namespaces, which never carry the monitoring
+label. The last monitor therefore lives here and selects them by pod label; their
+`workspace-isolation` NetworkPolicy admits the shared Prometheus
+(core/compute/k8s_client.py).
 */ -}}
 {{- $jobs := list
   (dict "job" "catalyst-api" "app" "api" "port" 8000 "interval" "10s")
@@ -54,4 +55,40 @@ spec:
           action: replace
         {{- end }}
 {{- end }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: catalyst-mlserver
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-mlserver
+    app.kubernetes.io/component: monitoring
+    {{- include "catalyst.observability.labels" . | nindent 4 }}
+spec:
+  namespaceSelector:
+    any: true
+  selector:
+    matchLabels:
+      app.kubernetes.io/managed-by: catalyst-compute
+      catalyst.io/runtime-type: model
+  podMetricsEndpoints:
+    # MLServer's metrics port is not declared on the container, so portNumber
+    # would match nothing: set the address instead, on the declared http port.
+    - port: http
+      path: /metrics
+      interval: {{ .Values.observability.shared.interval }}
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_ip]
+          targetLabel: __address__
+          replacement: "${1}:8082"
+          action: replace
+        - targetLabel: job
+          replacement: catalyst-mlserver
+          action: replace
+        {{- range list "runtime_id" "runtime_type" "workspace" "project" }}
+        - sourceLabels: [__meta_kubernetes_pod_label_catalyst_io_{{ . }}]
+          targetLabel: {{ . }}
+          action: replace
+        {{- end }}
 {{- end }}

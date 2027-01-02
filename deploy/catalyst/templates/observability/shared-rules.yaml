@@ -1,6 +1,8 @@
 {{- if and .Values.observability.enabled .Values.observability.shared.enabled .Values.observability.shared.ruleGroups }}
 {{- /* Alert rules for the shared monitoring stack (deploy/observability/CONTRACT.md),
-taken from observability/alerts.yml so each rule is written once. */ -}}
+taken from observability/alerts.yml so each rule is written once. Every rule gets
+the release namespace as a label: the shared Alertmanager routes on it, and
+expressions that aggregate or use absent() drop it. */ -}}
 {{- $wanted := .Values.observability.shared.ruleGroups }}
 {{- $all := (.Files.Get "observability/alerts.yml" | fromYaml).groups }}
 apiVersion: monitoring.coreos.com/v1
@@ -16,7 +18,12 @@ spec:
   groups:
     {{- range $all }}
     {{- if has .name $wanted }}
-    - {{ toYaml . | nindent 6 | trim }}
+    - name: {{ .name }}
+      rules:
+        {{- range .rules }}
+        {{- $labels := merge (dict "namespace" $.Release.Namespace) (.labels | default dict) }}
+        - {{ toYaml (set . "labels" $labels) | nindent 10 | trim }}
+        {{- end }}
     {{- end }}
     {{- end }}
 {{- end }}

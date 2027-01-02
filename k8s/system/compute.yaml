@@ -61,6 +61,10 @@ spec:
         - containerPort: 8000
           name: http
         env:
+        # Where this service reads metrics. Moves to
+        # http://prometheus.monitoring.svc:9090 at cutover (CAT-345).
+        - name: PROMETHEUS_URL
+          value: http://prometheus.catalyst.svc.cluster.local:9090
         - name: PLATFORM_URL
           value: catalyst-api.atom.splittingatom.io
         - name: POLARS_RTCOMPAT

@@ -439,6 +439,14 @@ class K8sClient:
                             pod_selector=k8s.V1LabelSelector(
                                 match_labels={"app.kubernetes.io/name": "prometheus"}),
                         ),
+                        # the shared Prometheus (deploy/observability)
+                        k8s.V1NetworkPolicyPeer(
+                            namespace_selector=k8s.V1LabelSelector(
+                                match_labels={"kubernetes.io/metadata.name":
+                                              self._settings.monitoring_namespace}),
+                            pod_selector=k8s.V1LabelSelector(
+                                match_labels={"app.kubernetes.io/name": "prometheus"}),
+                        ),
                     ],
                 )],
             ),
